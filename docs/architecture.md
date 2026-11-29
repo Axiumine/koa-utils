@@ -63,7 +63,7 @@ flowchart LR
 
 **Password reset.** `resetPwd` stores a random `account.resetHash` and mails a link; `updatePassword` accepts it only within its window and only if the hash matches. It never reads or writes the email-verification hash.
 
-**Upload.** The stream is capped (5 MB by default), written to a temp file, checked by extension and by magic number, scanned by ClamAV and, for images, re-encoded with sharp without metadata. `uploadTempImage` rejects a file that fails a step, one the scan could not check included, and deletes it. `uploadTempPdf` does not act on the scan result ([security.md](security.md) L13).
+**Upload.** The stream is capped (5 MB by default), written to a temp file, checked by extension and by magic number, scanned by ClamAV and, for images, re-encoded with sharp without metadata. `uploadTempImage` and `uploadTempPdf` reject a file that fails a step, one the scan could not check included, and delete it. A PDF is not re-encoded ([security.md](security.md) L13).
 
 **Direct upload to object storage.** The server signs a `PUT` URL with the content type and length (`presignPutUrl`), the browser uploads to the bucket, and a worker of the consumer downloads the object under a size limit (`getObjectToFile`), checks it and stores the result under another key (`putObject`).
 

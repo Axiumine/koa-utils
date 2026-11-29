@@ -328,7 +328,7 @@ export class VirusScanError extends Error {
 }
 ```
 
-The refusal of `scanVirus` with `failClosed: true` and of `uploadTempImage`. `name` is `'VirusScanError'`.
+The refusal of `scanVirus` with `failClosed: true`, of `uploadTempImage` and of `uploadTempPdf`. `name` is `'VirusScanError'`.
 
 | `code` | `message` | `viruses` | `cause` |
 |---|---|---|---|
@@ -746,9 +746,22 @@ try {
 export async function uploadTempPdf(pdf: Promise<IFileUpload>): Promise<IUploadTemp>
 ```
 
-Full PDF-upload orchestrator: `storeUploadAsTemp(pdf)` → `validatePdfExtension(fileName, filePath)` → `validateMimeTypePdf(filePath)` → `scanVirus(filePath)`. Unlike the image pipeline there is **no re-encode step** — `storedTempFile` is set directly to the validated temp `filePath` (a `@todo` comment notes re-encoding via `dangerzone` is not yet implemented). Errors from any step are caught, logged via `console.error('Error storing pdf:', e)`, and replaced with a generic error.
+Full PDF-upload orchestrator: `storeUploadAsTemp(pdf)` → `validatePdfExtension(fileName, filePath)` → `validateMimeTypePdf(filePath)` → `scanVirus(filePath, { failClosed: true })`. Unlike the image pipeline there is **no re-encode step**: the returned file holds the bytes that were uploaded (a `@todo` comment notes that re-encoding via `dangerzone` is not yet implemented; [security.md](../security.md) L13).
 
-**The PDF pipeline does not fail closed.** It ignores the result of `scanVirus`, so a PDF is returned when ClamAV reports it as infected (a scan through a socket or TCP leaves the file in place) and when the scan could not run. Until that changes, call `await scanVirus(tempFile, { failClosed: true })` on the returned file and delete it when the call rejects.
+The pipeline **fails closed**: the upload is accepted only when ClamAV called it clean. A refused upload, whatever the reason, leaves no file in `/tmp` (a clean-up that itself fails is reported to Sentry and does not replace the refusal). Every failure is logged with `console.error('Error storing pdf:', e)`. `initClamScan` must have been called. When the scan goes through a unix socket, `clamd` opens the file itself, so it must be able to read `/tmp`; this function has no option for another folder.
+
+```ts
+import { uploadTempPdf } from '@axiumine/koa-utils/files/uploadTempPdf'
+import { VirusScanError } from '@axiumine/koa-utils/files/VirusScanError'
+
+try {
+	const { tempFile } = await uploadTempPdf(filePromise)
+} catch (e) {
+	if (e instanceof VirusScanError) {
+		// e.code: 'VIRUS_FOUND' | 'SCAN_FAILED'
+	}
+}
+```
 
 **Parameters:**
 
@@ -758,6 +771,9 @@ Full PDF-upload orchestrator: `storeUploadAsTemp(pdf)` → `validatePdfExtension
 
 **Returns:** `Promise<IUploadTemp>` — `{ ext: 'pdf', tempFile: <path to the validated temp file, unmodified> }`.
 
-**Throws:** `Error('Error storing pdf')` — wraps any failure from the steps above; the original error is not preserved, only logged to the console.
+**Throws:**
+
+- `VirusScanError` — `code: 'VIRUS_FOUND'` for an infected file, `code: 'SCAN_FAILED'` when the scan gave no verdict.
+- `Error('Error storing pdf')` — any other refusal (size, extension, MIME type, ClamAV never initialized). The original error is not preserved on the thrown object, only logged.
 
 **Notes:** Because there is no re-encode step, the returned `tempFile` is the same on-disk file `storeUploadAsTemp` wrote — the caller is expected to move it out of `/tmp` (e.g. via `moveFileStaticDomain`) promptly.

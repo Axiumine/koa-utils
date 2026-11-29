@@ -206,7 +206,7 @@ All `throw*` helpers wrap `throwGraphQLError(status, title, description)` and yi
 ### File uploads
 
 ```ts
-import { initClamScan, scanVirus } from '@axiumine/koa-utils/files/scanVirus'
+import { initClamScan } from '@axiumine/koa-utils/files/scanVirus'
 import { uploadTempImage } from '@axiumine/koa-utils/files/uploadTempImage'
 import { uploadTempPdf } from '@axiumine/koa-utils/files/uploadTempPdf'
 
@@ -218,15 +218,14 @@ const photo = await uploadTempImage(filePromise, {
 	webp: { lossless: false, quality: 85 }
 })
 
-const pdf = await uploadTempPdf(filePromise)
-await scanVirus(pdf.tempFile, { failClosed: true })  // see below; delete the file if this throws
+const pdf = await uploadTempPdf(filePromise)  // kept as uploaded
 ```
 
 Pipeline: stream to `/tmp` (5 MB cap) → extension + magic-number MIME check → ClamAV → sharp re-encode. `tempDir`, `maxFileSize`, `maxPixels` and the WebP encoder are options of `uploadTempImage`.
 
-- **Images fail closed.** An infected file, and a scan that gave no verdict, throw `VirusScanError` (`files/VirusScanError`); a refused upload leaves no temp file. `clamd` must be able to read the temp folder.
+- **Uploads fail closed.** For images and PDFs alike, an infected file, and a scan that gave no verdict, throw `VirusScanError` (`files/VirusScanError`); a refused upload leaves no temp file. `clamd` must be able to read the temp folder.
 - **No metadata is kept.** The re-encoded image has no EXIF, XMP, IPTC or ICC profile, and is turned the way its EXIF orientation said.
-- **PDFs do not fail closed.** `uploadTempPdf` scans only (no re-encode) and ignores the answer, so check the returned file yourself as above.
+- **PDFs are not re-encoded.** The file `uploadTempPdf` returns holds the uploaded bytes, active content included.
 
 ### S3-compatible storage
 

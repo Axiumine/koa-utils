@@ -15,10 +15,10 @@ environment) securely, here is a bullet list of best practices:
 
 - **Antivirus Scanning**: Use a service or library like [ClamAV](https://www.clamav.net/) or third-party services (e.g.,
   VirusTotal API) to scan the file for known viruses or malware.
-- **Fail Closed**: A scan that did not complete is not a clean file. `uploadTempImage` refuses it with `VirusScanError`,
-  as it refuses an infected one; elsewhere call `scanVirus(path, { failClosed: true })`. `uploadTempPdf` does not do
-  this by itself. A scan through a socket or TCP does not delete an infected file: delete a refused one. `clamd` must
-  be able to read the temp folder.
+- **Fail Closed**: A scan that did not complete is not a clean file. `uploadTempImage` and `uploadTempPdf` refuse it
+  with `VirusScanError`, as they refuse an infected one, and delete it; elsewhere call
+  `scanVirus(path, { failClosed: true })`. A scan through a socket or TCP does not delete an infected file: delete a
+  refused one yourself. `clamd` must be able to read the temp folder.
 - **Hash Blacklist Checking**: Compare the file's hash (e.g., MD5, SHA256) against a database of known malicious file
   hashes.
 

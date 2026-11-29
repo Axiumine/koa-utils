@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-Hardens the image upload pipeline (virus scan, metadata, limits) and adds S3-compatible storage. Eight new `exports` keys and two new optional peer dependencies. **Some behaviour of `uploadTempImage`, `scanVirus`, `initClamScan` and the image re-encoders changes: read "Changed" before upgrading.**
+Hardens the upload pipelines (virus scan, metadata, limits) and adds S3-compatible storage. Eight new `exports` keys and two new optional peer dependencies. **Some behaviour of `uploadTempImage`, `uploadTempPdf`, `scanVirus`, `initClamScan` and the image re-encoders changes: read "Changed" before upgrading.**
 
 ### Added
 
@@ -20,7 +20,8 @@ Hardens the image upload pipeline (virus scan, metadata, limits) and adds S3-com
 ### Changed
 
 - **`uploadTempImage` fails closed.** An infected file, and a scan that did not complete, now reject with a `VirusScanError` instead of being accepted. With `clamd` stopped, or unable to read the temp folder, every image upload is refused.
-- **A refused upload leaves no file.** `uploadTempImage` deletes the stored upload and any partial WebP on every failure.
+- **`uploadTempPdf` fails closed.** An infected file, and a scan that did not complete, now reject with a `VirusScanError` instead of being returned. With `clamd` stopped, or unable to read `/tmp`, every PDF upload is refused.
+- **A refused upload leaves no file.** `uploadTempImage` and `uploadTempPdf` delete the stored upload, and `uploadTempImage` any partial WebP, on every failure.
 - **No image metadata is kept.** `uploadTempImage`, `reEncodeToJpeg`, `reEncodeToPng` and `reEncodeToWebp` no longer keep XMP or add an ICC profile: the output has no EXIF, XMP, IPTC or ICC data and is in sRGB. The pixels are first turned by the EXIF orientation; before, the orientation was dropped without being applied, so a rotated phone photo came out sideways.
 - **`initClamScan` merges `clamdscan` field by field.** A partial `clamdscan` keeps the other defaults (`timeout: 60000`, `localFallback: false`, `multiscan: true`). With `host` or `port` and no `socket`, the default unix socket is dropped. A partial `clamdscan` without `host` or `port` now keeps the default socket, where it dropped it before: pass `socket: false` to run without it.
 - `scanVirus` reports a reply without a verdict (a timeout, an unreadable answer) as `scanned: false`. Before, it came back as `scanned: true` and not infected.
@@ -31,13 +32,13 @@ Hardens the image upload pipeline (virus scan, metadata, limits) and adds S3-com
 
 ### Security
 
-- An upload that ClamAV reported as infected, or that was never scanned, was returned by `uploadTempImage` as a normal result.
+- An upload that ClamAV reported as infected, or that was never scanned, was returned by `uploadTempImage` and `uploadTempPdf` as a normal result.
 - Image metadata (XMP, which can hold a location or a name) survived the re-encode.
 
 ### Notes
 
 - `removeInfected` does not delete an infected file when the scan goes through a unix socket or TCP: it is a flag of the ClamAV command-line scanners. A direct caller of `scanVirus` deletes the file itself.
-- `uploadTempPdf` is not changed: it still ignores the scan result (`docs/security.md` L13). Call `scanVirus(tempFile, { failClosed: true })` on the file it returns.
+- `uploadTempPdf` does not re-encode: the file it returns holds the uploaded bytes (`docs/security.md` L13).
 - The refusal of a `PUT` with another content type or length through a presigned URL was checked against SeaweedFS, not against Cloudflare R2. Check it on your own bucket.
 
 ## 9.3.0 — 2026-11-23
