@@ -43,7 +43,7 @@ Do not include real credentials or personal data in the report.
 
 ## What to expect
 
-This project has a single maintainer, so the timelines below are targets, not contractual guarantees.
+This project has only two maintainers, so the timelines below are targets, not contractual guarantees.
 
 | Step | Target |
 | --- | --- |
@@ -58,7 +58,7 @@ update before the target date.
 ## Coordinated disclosure
 
 - The vulnerability stays private until a fixed release is on npm.
-- On release the maintainer publishes a GitHub Security Advisory (with a CVE requested for confirmed issues), adds a
+- On release a maintainer publishes a GitHub Security Advisory (with a CVE requested for confirmed issues), adds a
   `### Security` entry to [CHANGELOG.md](CHANGELOG.md), and runs `npm deprecate` on the affected versions.
 - Reporters are credited in the advisory and the changelog unless they ask to stay anonymous.
 - If no fix is published within 90 days of the report, the reporter is free to disclose publicly.

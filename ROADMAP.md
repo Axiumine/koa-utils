@@ -1,6 +1,6 @@
 # Roadmap
 
-What `@axiumine/koa-utils` intends to do, and not do, from November 2026 to the end of 2027. It is a statement of direction, not a commitment: dates move, and security fixes jump the queue. Last reviewed 2026-10-30; the maintainer revisits it at every minor release.
+What `@axiumine/koa-utils` intends to do, and not do, from November 2026 to the end of 2027. It is a statement of direction, not a commitment: dates move, and security fixes jump the queue. Last reviewed 2026-10-30; the maintainers revisit it at every minor release.
 
 ## What the project is for
 
@@ -30,8 +30,8 @@ A TypeScript utility library for Koa + GraphQL backends: authentication flows an
 
 - Keep 100% line, statement, function and branch coverage per file.
 - Keep the documentation under `docs/code/` and `README.md` changed in the same commit as the code.
-- Finish the English clean-up of comments, mutation descriptions and constant names that is still on the maintainer's to-do list.
-- Look for a co-maintainer, so that more than one person knows the code ([GOVERNANCE.md](GOVERNANCE.md#bus-factor)). The backup owner is named since 2026-11-01 and has been the second owner of the `axiumine` npm organization since 2026-11-25.
+- Finish the English clean-up of comments, mutation descriptions and constant names that is still on the maintainers' to-do list.
+- Have more than one person write changes, so that more than one person knows the code ([GOVERNANCE.md](GOVERNANCE.md#bus-factor)).
 
 ## Under consideration, no commitment
 

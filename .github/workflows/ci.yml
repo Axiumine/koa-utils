@@ -19,7 +19,7 @@ on:
 # Runners: this file, qodana.yml, semgrep.yml and mutation.yml run on the self-hosted pool
 # (labels self-hosted, Linux, X64). release.yml and scorecard.yml stay on GitHub-hosted runners:
 # npm trusted publishing and the Sigstore provenance need a GitHub-hosted VM. The pool is
-# persistent and shared across repositories, so a fork PR reaches it only after the maintainer
+# persistent and shared across repositories, so a fork PR reaches it only after a maintainer
 # approves the run (repository setting "Require approval for all external contributors"). Keep
 # that setting, add no pull_request_target or workflow_run trigger, publish no container port,
 # and bind any listener to 127.0.0.1 on an OS-assigned port. The one listener in CI is the

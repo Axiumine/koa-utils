@@ -2,11 +2,11 @@
 
 Independent checks are available for the releases of `@axiumine/koa-utils`:
 
-1. the git tag for the version is signed by the maintainer (every tag from `v5.0.0` on),
+1. the git tag for the version is signed by a maintainer (every tag from `v5.0.0` on),
 2. the tarball on npm can be rebuilt from that tag, byte for byte (checked for `7.1.0`, section 2), and
 3. the tarball of a release published by the GitHub Actions release workflow is covered by a signed build attestation (section 4 says which releases that is).
 
-Together they let you confirm that what npm served you is what the maintainer tagged.
+Together they let you confirm that what npm served you is what a maintainer tagged.
 
 ## 1. The signed tag
 
@@ -17,12 +17,12 @@ Every release tag from `v5.0.0` on is an SSH-signed annotated tag; GitHub report
 | Signer | Giovanni Manzoni, dev@giovannimanzoni.com |
 | Key type | RSA |
 | Fingerprint | `SHA256:O+VNPvKOWi5ZrSvzs4gNBjAa9PeHvj7KlvoSDZJ25EQ` |
-| Where to get the public key | The maintainer's GitHub account lists it as an SSH signing key: <https://api.github.com/users/giovannimanzoni/ssh_signing_keys> |
+| Where to get the public key | The signer's GitHub account lists it as an SSH signing key: <https://api.github.com/users/giovannimanzoni/ssh_signing_keys> |
 
 GitHub shows a "Verified" badge on a correctly signed tag. To check it yourself:
 
 ```bash
-# 1. Fetch the public signing key GitHub holds for the maintainer.
+# 1. Fetch the public signing key GitHub holds for the signer.
 curl -fsSL https://api.github.com/users/giovannimanzoni/ssh_signing_keys \
   | jq -r '.[] | "dev@giovannimanzoni.com " + .key' > allowed_signers
 
@@ -79,7 +79,7 @@ npm audit signatures
 
 ## When the signing key changes
 
-The key above is replaced only by a commit to this page that is itself made with a key already listed here, or, if the maintainer is lost, by a successor named in [GOVERNANCE.md](../GOVERNANCE.md#continuity) who records their own fingerprint here in the same commit as the first tag they sign. Tags signed with an earlier key stay valid with that key. Keep a history of fingerprints in this table:
+The key above is replaced only by a commit to this page that is itself made with a key already listed here, or, if the holder of that key is lost, by the other maintainer or a successor named in [GOVERNANCE.md](../GOVERNANCE.md#continuity) who records their own fingerprint here in the same commit as the first tag they sign. Tags signed with an earlier key stay valid with that key. Keep a history of fingerprints in this table:
 
 | Valid for tags | Fingerprint |
 |---|---|
