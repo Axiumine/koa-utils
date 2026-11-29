@@ -6,9 +6,12 @@ import { expect } from 'chai'
 import type { IReEncodePdfOptions } from '../../../dist/files/reEncodePdf.mjs'
 import {
 	dumpPdf,
+	newImagePdf,
 	newLoadedPdf,
 	newPlainPdf,
 	openPdf,
+	pageImage,
+	pagePixels,
 	pageText,
 	PDF_MARKERS,
 	saveCopy,
@@ -228,6 +231,26 @@ describe('rewritePdf', () => {
 		const saved = openPdf(out).findPage(0).get('Contents').readStream().asUint8Array()
 		expect(Buffer.from(saved).toString('latin1')).to.equal(content)
 	})
+
+	// Regression guard. MuPDF `garbage=compact` renumbers the objects, and while it does so it copies every object that has
+	// more than one reference and whose dictionary holds a reference; the copy loses its stream. `mupdf` 1.28.6 leaves one
+	// reference too many on each object handed to JavaScript, so an image with a soft mask left the file whenever none of
+	// `javaScript`, `embeddedFiles` and `metadata` was stripped. The save must not renumber.
+	const imageCases: [string, IReEncodePdfOptions][] = [
+		['the default', {}],
+		['every category off', { strip: only() }]
+	]
+	for (const [name, options] of imageCases) {
+		it(`keeps an image whose dictionary holds a reference, with ${name}`, async () => {
+			const bytes = saveCopy(newImagePdf())
+			expect(pageImage(bytes).get('SMask').isIndirect()).to.equal(true)
+
+			const out = await rewrite(bytes, options)
+
+			expect(pageImage(out).isStream()).to.equal(true)
+			expect(pagePixels(out).equals(pagePixels(bytes))).to.equal(true)
+		})
+	}
 
 	// view of WASM memory → whole heap cloned out of the worker
 	it('answers bytes of its own, not a view into the memory of mupdf', async () => {

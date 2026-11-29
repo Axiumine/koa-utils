@@ -66,6 +66,24 @@ export function newPlainPdf() {
 
 export const pageText = (bytes: Uint8Array) => openPdf(bytes).loadPage(0).toStructuredText('').asText().trim()
 
+/** 1 page, 1 image w/ soft mask → image dictionary hold a reference (`/SMask`) */
+export function newImagePdf() {
+	const doc = new mupdf.PDFDocument()
+	const pixmap = new mupdf.Pixmap(mupdf.ColorSpace.DeviceRGB, [0, 0, 8, 8], true)
+	pixmap.getPixels().fill(200)
+	const image = doc.addImage(new mupdf.Image(pixmap))
+	doc.insertPage(-1, doc.addPage([0, 0, 40, 40], 0, { XObject: { Im: image } }, 'q 40 0 0 40 0 0 cm /Im Do Q'))
+	return doc
+}
+
+export const pageImage = (bytes: Uint8Array) => openPdf(bytes).findPage(0).get('Resources', 'XObject', 'Im')
+
+/** page 1 rendered → image gone = other pixels */
+export const pagePixels = (bytes: Uint8Array) => {
+	const page = openPdf(bytes).loadPage(0)
+	return Buffer.from(page.toPixmap(mupdf.Matrix.identity, mupdf.ColorSpace.DeviceRGB).getPixels())
+}
+
 /** every object + decoded stream of the file as 1 text → compression hide nothing */
 export function dumpPdf(bytes: Uint8Array) {
 	const doc = openPdf(bytes)

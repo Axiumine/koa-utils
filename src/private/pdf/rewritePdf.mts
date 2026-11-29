@@ -1,9 +1,12 @@
 import type { TPdfStrip } from './resolvePdfOptions.mjs'
 import { stripPdf } from './stripPdf.mjs'
 
-// `compact` leaves out the objects nothing references any more, the removed ones included. MuPDF's `deduplicate`, `clean`
-// and `sanitize` are left out on purpose: on real files each of them changed how pages render
-const SAVE_OPTIONS = 'garbage=compact,compress,encrypt=none'
+// `garbage=yes` leaves out the objects nothing references any more, the removed ones included, and keeps the number of
+// every other object. `compact` is left out on purpose: it renumbers, and while it does so MuPDF copies every object that
+// has more than one reference and whose dictionary holds a reference, and the copy loses its stream. `mupdf` 1.28.6 leaves
+// one reference too many on each object handed to JavaScript (see `rewritePdf`), so images left the file. `deduplicate`
+// renumbers too, and it, `clean` and `sanitize` each changed how pages of real files render
+const SAVE_OPTIONS = 'garbage=yes,compress,encrypt=none'
 
 /**
  * Parse a PDF, remove what `strip` says and write it as a new file.
