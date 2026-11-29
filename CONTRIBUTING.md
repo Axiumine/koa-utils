@@ -29,10 +29,10 @@ yarn check:static     # every static gate: caps, lint, typecheck (src, scripts, 
 `yarn hooks:install` points `core.hooksPath` at `.githooks` (run it once after cloning). Three hooks run there:
 
 - **`commit-msg`** checks the commit message format (see [Commit messages](#commit-messages)).
-- **`pre-commit`** blocks a commit that touches code, tests, scripts or build config (`src/`, `test/`, `scripts/`, `package.json`, `.c8rc.json`, `.mocharc.json`, `tsconfig*.json`, `eslint.config.js`, `eslint-suppressions.json`, `knip.config.js`, `fta.json`, `.code-caps-baseline.json`). In order: the lockfile and Yarn config check (no Yarn 1 lockfile, no credentials or foreign registry in `.yarnrc.yml`), `yarn check:static`, `yarn test:coverage`, then a Qodana scan that needs Docker and a token only the maintainer holds. A docs-only commit skips all of it except the lockfile check.
+- **`pre-commit`** blocks a commit that touches code, tests, scripts or build config (`src/`, `test/`, `scripts/`, `package.json`, `.c8rc.json`, `.mocharc.json`, `tsconfig*.json`, `eslint.config.js`, `eslint-suppressions.json`, `knip.config.js`, `fta.json`, `.code-caps-baseline.json`). In order: the lockfile and Yarn config check (no Yarn 1 lockfile, no credentials or foreign registry in `.yarnrc.yml`), `yarn check:static`, `yarn test:coverage`, then a Qodana scan that needs Docker and a Qodana token that outside contributors do not have. A docs-only commit skips all of it except the lockfile check.
 - **`pre-push`** runs `yarn check:static` again (it catches commits made with `--no-verify`), then `yarn ratchet:against` on the merge base with `origin/main`, then the Semgrep scan and the Semgrep canaries (`scripts/semgrep.sh`, `scripts/semgrep-canary.sh`) in Docker. Last it mutation-tests the `src` files the push changes (see *Mutation testing*). It skips branch deletes and pushes that only change docs; a change to `.semgrep/` or `.github/workflows/semgrep.yml` counts as code here. It never pulls an image and needs no network (the Semgrep scripts pass `--disable-version-check`, and the registry packs are CI only): if the Semgrep image pinned in `.github/workflows/semgrep.yml` is not local, it stops and prints the `docker pull` command.
 
-Outside contributors do not need the hooks: install with `yarn install`, then run `yarn check:static` and `yarn test:coverage` yourself before you push. On your pull request CI runs the `Test coverage` job (the `Static gates` step, the 100% coverage gate, a deterministic-build check) and the Semgrep scan, plus the advisory Trivy and weekly leak-check jobs. The Qodana job needs a repository secret that pull requests from forks do not receive, so it may fail on a fork; the maintainer runs the full local gate, Qodana included, before merging.
+Outside contributors do not need the hooks: install with `yarn install`, then run `yarn check:static` and `yarn test:coverage` yourself before you push. On your pull request CI runs the `Test coverage` job (the `Static gates` step, the 100% coverage gate, a deterministic-build check) and the Semgrep scan, plus the advisory Trivy and weekly leak-check jobs. The Qodana job needs a repository secret that pull requests from forks do not receive, so it may fail on a fork; a maintainer runs the full local gate, Qodana included, before merging.
 
 ## Requirements for acceptable contributions
 
@@ -72,7 +72,7 @@ A pull request is acceptable when all of these hold.
 Two files record debt that existed before a gate was added. Both are ratchets: they may go down, never up. `yarn ratchet:against [ref]` (default `origin/main`) enforces it: it compares both files with the version in `<ref>` and fails on any new key or higher value; lower values and removed keys pass. CI runs it on every pull request, and `pre-push` runs it against the merge base with `origin/main` (run `git fetch origin main` first if it stops on a missing ref).
 
 - **`.code-caps-baseline.json`** lists the code-size violations that exist today (code lines only; caps: file 500, function 50, class 300, parameters 4, nesting 4). `yarn caps` fails on a new violation, on a grown one, and on a stale entry whose violation is gone. After you shrink or fix one, run `yarn caps:update`: it only lowers values and removes entries, it never raises a value or adds an entry. `yarn caps:report` lists every violation. Never raise a value in this file; split the code instead.
-- **`eslint-suppressions.json`** is ESLint's bulk-suppression file. Do not edit it by hand. After you fix suppressed violations, run `npx eslint --prune-suppressions` to drop the entries that no longer apply. Only the maintainer adds suppressions (`npx eslint --suppress-all`), for a rule the maintainer decides to adopt with existing debt.
+- **`eslint-suppressions.json`** is ESLint's bulk-suppression file. Do not edit it by hand. After you fix suppressed violations, run `npx eslint --prune-suppressions` to drop the entries that no longer apply. Only a maintainer adds suppressions (`npx eslint --suppress-all`), for a rule the maintainers decide to adopt with existing debt.
 - **Other bars** (`type-coverage` thresholds in the `package.json` scripts, the `fta.json` score cap, the cap limits, the strict `tsconfig` flags) are never lowered or raised to make a change pass. Fix the code.
 - `typescript-eslint` and the `@typescript-eslint/*` packages must be bumped together, to the same version.
 
@@ -117,8 +117,8 @@ Documentation is hand-written and is part of the change, not a follow-up. When y
 | `src/private/**` | `docs/code/internal.md` |
 | A file added, removed or moved under `src/` | `REPO.md` |
 | Public API, install steps, `engines`, usage examples | `README.md` |
-| A user-visible change | Describe it in the pull request; the maintainer writes the `CHANGELOG.md` entry when the version is bumped |
-| `version` in `package.json` (maintainer) | the "Current version" line in `docs/code/README.md`, and on a major bump the supported-versions table in `SECURITY.md` |
+| A user-visible change | Describe it in the pull request; a maintainer writes the `CHANGELOG.md` entry when the version is bumped |
+| `version` in `package.json` (maintainers) | the "Current version" line in `docs/code/README.md`, and on a major bump the supported-versions table in `SECURITY.md` |
 | Trust boundaries, crypto, validation, hardening | `docs/security.md` |
 
 A documented snippet that no longer compiles against the real signature is worse than no snippet.
@@ -129,12 +129,12 @@ A documented snippet that no longer compiles against the real signature is worse
 
 ## Review and merge
 
-The maintainer reviews every pull request and merges it when the requirements above are met. Review feedback is given on the pull request. See [GOVERNANCE.md](GOVERNANCE.md) for how disagreements are settled.
+A maintainer reviews every pull request and merges it when the requirements above are met. Review feedback is given on the pull request. See [GOVERNANCE.md](GOVERNANCE.md) for how disagreements are settled.
 
 ## Releases
 
-Only the maintainer bumps `version`, tags and publishes. Do not change `version` in a pull request.
+Only a maintainer bumps `version`, tags and publishes. Do not change `version` in a pull request.
 
 ## License
 
-The project's license is AGPL-3.0-or-later (`LICENSE`). By contributing you accept the [Contributor License Agreement](CLA.md) and agree that your contribution is licensed under it. You keep your copyright; the CLA also lets the maintainer license the project, your contribution included, under other terms, including a commercial license. Versions up to 8.1.0 were published under GPL-3.0-or-later and stay available under it.
+The project's license is AGPL-3.0-or-later (`LICENSE`). By contributing you accept the [Contributor License Agreement](CLA.md) and agree that your contribution is licensed under it. You keep your copyright; the CLA also lets the Maintainer it defines license the project, your contribution included, under other terms, including a commercial license. Versions up to 8.1.0 were published under GPL-3.0-or-later and stay available under it.

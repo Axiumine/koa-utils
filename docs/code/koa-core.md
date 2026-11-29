@@ -45,7 +45,7 @@ Koa middleware that awaits `next()` and does nothing else. Through 5.5.0 it time
 
 **Returns:** `Promise<void>` — resolves after `next()` completes and both log lines have been written.
 
-**Notes:** The commented-out `logGraphql(user, operationName, status, msTot)` call and the `// qui ${ctx.request.body?.operationName} è undefined` comment are intentional live-debugging notes left by the maintainer — do not strip them. `IContextLog` itself lives under `src/private/graphQL/schema/context/IContextLog.mts` and is **not** publicly exported (internal type only); consumers only need the shape it describes when typing their own Koa context.
+**Notes:** The commented-out `logGraphql(user, operationName, status, msTot)` call and the `// qui ${ctx.request.body?.operationName} è undefined` comment are intentional live-debugging notes left by a maintainer — do not strip them. `IContextLog` itself lives under `src/private/graphQL/schema/context/IContextLog.mts` and is **not** publicly exported (internal type only); consumers only need the shape it describes when typing their own Koa context.
 
 ## `createKoaErrorHandler`
 
