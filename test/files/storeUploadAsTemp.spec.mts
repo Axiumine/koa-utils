@@ -1,7 +1,7 @@
 import { isValidUuidV4 } from '@lib/isValidUuidV4.mjs'
 import { expect } from 'chai'
 import { createReadStream, unlinkSync, existsSync, statSync } from 'node:fs'
-import { writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'os'
 import path from 'path'
 
@@ -169,5 +169,102 @@ describe('storeUploadAsTemp', () => {
 			endless.destroy()
 		}
 		expect((caught as Error | undefined)?.message).to.equal('File size exceeds the limit of 1 bytes')
+	})
+})
+
+describe('storeUploadAsTemp — options object', () => {
+	let dir: string
+
+	beforeEach(() => {
+		dir = mkdtempSync(path.join(os.tmpdir(), 'store.opts.'))
+	})
+
+	afterEach(() => {
+		rmSync(dir, { recursive: true, force: true })
+		for (const f of createdFiles.splice(0)) {
+			try { if (existsSync(f)) unlinkSync(f) } catch {}
+		}
+	})
+
+	const failure = async (run: Promise<unknown>) => {
+		try {
+			await run
+		} catch (e) {
+			return e as Error
+		}
+		return expect.fail('expected a rejection')
+	}
+
+	it('writes into dir', async () => {
+		const result = await storeUploadAsTemp(makeUploadFromBuffer(Buffer.from('hello'), 'a.png'), { dir })
+
+		expect(result.filePath).to.equal(path.join(dir, result.fileName))
+		expect(readdirSync(dir)).to.deep.equal([result.fileName])
+	})
+
+	it('maxFileSize: exactly the limit passes, one byte over is refused and leaves nothing in dir', async () => {
+		const ok = await storeUploadAsTemp(makeUploadFromBuffer(Buffer.alloc(10), 'a.png'), { dir, maxFileSize: 10 })
+		unlinkSync(ok.filePath)
+
+		const err = await failure(
+			storeUploadAsTemp(makeUploadFromBuffer(Buffer.alloc(11), 'a.png'), { dir, maxFileSize: 10 })
+		)
+
+		expect(err.message).to.equal('File size exceeds the limit of 10 bytes')
+		expect(readdirSync(dir)).to.deep.equal([])
+	})
+
+	it('an options object without maxFileSize keeps the 5 MiB limit', async () => {
+		const limit = 5 * 1024 * 1024
+
+		const err = await failure(storeUploadAsTemp(makeUploadFromBuffer(Buffer.alloc(limit + 1), 'a.png'), { dir }))
+
+		expect(err.message).to.equal(`File size exceeds the limit of ${limit} bytes`)
+		expect(readdirSync(dir)).to.deep.equal([])
+	})
+
+	it('an options object without dir writes to /tmp', async () => {
+		const result = await storeUploadAsTemp(makeUploadFromBuffer(Buffer.from('x'), 'a.png'), { maxFileSize: 10 })
+		createdFiles.push(result.filePath)
+
+		expect(result.filePath).to.equal(`/tmp/${result.fileName}`)
+	})
+
+	it('rejects when dir does not exist', async () => {
+		const missing = path.join(dir, 'missing')
+
+		const err = await failure(storeUploadAsTemp(makeUploadFromBuffer(Buffer.from('x'), 'a.png'), { dir: missing }))
+
+		expect((err as NodeJS.ErrnoException).code).to.equal('ENOENT')
+	})
+
+	for (const maxFileSize of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+		it(`maxFileSize ${maxFileSize} → TypeError before the upload is read`, async () => {
+			let read = false
+			const upload = Promise.resolve({
+				createReadStream: () => {
+					read = true
+					return createReadStream('/dev/null')
+				},
+				filename: 'a.png',
+				mimetype: 'image/png',
+				encoding: '7bit'
+			})
+
+			const err = await failure(storeUploadAsTemp(upload, { dir, maxFileSize }))
+
+			expect(err).to.be.instanceOf(TypeError)
+			expect(err.message).to.equal(`Invalid maxFileSize: expected a whole number from 1 to ${Number.MAX_SAFE_INTEGER}`)
+			expect(read).to.equal(false)
+		})
+	}
+
+	it('the number form is used as it is: 0 accepts an empty upload only', async () => {
+		const ok = await storeUploadAsTemp(makeUploadFromBuffer(Buffer.alloc(0), 'a.png'), 0)
+		createdFiles.push(ok.filePath)
+
+		const err = await failure(storeUploadAsTemp(makeUploadFromBuffer(Buffer.alloc(1), 'a.png'), 0))
+
+		expect(err.message).to.equal('File size exceeds the limit of 0 bytes')
 	})
 })

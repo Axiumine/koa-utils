@@ -7,8 +7,8 @@ import type { IReencodableFormat } from './readImageHeader.mjs'
  * whatever hid in the container (trailing bytes, extra chunks, polyglot payloads) is gone, and `sharp` drops every
  * metadata block (EXIF, XMP, ICC) because nothing asks it to keep one.
  *
- * `reEncode` in `reEncode.mts` is not reused on purpose: it reads and writes files and keeps XMP and ICC (limit L13 in
- * `docs/security.md`), while a GLB texture is a buffer in memory that must come out clean.
+ * `reEncode` in `reEncode.mts` is not reused on purpose: it reads and writes files, while a GLB texture is a buffer in
+ * memory.
  *
  * `limitInputPixels` makes `sharp` refuse an image bigger than `maxSide` squared before it allocates the pixels, a
  * second line behind the header check. `failOn: 'warning'` refuses a truncated or damaged file instead of repairing it.

@@ -147,10 +147,20 @@ Type-only interface `{ subject: string; textBody: string; htmlBody: string }`, e
 ```ts
 type AvailableFormatInf = 'jpeg' | 'png' | 'webp' | 'avif'
 
-export async function reEncode(filePath: string, ext: keyof FormatEnum | AvailableFormatInf, quality = 100)
+export interface IReEncodeOptions {
+	webpLossless?: boolean | undefined
+	maxPixels?: number | undefined
+}
+
+export async function reEncode(
+	filePath: string,
+	ext: keyof FormatEnum | AvailableFormatInf,
+	quality = 100,
+	options: IReEncodeOptions = {}
+)
 ```
 
-Re-encodes an image file to `ext` via `sharp`, replacing the EXIF block (XMP and the ICC profile are kept, so this is not a full metadata strip; see `docs/security.md` L13), and returns the new file path. It swaps the extension in `filePath` (regex-replacing the last dot-segment) to compute `finalFilepath`, then dispatches to `sharp(filePath).jpeg/png/webp/avif(...).withMetadata({}).withExif({}).toFile(finalFilepath)` depending on `ext`. `jpeg`/`png` use `{ quality, progressive: true }`; `webp`/`avif` use `{ quality, lossless: true }`. Any `sharp` failure is captured via `Sentry.captureException` and re-thrown as a plain `Error('Error processing the image')`. If the original file's extension differs from `ext`, the source file is `fs.unlink`ed afterward (failure there is captured and re-thrown as `throwInternalError()`).
+Re-encodes an image file to `ext` via `sharp` and returns the new file path. It swaps the extension in `filePath` (`replaceExtension`) to compute `finalFilepath`, reads the source into a `Buffer`, and runs `sharp(input, { limitInputPixels: maxPixels }).rotate().jpeg/png/webp/avif(...).toFile(finalFilepath)` depending on `ext`. `rotate()` without an angle applies the EXIF orientation (it is `autoOrient()`, and also exists in `sharp` releases older than 0.34, which the open-ended `sharp` peer range allows). No call asks `sharp` to keep metadata, so the output has no EXIF, XMP, IPTC or ICC profile and is in sRGB. `jpeg`/`png` use `{ quality, progressive: true }`; `webp` uses `{ quality, lossless: webpLossless }` (default `true`); `avif` uses `{ quality, lossless: true }`. Any `sharp` failure, a pixel count over `maxPixels` included, is captured via `Sentry.captureException` and re-thrown as a plain `Error('Error processing the image')`. If the original file's extension differs from `ext`, the source file is `fs.unlink`ed afterward (failure there is captured and re-thrown as `throwInternalError()`).
 
 **Parameters:**
 
@@ -159,12 +169,36 @@ Re-encodes an image file to `ext` via `sharp`, replacing the EXIF block (XMP and
 | filePath | string | Path to the source image on disk |
 | ext | keyof FormatEnum \| AvailableFormatInf | Target format; only `'jpeg' \| 'png' \| 'webp' \| 'avif'` are actually handled |
 | quality | number | Encode quality, default `100` |
+| options.webpLossless | boolean | WebP only, default `true` |
+| options.maxPixels | number | `sharp` `limitInputPixels`; unset keeps the limit of `sharp` |
 
 **Returns:** `Promise<string>` — the new file path (`finalFilepath`), with the original extension replaced by `ext`.
 
 **Throws:** Plain `Error('Error processing the image')` if `sharp` fails; `throwInternalError()` if the post-conversion `unlink` of the original file fails.
 
-**Notes:** The type signature admits any `keyof FormatEnum`, but the if/else chain only encodes `jpeg`/`png`/`webp`/`avif` — passing any other format key silently skips the `sharp` call entirely, yet the function still proceeds to unlink the original file (if extensions differ) and returns a path to a file that was never written. Callers must restrict `ext` to the four handled values.
+**Notes:** The type signature admits any `keyof FormatEnum`, but the if/else chain only encodes `jpeg`/`png`/`webp`/`avif` — passing any other format key silently writes nothing, yet the function still proceeds to unlink the original file (if extensions differ) and returns a path to a file that was never written. Callers must restrict `ext` to the four handled values.
+
+### `replaceExtension`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export function replaceExtension(filePath: string, ext: string)
+```
+
+Swaps the last extension of the file name in a path (`ext` without the dot). A path whose file name has no dot comes back unchanged, whatever dots its folder names hold. Used by `reEncode`, and by `uploadTempImage` to find the output file it must delete after a failure.
+
+### `assertWholeNumber`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export function assertWholeNumber(value: number, name: string, max: number = Number.MAX_SAFE_INTEGER)
+```
+
+Throws `TypeError('Invalid <name>: expected a whole number from 1 to <max>')` unless `value` is an integer in that range. It guards the limits of `storeUploadAsTemp`, `uploadTempImage`, `getObjectToFile` and `presignPutUrl`: a `NaN` or a `0` would switch such a check off (`sharp` reads `limitInputPixels: 0` as no limit).
 
 ### `_validateMimeType`
 
@@ -235,6 +269,20 @@ Internal modules behind `files/sanitiseGlb`, `files/sanitiseGlbFile` and `files/
 | `verifyGlbOutput` | The written file through the validator (errors become `OUTPUT_INVALID`) and through `io.readBinary` again. |
 
 Rules that the tests pin: the first stage that finds a problem ends the run; a hostile file never throws; `sanitiseGlb` works on a private copy of its input, because glTF Transform reads from offset 0 of the underlying buffer and a pooled `Buffer` or a view would fail; a texture no material uses is pruned and therefore never decoded; the `gltf-validator` peer range is `>=2.0.0-0 <3` because every release is a `2.0.0-dev.*` prerelease.
+
+## `pdf/` — PDF re-encode internals
+
+Internal modules behind `files/reEncodePdf` (public reference: `docs/code/files.md`). Never exported. `mupdf` is imported for its types, and loaded with `await import('mupdf')` by `rewritePdf` only.
+
+| Module | What it does |
+|---|---|
+| `resolvePdfOptions` | `assertKnownKeys(value, known, name)` throws `TypeError` for a non-object or an unknown key. `resolvePdfOptions(options)` checks the options and answers `{ strip, timeout }`: the set of categories to remove (`TPdfStrip`) and the time limit in milliseconds, defaults applied. |
+| `pdfStripRules` | The tables: action type (`/S`) → category, annotation `/Subtype` → category (any other one but `Link` is `annotations`), keys removed from any dictionary, from the catalog, from its name trees and from the trailer. |
+| `pdfDictionary` | `clearDictionary` removes every entry. `visitDictionaries(root, visit)` walks the dictionaries written inside an object, without following references and without recursion. |
+| `stripPdf` | `stripPdf(document, strip)`: removed annotations are taken off the page and emptied (a structure tree can still reference them); removed actions are emptied wherever they are; keys go by the tables. Every entry of the cross-reference table is visited. |
+| `rewritePdf` | Opens the bytes, refuses a password protected file and one without pages, strips, saves with `garbage=yes,compress,encrypt=none` and answers the new bytes. Unreferenced objects leave the file and the other objects keep their numbers. `garbage=compact` is left out because its renumbering copies an object that has more than one reference and whose dictionary holds a reference, and the copy loses its stream: with the extra reference `mupdf` 1.28.6 leaves on every object handed to JavaScript, images (one with a soft mask, for example) left the file whenever none of `javaScript`, `embeddedFiles` and `metadata` was stripped. `deduplicate` renumbers too, and it, `clean` and `sanitize` each changed how pages of real files render. |
+| `runInWorker` | `runInWorker(script, workerData, timeout)` runs a script once in a worker thread and answers its one message, then ends the thread; rejects with the error it throws, when it ends without a message or when it takes longer than `timeout` ms. It settles only once the thread is gone (a failing `terminate()` aside). |
+| `rewritePdfWorker` | The worker entry: `rewritePdf` on `workerData`, the result posted back. No logic of its own, so that every rule is tested in the test process. |
 
 ## `graphQL/Consts`
 
@@ -781,6 +829,10 @@ export async function applyPasswordReset(
 ```
 
 The transaction body of `updatePassword`, moved out of the resolver file only to keep it inside the complexity budget. Reads the record through `deps.getResetPwd(session, uEmail)`, runs `assertResetAllowed`, writes the new password through `deps.updatePasswordDb` (a falsy result throws `throwInternalError()`, 500, and skips the cleanup), clears the request through `deps.removeResetReq`, and returns the account holder's name for the post-commit confirmation mail. `IApplyPasswordResetDeps` has the same three members as the public `IUpdatePasswordDeps`.
+
+## `lib/createLimiter`
+
+`createLimiter(size)` answers `inTurn(task)`, which starts `task` when fewer than `size` are running and otherwise queues it, first come first served. The place is freed whether the task resolves or rejects. The queue has no bound. `files/reEncodePdf` uses one per process to cap its worker threads.
 
 ## `lib/importOptional`
 

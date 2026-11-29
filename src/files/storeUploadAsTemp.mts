@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createWriteStream, unlink } from 'node:fs'
 
+import { assertWholeNumber } from '@private/files/assertWholeNumber.mjs'
 import path from 'path'
 
 import { IFileUpload } from '../koa/IFileUpload.mjs'
@@ -10,11 +11,41 @@ import { IStoreFile, UPLOAD_TEMP_DIRECTORY_URL } from './fileConst.mjs'
 // const __dirname = process.cwd()
 const MAX_FILE_SIZE = 5 * 1024 * 1024 // 5MB size limit
 
-export async function storeUploadAsTemp(upload: Promise<IFileUpload>, maxFileSize: number = MAX_FILE_SIZE): Promise<IStoreFile> {
+/* eslint-disable sonarjs/no-redundant-optional -- under exactOptionalPropertyTypes `?: T` rejects an explicit `undefined`, so `| undefined` is what lets a caller pass `{ dir: maybeDir }` */
+export interface IStoreUploadOptions {
+	/** folder the file is written to; it must exist. Default `/tmp` */
+	dir?: string | undefined
+	/** limit of the upload in bytes. Default 5 MiB */
+	maxFileSize?: number | undefined
+}
+/* eslint-enable sonarjs/no-redundant-optional -- end of the exactOptionalPropertyTypes block above */
+
+// A number is the older form of the second argument, the byte limit: it is used as it is, as before
+function resolveStoreOptions(options: number | IStoreUploadOptions) {
+	if (typeof options === 'number') {
+		return { dir: UPLOAD_TEMP_DIRECTORY_URL, maxFileSize: options }
+	}
+
+	const { dir = UPLOAD_TEMP_DIRECTORY_URL, maxFileSize = MAX_FILE_SIZE } = options
+	assertWholeNumber(maxFileSize, 'maxFileSize')
+	return { dir, maxFileSize }
+}
+
+/**
+ * Write an upload to a temp file with a random name. An upload over the size limit, or one that fails, is removed.
+ *
+ * @param upload
+ * @param options the folder and the byte limit, or the byte limit alone
+ */
+export async function storeUploadAsTemp(
+	upload: Promise<IFileUpload>,
+	options: number | IStoreUploadOptions = {}
+): Promise<IStoreFile> {
+	const { dir, maxFileSize } = resolveStoreOptions(options)
 	const { createReadStream, filename } = await upload
 	const stream = createReadStream()
 	const storedFileName = randomUUID() + path.extname(filename).toLowerCase()
-	const storedFileUrl = `${UPLOAD_TEMP_DIRECTORY_URL}/${storedFileName}`
+	const storedFileUrl = path.join(dir, storedFileName)
 	let fileSize = 0 // Variable to track file size
 	let sizeExceeded = false // Set once the limit is passed; read by the 'close' handler
 	let writeFailure: Error | null = null // Set on a write/stream error; read by the 'close' handler
@@ -22,7 +53,7 @@ export async function storeUploadAsTemp(upload: Promise<IFileUpload>, maxFileSiz
 	// Store the file in the filesystem.
 	await new Promise((resolve, reject) => {
 		// Create a stream to which the upload will be written.
-		// eslint-disable-next-line security/detect-non-literal-fs-filename -- the name is a server-side UUID inside UPLOAD_TEMP_DIRECTORY_URL; only the extension comes from the client, and path.extname never returns a path separator
+		// eslint-disable-next-line security/detect-non-literal-fs-filename -- the folder is the caller's own, the name is a server-side UUID; only the extension comes from the client, and path.extname never returns a path separator
 		const writeStream = createWriteStream(storedFileUrl)
 
 		// Check file size during streaming.

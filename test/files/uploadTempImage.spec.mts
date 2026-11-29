@@ -95,8 +95,7 @@ describe('uploadTempImage', () => {
 		expect((err as Error).message).to.equal('Error storing image')
 	})
 
-	it('throws "Error storing image" when file size exceeds limit', async () => {
-		// maxFileSize not overridable via uploadTempImage public API → confirm error wrapping via ext failure
+	it('throws "Error storing image" for an extension that is not jpg or png', async () => {
 		const src = makeSrcFile(Buffer.from('x'), `src-size-${Date.now()}.tmp`)
 		const upload = makeUploadFromFile(src, 'too-big.gif') // .gif not allowed
 

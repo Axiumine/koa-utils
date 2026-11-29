@@ -41,6 +41,12 @@ Every comment in `test/**/*.mts` written caveman ultra. Same spec as `CLAUDE.md`
 - Deeper local fuzz: `FC_NUM_RUNS=100000 yarn test`. Default 500 runs/property.
 - No coverage role: `src/` already 100%. Property spec never replace branch-cover spec in `test/<area>/`.
 
+## External services — fakes by default
+
+- ClamAV → `test/helpers/fakeClamd.mts` (PING, SCAN / MULTISCAN, zINSTREAM). S3 → `test/helpers/fakeS3.mts`. Suite need no daemon, no bucket.
+- Real S3-compatible server / bucket: `S3_TEST_ENDPOINT`, `S3_TEST_BUCKET`, `S3_TEST_ACCESS_KEY_ID`, `S3_TEST_SECRET_ACCESS_KEY`, `S3_TEST_REGION` (default `auto`) → `test/s3/s3Server.spec.mts` run on it. Presigned-URL tests only there, else pending. Fake check no signature → green fake run prove nothing about refusal.
+- Real run write + delete objects → test bucket only. Keys from env, never in repo.
+
 ## Snapshots — `test/__snapshots__/*.json`
 
 - 3 committed JSON, zero-dep (`node:assert` + `test/helpers/snapshot.mts`, no snapshot lib):

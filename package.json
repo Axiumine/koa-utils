@@ -1,6 +1,6 @@
 {
 	"name": "@axiumine/koa-utils",
-	"version": "9.3.0",
+	"version": "10.0.0",
 	"description": "Koa Utils",
 	"type": "module",
 	"repository": {
@@ -142,6 +142,10 @@
 			"import": "./dist/lib/throwIfNotValidEnumValue.mjs",
 			"types": "./dist/lib/throwIfNotValidEnumValue.d.mts"
 		},
+		"./files/VirusScanError": {
+			"import": "./dist/files/VirusScanError.mjs",
+			"types": "./dist/files/VirusScanError.d.mts"
+		},
 		"./files/IUploadTemp": {
 			"import": "./dist/files/IUploadTemp.mjs",
 			"types": "./dist/files/IUploadTemp.d.mts"
@@ -169,6 +173,10 @@
 		"./files/fileConst": {
 			"import": "./dist/files/fileConst.mjs",
 			"types": "./dist/files/fileConst.d.mts"
+		},
+		"./files/reEncodePdf": {
+			"import": "./dist/files/reEncodePdf.mjs",
+			"types": "./dist/files/reEncodePdf.d.mts"
 		},
 		"./files/reEncodeToJpeg": {
 			"import": "./dist/files/reEncodeToJpeg.mjs",
@@ -241,6 +249,34 @@
 		"./files/IGlbContainer": {
 			"import": "./dist/files/IGlbContainer.mjs",
 			"types": "./dist/files/IGlbContainer.d.mts"
+		},
+		"./s3/createS3Client": {
+			"import": "./dist/s3/createS3Client.mjs",
+			"types": "./dist/s3/createS3Client.d.mts"
+		},
+		"./s3/putObject": {
+			"import": "./dist/s3/putObject.mjs",
+			"types": "./dist/s3/putObject.d.mts"
+		},
+		"./s3/headObject": {
+			"import": "./dist/s3/headObject.mjs",
+			"types": "./dist/s3/headObject.d.mts"
+		},
+		"./s3/getObjectToFile": {
+			"import": "./dist/s3/getObjectToFile.mjs",
+			"types": "./dist/s3/getObjectToFile.d.mts"
+		},
+		"./s3/deleteObject": {
+			"import": "./dist/s3/deleteObject.mjs",
+			"types": "./dist/s3/deleteObject.d.mts"
+		},
+		"./s3/presignPutUrl": {
+			"import": "./dist/s3/presignPutUrl.mjs",
+			"types": "./dist/s3/presignPutUrl.d.mts"
+		},
+		"./s3/S3ObjectTooLargeError": {
+			"import": "./dist/s3/S3ObjectTooLargeError.mjs",
+			"types": "./dist/s3/S3ObjectTooLargeError.d.mts"
 		},
 		"./graphQL/schema/types/MidNameType": {
 			"import": "./dist/graphQL/schema/types/MidNameType.mjs",
@@ -1249,6 +1285,8 @@
 		"!dist/**/*.js.map"
 	],
 	"peerDependencies": {
+		"@aws-sdk/client-s3": "<4",
+		"@aws-sdk/s3-request-presigner": "<4",
 		"@gltf-transform/core": "<5",
 		"@gltf-transform/extensions": "<5",
 		"@gltf-transform/functions": "<5",
@@ -1265,6 +1303,7 @@
 		"mariadb": "<4",
 		"meshoptimizer": "<2",
 		"mongoose": "<10",
+		"mupdf": "<2",
 		"pg": "<9",
 		"redis": "<7",
 		"reflect-metadata": "<0.3",
@@ -1273,6 +1312,12 @@
 		"sharp": "<1"
 	},
 	"peerDependenciesMeta": {
+		"@aws-sdk/client-s3": {
+			"optional": true
+		},
+		"@aws-sdk/s3-request-presigner": {
+			"optional": true
+		},
 		"@gltf-transform/core": {
 			"optional": true
 		},
@@ -1321,6 +1366,9 @@
 		"mongoose": {
 			"optional": true
 		},
+		"mupdf": {
+			"optional": true
+		},
 		"pg": {
 			"optional": true
 		},
@@ -1341,6 +1389,8 @@
 		}
 	},
 	"devDependencies": {
+		"@aws-sdk/client-s3": "^3.1179.0",
+		"@aws-sdk/s3-request-presigner": "^3.1179.0",
 		"@axiumine/eslint-config-be": "^2.0.2",
 		"@eslint-community/eslint-plugin-eslint-comments": "^4.8.1",
 		"@eslint/eslintrc": "^3.3.7",
@@ -1389,6 +1439,7 @@
 		"mocha": "^12.0.3",
 		"mongodb-memory-server": "^11.3.0",
 		"mongoose": "^9.12.3",
+		"mupdf": "^1.28.6",
 		"patch-package": "8.0.1",
 		"pg": "^8.23.1",
 		"prettier": "^3.10.1",

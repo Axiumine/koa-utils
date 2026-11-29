@@ -81,6 +81,7 @@ Docs hand-written. Nothing verify them → drift silent → consumers read stale
 | `src/lib/PostgreSQL/{error,parse,pool,url,counter,tx,guard,role,clock,lock}/**` (kit subfolders, later parts add more) | `docs/code/lib-postgres.md` |
 | `src/lib/Redis/**` + remaining `src/lib/` utilities | `docs/code/lib-utilities.md` |
 | `src/private/**` | `docs/code/internal.md` |
+| `src/s3/**` | `docs/code/s3.md` |
 | Any file added/removed/moved under `src/` | `REPO.md` |
 | New file under `.github/` or new root doc (`SECURITY.md`, `CONTRIBUTING.md`, ...) | `REPO.md` |
 | Major `version` bump | `SECURITY.md` supported-versions table |

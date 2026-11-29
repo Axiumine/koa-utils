@@ -76,6 +76,10 @@ updates:
           - patch
     ignore:
       - dependency-name: keygrip
+      - dependency-name: "@aws-sdk/client-s3"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@aws-sdk/s3-request-presigner"
+        update-types: ["version-update:semver-major"]
       - dependency-name: "@gltf-transform/core"
         update-types: ["version-update:semver-major"]
       - dependency-name: "@gltf-transform/extensions"
@@ -105,6 +109,8 @@ updates:
       - dependency-name: meshoptimizer
         update-types: ["version-update:semver-major"]
       - dependency-name: mongoose
+        update-types: ["version-update:semver-major"]
+      - dependency-name: mupdf
         update-types: ["version-update:semver-major"]
       - dependency-name: pg
         update-types: ["version-update:semver-major"]
