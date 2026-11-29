@@ -1,6 +1,6 @@
 # File Upload Pipeline
 
-This section covers the `src/files/*` modules that implement koa-utils' upload pipeline: an incoming multipart stream is first written to a temp file (`storeUploadAsTemp`), then run through extension and magic-number MIME validation, a ClamAV virus scan, an (currently disabled) NSFW check, a `sharp`-based re-encode that rebuilds the file from its decoded pixels and writes no metadata (no EXIF, XMP, IPTC or ICC profile), and finally a move out of the temp directory into its permanent home. The two orchestrators — `uploadTempImage` (images) and `uploadTempPdf` (PDFs) — wire these building blocks together into a single call. 3D models (`.glb`) have their own building blocks: the GLB validators and the GLB sanitiser, which checks the file structure, applies a size and content policy and writes a clean copy; there is no GLB orchestrator, the caller chains them (see the example under [GLB sanitiser](#glb-sanitiser)). Pieces are grouped below as constants/interfaces, validators, scanners, re-encoders, the GLB sanitiser, movers, and uploaders (orchestrators).
+This section covers the `src/files/*` modules that implement koa-utils' upload pipeline: an incoming multipart stream is first written to a temp file (`storeUploadAsTemp`), then run through extension and magic-number MIME validation, a ClamAV virus scan, an (currently disabled) NSFW check, a `sharp`-based re-encode that rebuilds the file from its decoded pixels and writes no metadata (no EXIF, XMP, IPTC or ICC profile), and finally a move out of the temp directory into its permanent home. A PDF can, on request, be written again without its active content ([`reEncodePdf`](#reencodepdf)). The two orchestrators — `uploadTempImage` (images) and `uploadTempPdf` (PDFs) — wire these building blocks together into a single call. 3D models (`.glb`) have their own building blocks: the GLB validators and the GLB sanitiser, which checks the file structure, applies a size and content policy and writes a clean copy; there is no GLB orchestrator, the caller chains them (see the example under [GLB sanitiser](#glb-sanitiser)). Pieces are grouped below as constants/interfaces, validators, scanners, re-encoders, the GLB sanitiser, movers, and uploaders (orchestrators).
 
 ## Constants & interfaces
 
@@ -420,6 +420,61 @@ Same pattern targeting WebP: `reEncode` reads the source into a `Buffer` first, 
 
 **Throws:** `Error('Error processing the image')` — if `sharp` fails. Also can throw `throwInternalError()` if unlinking the original fails.
 
+### `reEncodePdf`
+
+**Import:** `import { reEncodePdf, IReEncodePdfOptions, IPdfStripOptions } from '@axiumine/koa-utils/files/reEncodePdf'`
+
+**Signature:**
+```ts
+export async function reEncodePdf(filePath: string, options: IReEncodePdfOptions = {}): Promise<string>
+```
+
+Writes a PDF again, in place, from the objects `mupdf` parsed out of it, after removing what `options.strip` asks for. The pages are not turned into images: text stays text. The new file holds no earlier version (the history of incremental updates is left behind), no object nothing refers to, no bytes outside the document and no encryption (a file that opens without a password comes out decrypted). Images, fonts and page content are copied as they are. The new file can be larger than the old one.
+
+Needs the optional peer `mupdf` (the WebAssembly build of MuPDF, AGPL-3.0-or-later).
+
+```ts
+import { reEncodePdf } from '@axiumine/koa-utils/files/reEncodePdf'
+
+await reEncodePdf(filePath) // the defaults of the table below
+await reEncodePdf(filePath, { strip: { links: true, annotations: true, metadata: false } })
+await reEncodePdf(filePath, { timeout: 10_000 }) // refuse a file that takes longer than 10 s
+```
+
+| `strip` key | Default | Removes |
+|---|---|---|
+| `javaScript` | `true` | JavaScript actions, document scripts, the script of a rendition action, XFA forms. |
+| `actions` | `true` | Every other action but a jump inside the document (`GoTo`) and a web link: `Launch`, `SubmitForm`, `ResetForm`, `ImportData`, `GoToR`, `GoToE`, `GoToDp`, `Named`, `Hide`, `Thread`, `Sound`, `Movie`, `Rendition`, `Trans`, `SetOCGState`, `SetState`, `NOP`, `GoTo3DView`, `RichMediaExecute`. |
+| `embeddedFiles` | `true` | Attached and associated files, file attachment annotations, portfolio settings. |
+| `multimedia` | `true` | `Screen`, `Movie`, `Sound`, `3D` and `RichMedia` annotations, the rendition name tree. |
+| `metadata` | `true` | Document information (author, title, dates), XMP of the document and of its objects, private application data, modification dates, page thumbnails. |
+| `links` | `false` | Actions that open a web address (`URI`). The clickable area stays and does nothing. |
+| `forms` | `false` | The form and its fields, **with the values they show on the page**. XFA goes with this key too. |
+| `annotations` | `false` | Comments, highlights, stamps and every other annotation not named above. Links stay. |
+
+The keys are independent: switching one off keeps its content, whatever the others say. A key set to `undefined` keeps its default.
+
+- `metadata` does not reach what is inside a picture (the EXIF data of an embedded JPEG), nor the author names stored in annotations (`annotations: true` removes those).
+- A rewritten file loses the validity of its digital signatures.
+- Each call runs in a worker thread of its own. The event loop is not blocked, and the memory MuPDF takes is released with the thread, which it would not be otherwise. A thread costs some tens of milliseconds and megabytes, so **at most four run at once** in a process (one per core on a smaller machine); further calls wait for their turn, and the line has no bound: rate limit your uploads. Under the Node permission model the process needs `--allow-worker`.
+- A thread that takes longer than `timeout` is ended. Four files that each run into it hold every other re-encode back for that long.
+- MuPDF repairs a damaged file when it can, and writes its warnings to standard error.
+
+**Parameters:**
+
+| Name | Type | Description |
+|---|---|---|
+| filePath | string | PDF file, rewritten in place. |
+| options.strip | `IPdfStripOptions` | What to remove, see the table. |
+| options.timeout | number (default `30000`) | Milliseconds the work on one file may take, from the start of its thread. Whole number from 1 to 2147483647. |
+
+**Returns:** `Promise<string>` — `filePath`.
+
+**Throws:**
+
+- `TypeError` — an unknown key or a value that is not a boolean, before the file is read: `Unknown key in strip: <key>`, `Unknown key in reEncode: <key>`, `Invalid strip.<key>: expected a boolean`, `Invalid <strip or reEncode>: expected an object`, `Invalid reEncode.timeout: expected a whole number from 1 to 2147483647`.
+- `Error('The PDF is password protected')`, `Error('The PDF has no pages')`, `Error('The worker gave no result in <timeout> ms')`, or the error of MuPDF for a file it cannot read, of `fs`, or of a missing `mupdf`. The file is left as it was when it is refused or the rewrite fails; only a write that fails part way (a full disk) can leave it partly written.
+
 ## GLB sanitiser
 
 A GLB is a container for a glTF 3D model. An uploaded GLB is hostile input in several ways that an image re-encode never meets: the JSON can point at files on your server or at remote URLs, a few bytes of header can claim a texture of 100 000 by 100 000 pixels, a few kilobytes of accessors can claim a billion triangles, compressed geometry can claim a gigantic decoded size, and `extras` and unknown extensions carry data nobody checked. `sanitiseGlb` rejects those files and, for the rest, writes a **fresh** GLB built from what the model really contains.
@@ -739,14 +794,14 @@ try {
 
 ### `uploadTempPdf`
 
-**Import:** `import { uploadTempPdf } from '@axiumine/koa-utils/files/uploadTempPdf'`
+**Import:** `import { uploadTempPdf, IUploadTempPdfOptions } from '@axiumine/koa-utils/files/uploadTempPdf'`
 
 **Signature:**
 ```ts
-export async function uploadTempPdf(pdf: Promise<IFileUpload>): Promise<IUploadTemp>
+export async function uploadTempPdf(pdf: Promise<IFileUpload>, options: IUploadTempPdfOptions = {}): Promise<IUploadTemp>
 ```
 
-Full PDF-upload orchestrator: `storeUploadAsTemp(pdf)` → `validatePdfExtension(fileName, filePath)` → `validateMimeTypePdf(filePath)` → `scanVirus(filePath, { failClosed: true })`. Unlike the image pipeline there is **no re-encode step**: the returned file holds the bytes that were uploaded (a `@todo` comment notes that re-encoding via `dangerzone` is not yet implemented; [security.md](../security.md) L13).
+Full PDF-upload orchestrator: `storeUploadAsTemp(pdf)` → `validatePdfExtension(fileName, filePath)` → `validateMimeTypePdf(filePath)` → `scanVirus(filePath, { failClosed: true })`. Unlike the image pipeline the file is **re-encoded only on request**: without `reEncode` the returned file holds the bytes that were uploaded. With it, [`reEncodePdf`](#reencodepdf) writes the file again without its active content, and `scanVirus` runs a second time on the result, so that what the rewrite opened up (a decrypted file) is scanned too ([security.md](../security.md) L13).
 
 The pipeline **fails closed**: the upload is accepted only when ClamAV called it clean. A refused upload, whatever the reason, leaves no file in `/tmp` (a clean-up that itself fails is reported to Sentry and does not replace the refusal). Every failure is logged with `console.error('Error storing pdf:', e)`. `initClamScan` must have been called. When the scan goes through a unix socket, `clamd` opens the file itself, so it must be able to read `/tmp`; this function has no option for another folder.
 
@@ -755,7 +810,8 @@ import { uploadTempPdf } from '@axiumine/koa-utils/files/uploadTempPdf'
 import { VirusScanError } from '@axiumine/koa-utils/files/VirusScanError'
 
 try {
-	const { tempFile } = await uploadTempPdf(filePromise)
+	// reEncode: true for the defaults, or { strip: { … } }
+	const { tempFile } = await uploadTempPdf(filePromise, { reEncode: { strip: { links: true } } })
 } catch (e) {
 	if (e instanceof VirusScanError) {
 		// e.code: 'VIRUS_FOUND' | 'SCAN_FAILED'
@@ -768,12 +824,14 @@ try {
 | Name | Type | Description |
 |---|---|---|
 | pdf | `Promise<IFileUpload>` | Incoming file upload promise, same shape consumed by `storeUploadAsTemp`. |
+| options.reEncode | `boolean \| IReEncodePdfOptions` | `true` or `{ strip, timeout }` to write the file again (needs `mupdf`). Default `false`. |
 
-**Returns:** `Promise<IUploadTemp>` — `{ ext: 'pdf', tempFile: <path to the validated temp file, unmodified> }`.
+**Returns:** `Promise<IUploadTemp>` — `{ ext: 'pdf', tempFile: <path to the validated temp file> }`, rewritten when `reEncode` asked for it.
 
 **Throws:**
 
 - `VirusScanError` — `code: 'VIRUS_FOUND'` for an infected file, `code: 'SCAN_FAILED'` when the scan gave no verdict.
-- `Error('Error storing pdf')` — any other refusal (size, extension, MIME type, ClamAV never initialized). The original error is not preserved on the thrown object, only logged.
+- `Error('Error storing pdf')` — any other refusal (size, extension, MIME type, ClamAV never initialized, a PDF that cannot be re-encoded such as a password protected one, a missing `mupdf`). The original error is not preserved on the thrown object, only logged.
+- `TypeError` — an invalid option, before the upload is read and without the log line: an unknown key (`Unknown key in options: <key>`) or what `reEncodePdf` refuses.
 
-**Notes:** Because there is no re-encode step, the returned `tempFile` is the same on-disk file `storeUploadAsTemp` wrote — the caller is expected to move it out of `/tmp` (e.g. via `moveFileStaticDomain`) promptly.
+**Notes:** The returned `tempFile` is the file `storeUploadAsTemp` wrote, rewritten in place when asked — the caller is expected to move it out of `/tmp` (e.g. via `moveFileStaticDomain`) promptly.

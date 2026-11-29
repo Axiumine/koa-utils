@@ -321,6 +321,14 @@
 			"./lib/db/log/logGraphql"
 		]
 	},
+	"mupdf": {
+		"runtime": [],
+		"lazy": [
+			"./files/reEncodePdf",
+			"./files/uploadTempPdf"
+		],
+		"typesOnly": []
+	},
 	"pg": {
 		"runtime": [
 			"./dataSources/PostgreSQL"

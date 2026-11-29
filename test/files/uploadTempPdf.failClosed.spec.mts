@@ -1,7 +1,7 @@
 // uploadTempPdf fail closed. Real fs, stubbed clamd verdict. Temp folder fixed → stored path read off scanFile arg.
 import { expect } from 'chai'
 import NodeClam from 'clamscan'
-import { createReadStream, existsSync, mkdtempSync, promises as fsp, rmSync, writeFileSync } from 'node:fs'
+import { createReadStream, existsSync, mkdtempSync, promises as fsp, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import sinon from 'sinon'
@@ -9,6 +9,7 @@ import sinon from 'sinon'
 import { initClamScan } from '../../dist/files/scanVirus.mjs'
 import { uploadTempPdf } from '../../dist/files/uploadTempPdf.mjs'
 import { VirusScanError } from '../../dist/files/VirusScanError.mjs'
+import { dumpPdf, newLoadedPdf, newPlainPdf, saveCopy } from '../helpers/pdfFixtures.mjs'
 import { ISentryProbe, startSentryProbe } from '../helpers/sentryProbeS2.mjs'
 
 describe('uploadTempPdf — fail closed', () => {
@@ -16,10 +17,14 @@ describe('uploadTempPdf — fail closed', () => {
 	let source: string
 	let probe: ISentryProbe
 	let scanFile: sinon.SinonStub
+	let read: boolean
 
 	const upload = (filename = 'document.pdf') =>
 		Promise.resolve({
-			createReadStream: () => createReadStream(source),
+			createReadStream: () => {
+				read = true
+				return createReadStream(source)
+			},
 			filename,
 			mimetype: 'application/pdf',
 			encoding: '7bit'
@@ -46,6 +51,7 @@ describe('uploadTempPdf — fail closed', () => {
 		dir = mkdtempSync(path.join(os.tmpdir(), 'upload-pdf-'))
 		source = path.join(dir, 'source.pdf')
 		writeFileSync(source, '%PDF-1.4\n%%EOF\n')
+		read = false
 	})
 
 	afterEach(async () => {
@@ -109,4 +115,84 @@ describe('uploadTempPdf — fail closed', () => {
 		expect(err.message).to.equal('Error storing pdf')
 		expect(probe.texts().filter((text) => text.includes('ENOENT'))).to.deep.equal([])
 	})
+
+	it('without reEncode the returned file holds the uploaded bytes', async () => {
+		writeFileSync(source, saveCopy(newLoadedPdf()))
+
+		for (const options of [undefined, {}, { reEncode: false }, { reEncode: undefined }]) {
+			const result = await uploadTempPdf(upload(), options)
+
+			expect(readFileSync(result.tempFile).equals(readFileSync(source))).to.equal(true)
+			rmSync(result.tempFile)
+		}
+	})
+
+	it('reEncode true strips the defaults and scans the new file too', async () => {
+		writeFileSync(source, saveCopy(newLoadedPdf()))
+
+		const result = await uploadTempPdf(upload(), { reEncode: true })
+
+		const dump = dumpPdf(readFileSync(result.tempFile))
+		expect(dump).to.not.include('SECRET-DOC-JS')
+		expect(dump).to.include('secret-link.example')
+		expect(scanFile.args).to.deep.equal([[result.tempFile], [result.tempFile]])
+	})
+
+	it('reEncode.strip chooses what goes', async () => {
+		writeFileSync(source, saveCopy(newLoadedPdf()))
+
+		const result = await uploadTempPdf(upload(), { reEncode: { strip: { javaScript: false, links: true } } })
+
+		const dump = dumpPdf(readFileSync(result.tempFile))
+		expect(dump).to.include('SECRET-DOC-JS')
+		expect(dump).to.not.include('secret-link.example')
+	})
+
+	it('a second scan that finds a virus refuses and deletes the re-encoded file', async () => {
+		writeFileSync(source, saveCopy(newPlainPdf()))
+		scanFile.onSecondCall().resolves({ isInfected: true, viruses: ['Late-Signature'] })
+
+		const err = await failure(uploadTempPdf(upload(), { reEncode: true }))
+
+		expect((err as VirusScanError).viruses).to.deep.equal(['Late-Signature'])
+		expect(existsSync(storedPath())).to.equal(false)
+	})
+
+	it('an infected upload is refused before it is re-encoded', async () => {
+		writeFileSync(source, saveCopy(newPlainPdf()))
+		scanFile.resolves({ isInfected: true, viruses: [] })
+
+		await failure(uploadTempPdf(upload(), { reEncode: true }))
+
+		expect(scanFile.callCount).to.equal(1)
+	})
+
+	it('a file that cannot be re-encoded is refused and deleted', async () => {
+		writeFileSync(source, saveCopy(newPlainPdf(), 'encrypt=aes-256,user-password=u,owner-password=o'))
+
+		const err = await failure(uploadTempPdf(upload(), { reEncode: true }))
+
+		expect(err.message).to.equal('Error storing pdf')
+		expect(existsSync(storedPath())).to.equal(false)
+	})
+
+	const wrong: { options: unknown; message: string }[] = [
+		{ options: { strip: { links: true } }, message: 'Unknown key in options: strip' },
+		{ options: { reEncode: { links: true } }, message: 'Unknown key in reEncode: links' },
+		{ options: { reEncode: { timeout: 0 } }, message: 'Invalid reEncode.timeout: expected a whole number from 1 to 2147483647' },
+		{ options: { reEncode: { strip: { link: true } } }, message: 'Unknown key in strip: link' },
+		{ options: { reEncode: 'yes' }, message: 'Invalid reEncode: expected an object' },
+		{ options: { reEncode: null }, message: 'Invalid reEncode: expected an object' },
+		{ options: null, message: 'Invalid options: expected an object' }
+	]
+
+	for (const { options, message } of wrong) {
+		it(`${JSON.stringify(options)} → TypeError before the upload is read`, async () => {
+			const err = await failure(uploadTempPdf(upload(), options as never))
+
+			expect(err).to.be.instanceOf(TypeError)
+			expect(err.message).to.equal(message)
+			expect(read).to.equal(false)
+		})
+	}
 })

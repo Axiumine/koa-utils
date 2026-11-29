@@ -35,6 +35,7 @@ yarn add @node-rs/bcrypt graphql mongoose redis
 | `@node-rs/bcrypt` | the password flows: `lib/encryptPassword`, `lib/hash`, `lib/db/registerNewUser`, `lib/access/createResetPwdFlow`, and the `signUp` / `login*` / `updatePassword` mutations |
 | `graphql` | `graphQL/throw/*`, `graphQL/schema/types/*`, `graphQL/schema/GraphQLInput/*`, the mutations, and every subpath that raises a `GraphQLError` through a `throw*` helper: `lib/checkEmailLen`, `lib/checkPwdLen`, `lib/tryCatchRethrow`, `lib/MongoDB/*`, `lib/MariaDB/throwSqlErrors`, `lib/throwIfNotValidEnumValue`, `lib/access/create*Flow`, `lib/access/*Mailer`, `koa/customFormatErrorFn`, `koa/tdwKoaErrorHandler`, the `koa/middleware/*` handlers, `koa/router/verifyEmail`, `email/SocketLabsLib`, `files/uploadTempImage` and `files/reEncodeTo*` |
 | `mongoose` | `dataSources/MongoDB`, the models (`graphQL/models/MongoDB/*`), the mutations other than `logout` and `refresh`, `lib/db/*`, `lib/OBJECTID_0_OBJ`, `lib/access/create*Flow`, `koa/router/verifyEmail`, `koa/middleware/authenticatedAuthorizationHandler`, `koa/middleware/authenticatedResourceHandler` (its types are also named by a few `.d.mts` files) |
+| `mupdf` | `files/reEncodePdf`, and `files/uploadTempPdf` when called with `reEncode` — loaded lazily, in a worker thread, at each re-encode |
 | `redis` | `dataSources/Redis`, the `login*` / `logout` / `refresh` mutations, `koa/middleware/authenticatedAuthorizationHandler`, `koa/middleware/authenticatedLogoutHandler`, `koa/middleware/authenticatedResourceHandler` |
 | `@gltf-transform/core`, `@gltf-transform/extensions`, `@gltf-transform/functions`, `gltf-validator`, `meshoptimizer` | `files/sanitiseGlb`, `files/sanitiseGlbFile` only (the GLB sanitiser; `sharp` is needed there too). `gltf-validator` is published only as `2.0.0-dev.*` prereleases, so its peer range is `>=2.0.0-0 <3` |
 | `clamscan` | `files/scanVirus`, `files/uploadTempImage`, `files/uploadTempPdf` |
@@ -219,13 +220,15 @@ const photo = await uploadTempImage(filePromise, {
 })
 
 const pdf = await uploadTempPdf(filePromise)  // kept as uploaded
+const clean = await uploadTempPdf(filePromise, { reEncode: true })  // written again without active content
+await uploadTempPdf(filePromise, { reEncode: { strip: { links: true, forms: true } } })
 ```
 
 Pipeline: stream to `/tmp` (5 MB cap) → extension + magic-number MIME check → ClamAV → sharp re-encode. `tempDir`, `maxFileSize`, `maxPixels` and the WebP encoder are options of `uploadTempImage`.
 
 - **Uploads fail closed.** For images and PDFs alike, an infected file, and a scan that gave no verdict, throw `VirusScanError` (`files/VirusScanError`); a refused upload leaves no temp file. `clamd` must be able to read the temp folder.
 - **No metadata is kept.** The re-encoded image has no EXIF, XMP, IPTC or ICC profile, and is turned the way its EXIF orientation said.
-- **PDFs are not re-encoded.** The file `uploadTempPdf` returns holds the uploaded bytes, active content included.
+- **PDFs are re-encoded only on request.** Without `reEncode` the file holds the uploaded bytes, active content included. With it (optional peer `mupdf`), scripts, actions, embedded files, multimedia and metadata are removed by default; `strip` also takes `links`, `forms` and `annotations`. Images and fonts inside the PDF are not rebuilt.
 
 ### S3-compatible storage
 

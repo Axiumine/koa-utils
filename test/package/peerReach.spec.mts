@@ -40,7 +40,9 @@ const PEER_SCOPE: Record<string, RegExp> = {
 	meshoptimizer: GLB_SCOPE,
 	// models, data source, flows, mutations, Koa user readers, db helpers, ObjectId sentinel
 	mongoose:
-		/^\.\/(dataSources\/MongoDB|graphQL\/(models|schema\/mutations)\/|koa\/(middleware|router)\/|lib\/(OBJECTID_0_OBJ|access\/|db\/))/
+		/^\.\/(dataSources\/MongoDB|graphQL\/(models|schema\/mutations)\/|koa\/(middleware|router)\/|lib\/(OBJECTID_0_OBJ|access\/|db\/))/,
+	// PDF re-encode: WASM lib, loaded at 1st re-encode only
+	mupdf: /^$/
 }
 
 // subpath → the only peers it may reach (runtime, lazy or types). [] = none. Snapshot regen cannot add one.
@@ -223,6 +225,7 @@ const PEER_BUDGET: Record<string, string[]> = {
 	'./files/checkGlbContainer': [],
 	'./files/sanitiseGlb': GLB_SANITISER_PEERS,
 	'./files/sanitiseGlbFile': GLB_SANITISER_PEERS,
+	'./files/reEncodePdf': ['mupdf'],
 	'./files/validateGlbExtension': ['fs-extra'],
 	'./files/validateMimeTypeGlb': ['file-type', 'fs-extra']
 }
@@ -231,6 +234,9 @@ const PEER_BUDGET: Record<string, string[]> = {
 // Same specifier set as ts.preProcessFile on every dist file (cross-checked by hand, 0 diff)
 const FROM = /^\s*(?:import|export)\b[^'"`;]*?\bfrom\s*['"]([^'"]+)['"]|^\s*import\s*['"]([^'"]+)['"]/gm
 const CALL = /\bimport\(\s*['"]([^'"]+)['"]\s*\)/g
+// worker script, `new URL('./x.mjs', import.meta.url)`: runs on call → followed like a relative import. Gap before
+// literal + `)` after it: Stryker wrap literal in mutation dry run → walk must still see script
+const WORKER = /\bnew URL\([^;]*?['"](\.[^'"]+\.mjs)['"]\)?,\s*import\.meta\.url/g
 
 const specsOf = (re: RegExp, text: string): string[] => [...text.matchAll(re)].map((m) => m[1] ?? m[2] ?? '')
 
@@ -255,7 +261,9 @@ const scan = (file: string, types: boolean): { bare: string[]; lazy: string[]; r
 	return {
 		bare: specs.map(pkgOf).filter(isName),
 		lazy: (types ? [] : calls).map(pkgOf).filter(isName),
-		rel: specs.filter((s) => s.startsWith('.')).map((s) => resolve(dirname(file), types ? s.replace(/\.mjs$/, '.d.mts') : s))
+		rel: [...specs, ...(types ? [] : specsOf(WORKER, text))]
+			.filter((s) => s.startsWith('.'))
+			.map((s) => resolve(dirname(file), types ? s.replace(/\.mjs$/, '.d.mts') : s))
 	}
 }
 

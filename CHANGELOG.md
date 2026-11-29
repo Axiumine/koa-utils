@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-Hardens the upload pipelines (virus scan, metadata, limits) and adds S3-compatible storage. Eight new `exports` keys and two new optional peer dependencies. **Some behaviour of `uploadTempImage`, `uploadTempPdf`, `scanVirus`, `initClamScan` and the image re-encoders changes: read "Changed" before upgrading.**
+Hardens the upload pipelines (virus scan, metadata, limits) and adds S3-compatible storage. Nine new `exports` keys and three new optional peer dependencies. **Some behaviour of `uploadTempImage`, `uploadTempPdf`, `scanVirus`, `initClamScan` and the image re-encoders changes: read "Changed" before upgrading.**
 
 ### Added
 
@@ -15,6 +15,8 @@ Hardens the upload pipelines (virus scan, metadata, limits) and adds S3-compatib
 - `scanVirus(filePath, { failClosed: true })` rejects with a `VirusScanError` unless ClamAV said the file is clean. Without the option it still resolves.
 - `uploadTempImage(img, { tempDir, maxFileSize, maxPixels, webp: { lossless, quality } })`. A call without options works as before, with the differences under "Changed". `maxPixels` is passed to `sharp` as `limitInputPixels`. The WebP default stays lossless at quality 100.
 - `storeUploadAsTemp(upload, { dir, maxFileSize })`. `storeUploadAsTemp(upload, maxFileSize)` works as before.
+- `files/reEncodePdf`: `reEncodePdf(filePath, { strip })` writes a PDF again, in place, from its parsed objects, in a worker thread (at most four at once, each ended after `timeout`, 30 s by default). By default it removes JavaScript, other actions (a jump inside the document stays), embedded files, multimedia and metadata; `strip` switches each of these off and can also remove `links`, `forms` and `annotations`. The new file holds no earlier version, no unused object and no encryption. New optional peer `mupdf`, `<2` (AGPL-3.0-or-later), loaded only by a re-encode.
+- `uploadTempPdf(pdf, { reEncode })`: `true` or `{ strip, timeout }` re-encodes the PDF after the virus scan and scans the new file too. Without the option the uploaded bytes are returned, as before.
 - S3-compatible storage (Cloudflare R2): `s3/createS3Client`, `s3/putObject`, `s3/headObject`, `s3/getObjectToFile` (never writes more than `maxBytes`), `s3/deleteObject`, `s3/presignPutUrl` (content type and content length signed into the URL) and `s3/S3ObjectTooLargeError`. New optional peers `@aws-sdk/client-s3` and `@aws-sdk/s3-request-presigner`, both `<4`; only the `s3/` subpaths load them. Reference: `docs/code/s3.md`.
 
 ### Changed
@@ -38,7 +40,7 @@ Hardens the upload pipelines (virus scan, metadata, limits) and adds S3-compatib
 ### Notes
 
 - `removeInfected` does not delete an infected file when the scan goes through a unix socket or TCP: it is a flag of the ClamAV command-line scanners. A direct caller of `scanVirus` deletes the file itself.
-- `uploadTempPdf` does not re-encode: the file it returns holds the uploaded bytes (`docs/security.md` L13).
+- Without `reEncode`, the file `uploadTempPdf` returns holds the uploaded bytes. A re-encode does not turn pages into images and does not rebuild the pictures and fonts inside a PDF (`docs/security.md` L13).
 - The refusal of a `PUT` with another content type or length through a presigned URL was checked against SeaweedFS, not against Cloudflare R2. Check it on your own bucket.
 
 ## 9.3.0 — 2026-11-23

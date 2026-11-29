@@ -270,6 +270,20 @@ Internal modules behind `files/sanitiseGlb`, `files/sanitiseGlbFile` and `files/
 
 Rules that the tests pin: the first stage that finds a problem ends the run; a hostile file never throws; `sanitiseGlb` works on a private copy of its input, because glTF Transform reads from offset 0 of the underlying buffer and a pooled `Buffer` or a view would fail; a texture no material uses is pruned and therefore never decoded; the `gltf-validator` peer range is `>=2.0.0-0 <3` because every release is a `2.0.0-dev.*` prerelease.
 
+## `pdf/` — PDF re-encode internals
+
+Internal modules behind `files/reEncodePdf` (public reference: `docs/code/files.md`). Never exported. `mupdf` is imported for its types, and loaded with `await import('mupdf')` by `rewritePdf` only.
+
+| Module | What it does |
+|---|---|
+| `resolvePdfOptions` | `assertKnownKeys(value, known, name)` throws `TypeError` for a non-object or an unknown key. `resolvePdfOptions(options)` checks the options and answers `{ strip, timeout }`: the set of categories to remove (`TPdfStrip`) and the time limit in milliseconds, defaults applied. |
+| `pdfStripRules` | The tables: action type (`/S`) → category, annotation `/Subtype` → category (any other one but `Link` is `annotations`), keys removed from any dictionary, from the catalog, from its name trees and from the trailer. |
+| `pdfDictionary` | `clearDictionary` removes every entry. `visitDictionaries(root, visit)` walks the dictionaries written inside an object, without following references and without recursion. |
+| `stripPdf` | `stripPdf(document, strip)`: removed annotations are taken off the page and emptied (a structure tree can still reference them); removed actions are emptied wherever they are; keys go by the tables. Every entry of the cross-reference table is visited. |
+| `rewritePdf` | Opens the bytes, refuses a password protected file and one without pages, strips, saves with `garbage=compact,compress,encrypt=none` and answers the new bytes. `deduplicate`, `clean` and `sanitize` are left out because each changed how pages of real files render. |
+| `runInWorker` | `runInWorker(script, workerData, timeout)` runs a script once in a worker thread and answers its one message, then ends the thread; rejects with the error it throws, when it ends without a message or when it takes longer than `timeout` ms. It settles only once the thread is gone (a failing `terminate()` aside). |
+| `rewritePdfWorker` | The worker entry: `rewritePdf` on `workerData`, the result posted back. No logic of its own, so that every rule is tested in the test process. |
+
 ## `graphQL/Consts`
 
 Shared user-facing error copy for internal error paths.
@@ -815,6 +829,10 @@ export async function applyPasswordReset(
 ```
 
 The transaction body of `updatePassword`, moved out of the resolver file only to keep it inside the complexity budget. Reads the record through `deps.getResetPwd(session, uEmail)`, runs `assertResetAllowed`, writes the new password through `deps.updatePasswordDb` (a falsy result throws `throwInternalError()`, 500, and skips the cleanup), clears the request through `deps.removeResetReq`, and returns the account holder's name for the post-commit confirmation mail. `IApplyPasswordResetDeps` has the same three members as the public `IUpdatePasswordDeps`.
+
+## `lib/createLimiter`
+
+`createLimiter(size)` answers `inTurn(task)`, which starts `task` when fewer than `size` are running and otherwise queues it, first come first served. The place is freed whether the task resolves or rejects. The queue has no bound. `files/reEncodePdf` uses one per process to cap its worker threads.
 
 ## `lib/importOptional`
 

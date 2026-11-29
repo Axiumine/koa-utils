@@ -12,7 +12,7 @@ Distributed on npm as ESM-only (`.mjs`) with `.d.mts` declarations. Node `^24.14
 src/
 ├── dataSources/      # Connect/disconnect helpers for Mongo, MariaDB, PostgreSQL, Redis
 ├── email/            # SocketLabsLib (transactional email client, hard-coded copy); createSocketLabsSender (one-mail sender on a built-in `fetch` client, no peer) + its types ISocketLabsSenderOptions, ISocketLabsMessage, ISocketLabsSendResult, ISocketLabsClient
-├── files/            # Upload pipeline: store → validate ext+mime → ClamAV scan (VirusScanError) → re-encode (sharp) → move; GLB: validateGlbExtension, validateMimeTypeGlb, checkGlbContainer, sanitiseGlb, sanitiseGlbFile + GLB_POLICY_DEFAULTS, GLB_REJECT_CODES, IGlbSanitiseResult, IGlbContainer
+├── files/            # Upload pipeline: store → validate ext+mime → ClamAV scan (VirusScanError) → re-encode (sharp; PDF on request: reEncodePdf, MuPDF) → move; GLB: validateGlbExtension, validateMimeTypeGlb, checkGlbContainer, sanitiseGlb, sanitiseGlbFile + GLB_POLICY_DEFAULTS, GLB_REJECT_CODES, IGlbSanitiseResult, IGlbContainer
 ├── graphQL/
 │   ├── models/MongoDB/   # Mongoose models (UserBase, log/*)
 │   ├── schema/
@@ -88,10 +88,12 @@ src/
     ├── email/accountMessages.mts, resetMessages.mts, noticeMessages.mts, htmlFrame.mts, messageParts.mts, escapeHtml.mts, orFalse.mts, IEmailContent.mts  # SocketLabsLib copy builders + HTML escaping
     ├── files/_validateMimeType.mts, reEncode.mts, replaceExtension.mts, assertWholeNumber.mts, assertNoTraversal.mts
     ├── glb/            # GLB sanitiser internals (22 modules + 1 type file): policy resolver, JSON checks, image header readers, validator, rewrite, texture re-encode
+    ├── pdf/            # PDF re-encode internals (7 modules): option resolver, strip rules and walk, rewrite, worker entry and runner
     ├── graphQL/Consts.mts, schema/{context,mutations}/
     └── lib/access/{db/* (incl. abandonUser.mts), handleIf*, assertVerifyEmailAllowed.mts, emailChangeHandlers.mts, pathTools.mts,
                    safeEqualSecret.mts, assertResetAllowed.mts, applyPasswordReset.mts}
         lib/importOptional.mts, loadEnv.mts, sentry.mts, createSentryClient.mts, ISentryClient.mts  # optional-peer loader, dotenv + Sentry facades
+        lib/createLimiter.mts  # at most N tasks at once, the others wait (PDF worker threads)
         lib/PostgreSQL/{civilCalendar, readField, errorCodeOf, poolUrlSecrets, scrubSecrets, assertPoolOptions, connectAndCheck, checkedClient, txSettings, txHandle, txFailure, runTxBody, runTxAttempt, runTxWithRetries, TX_BEGIN_STATEMENTS, internalFailure, mapViolation, mapTypedError, constraintDetails, constraintField, assertVersionGuardInput, versionText, POSTGRES_STATE_KEY, POSTGRES_STATE_LAYOUT, postgresState, clockSlot, clockInstant, clockStatement, lockOrderPlan, admitLock, rankCheckOption, ROLE_CATALOG_SQL, ROLE_ATTRIBUTES, ROLE_PRIVILEGES, rolePlan, roleCheckOf, roleFailureSubject, checkRoleOnClient, runRoleChecks, membershipOutsider, missingGrant, missingColumn, missingObject, catalogRows, catalogRow, catalogText, catalogFlag, isRoleName, isQualifiedName, isOneOf, isNameList}.mts + I*.mts  # internals of the PostgreSQL kit
 ```
 
@@ -161,7 +163,7 @@ Source files use `.mts` extension and `.mjs` import specifiers (NodeNext module 
 
 ## 3. Package exports
 
-`package.json` enumerates 301 explicit subpath exports — no barrel, no root entry. Consumers import deep paths:
+`package.json` enumerates 302 explicit subpath exports — no barrel, no root entry. Consumers import deep paths:
 
 ```ts
 import { authenticatedResourceHandler } from '@axiumine/koa-utils/koa/middleware/authenticatedResourceHandler'
@@ -210,9 +212,9 @@ Driver-agnostic leaf pieces, the transaction wrapper, the error mapper, the writ
 
 Both files export a function matching their own name: `src/files/uploadTempImage.mts` exports `uploadTempImage` (named `uploadTemp` up to and including 6.0.0), `src/files/uploadTempPdf.mts` exports `uploadTempPdf`.
 
-Pipeline: `storeUploadAsTemp` (writes the stream to `<dir>/<uuid>.<ext>`, `/tmp` and a 5 MB cap by default) → `validateJpgPngExtension` / `validatePdfExtension` → `validateMimeTypeImages` / `validateMimeTypePdf` (file-type magic-number check) → `scanVirus` (clamscan, requires `initClamScan()` to be called once at boot) → re-encode to WebP for images / passthrough for PDF. NSFW check is commented out (Sightengine integration scaffolded).
+Pipeline: `storeUploadAsTemp` (writes the stream to `<dir>/<uuid>.<ext>`, `/tmp` and a 5 MB cap by default) → `validateJpgPngExtension` / `validatePdfExtension` → `validateMimeTypeImages` / `validateMimeTypePdf` (file-type magic-number check) → `scanVirus` (clamscan, requires `initClamScan()` to be called once at boot) → re-encode to WebP for images / for a PDF only when `reEncode` asks. NSFW check is commented out (Sightengine integration scaffolded).
 
-`uploadTempImage` fails closed: it calls `scanVirus` with `failClosed: true`, so an infected file and a scan without a verdict throw `VirusScanError` (`src/files/VirusScanError.mts`), and every refusal deletes the upload and any partial output. Its options are `tempDir`, `maxFileSize`, `maxPixels` (sharp `limitInputPixels`) and `webp: { lossless, quality }`. The private `reEncode` turns the pixels by the EXIF orientation and writes no metadata (no EXIF, XMP, IPTC or ICC). `uploadTempPdf` fails closed the same way; it has no options and does not re-encode (`docs/security.md` L13). `initClamScan` merges `clamdscan` field by field and drops the default unix socket when the caller passes `host` or `port`. The tests talk to an in-process fake daemon (`test/helpers/fakeClamd.mts`).
+`uploadTempImage` fails closed: it calls `scanVirus` with `failClosed: true`, so an infected file and a scan without a verdict throw `VirusScanError` (`src/files/VirusScanError.mts`), and every refusal deletes the upload and any partial output. Its options are `tempDir`, `maxFileSize`, `maxPixels` (sharp `limitInputPixels`) and `webp: { lossless, quality }`. The private `reEncode` turns the pixels by the EXIF orientation and writes no metadata (no EXIF, XMP, IPTC or ICC). `uploadTempPdf` fails closed the same way. Its option `reEncode` (`true` or `{ strip }`) runs `reEncodePdf` (`src/files/reEncodePdf.mts`) after the scan and scans again: MuPDF (optional peer `mupdf`, loaded in a worker thread per file) writes the PDF again from its parsed objects, without scripts, actions, embedded files, multimedia and metadata by default, and without links, forms or annotations on request (`docs/security.md` L13). `initClamScan` merges `clamdscan` field by field and drops the default unix socket when the caller passes `host` or `port`. The tests talk to an in-process fake daemon (`test/helpers/fakeClamd.mts`).
 
 Static-file move targets: `UPLOAD_IMG_DIRECTORY_URL = ${cwd}/upload/uimg`, `${STATIC_FOLDER}` from env.
 
@@ -258,7 +260,7 @@ Sentry is reached through the internal `private/lib/sentry` facade (`captureExce
 - **Module shape:** one named export per file, file name matches export. `mutations/X.mts` exports a plain object with `description`, `type`, `args`, `resolve` ready to drop into a `GraphQLObjectType` `fields`.
 - **Mongo transactions:** `mongoose.startSession()` + `session.withTransaction(...)` + `endSession()` in `finally`. Always pass the `session` to all model calls.
 - **Errors:** never `throw new Error('...')` inside business logic — always go through a `throw*Error()` helper. Internal-only fatal paths use `throwInternalError()`.
-- **Tests:** `test/` mirrors `src/` layout (308 `*.spec.mts` files, 341 `.mts` files total), plus one property-based spec, `test/property/inputHandling.spec.ts` (`.ts` on purpose: the OpenSSF Scorecard Fuzzing check scans only `*.ts`/`*.tsx`; it uses `fast-check`). Run via Mocha (`.mocharc.json`, two spec globs: `dist-test/**/*.spec.mjs`, the `build:tests` output of `test/`, and `scripts/**/*.spec.mts`, the 4 colocated specs of the caps tooling loaded straight from source), with sinon + chai + `mongodb-memory-server`. Coverage via c8 (`.c8rc.json`): `check-coverage`, `per-file`, and all four metrics (`lines`/`statements`/`functions`/`branches`) at 100. `.githooks/pre-commit` runs, in this order, the lockfile and Yarn config check (always), `yarn check:static`, `yarn test:coverage` and Qodana, on every commit touching `src/`, `test/`, `scripts/`, `package.json`, `.c8rc.json`, `.mocharc.json`, a `tsconfig*.json`, `eslint.config.js`, `eslint-suppressions.json`, `knip.config.js`, `fta.json` or `.code-caps-baseline.json`; docs-only commits skip every heavy step. `.githooks/pre-push` re-runs `check:static` and the Semgrep scan and canaries then `yarn ratchet:against` on the merge base with `origin/main`, on a push that touches the same paths plus `.semgrep/` and `.github/workflows/semgrep.yml`. Three zero-dependency snapshot specs pin the public surface: `test/package/publicApi.spec.mts` (the `exports` map against `dist/` plus runtime symbol names, snapshot `test/__snapshots__/public-api.json`) and `test/graphQL/throw/errorCatalog.spec.mts` (every `throwXxx` status, title and description, snapshot `test/__snapshots__/graphql-errors.json`, cross-checked against `docs/code/graphql-errors.md`) and `test/package/peerReach.spec.mts` (a static walk of built `dist/` from every `exports` key: which subpaths load which peer at import, lazily, or in types only; snapshot `test/__snapshots__/peer-reach.json`). Regenerate on an intentional change only: `UPDATE_SNAPSHOT=1 yarn test`, then read the diff.
+- **Tests:** `test/` mirrors `src/` layout (315 `*.spec.mts` files, 349 `.mts` files total), plus one property-based spec, `test/property/inputHandling.spec.ts` (`.ts` on purpose: the OpenSSF Scorecard Fuzzing check scans only `*.ts`/`*.tsx`; it uses `fast-check`). Run via Mocha (`.mocharc.json`, two spec globs: `dist-test/**/*.spec.mjs`, the `build:tests` output of `test/`, and `scripts/**/*.spec.mts`, the 4 colocated specs of the caps tooling loaded straight from source), with sinon + chai + `mongodb-memory-server`. Coverage via c8 (`.c8rc.json`): `check-coverage`, `per-file`, and all four metrics (`lines`/`statements`/`functions`/`branches`) at 100. `.githooks/pre-commit` runs, in this order, the lockfile and Yarn config check (always), `yarn check:static`, `yarn test:coverage` and Qodana, on every commit touching `src/`, `test/`, `scripts/`, `package.json`, `.c8rc.json`, `.mocharc.json`, a `tsconfig*.json`, `eslint.config.js`, `eslint-suppressions.json`, `knip.config.js`, `fta.json` or `.code-caps-baseline.json`; docs-only commits skip every heavy step. `.githooks/pre-push` re-runs `check:static` and the Semgrep scan and canaries then `yarn ratchet:against` on the merge base with `origin/main`, on a push that touches the same paths plus `.semgrep/` and `.github/workflows/semgrep.yml`. Three zero-dependency snapshot specs pin the public surface: `test/package/publicApi.spec.mts` (the `exports` map against `dist/` plus runtime symbol names, snapshot `test/__snapshots__/public-api.json`) and `test/graphQL/throw/errorCatalog.spec.mts` (every `throwXxx` status, title and description, snapshot `test/__snapshots__/graphql-errors.json`, cross-checked against `docs/code/graphql-errors.md`) and `test/package/peerReach.spec.mts` (a static walk of built `dist/` from every `exports` key: which subpaths load which peer at import, lazily, or in types only; snapshot `test/__snapshots__/peer-reach.json`). Regenerate on an intentional change only: `UPDATE_SNAPSHOT=1 yarn test`, then read the diff.
 
 ---
 
@@ -278,7 +280,7 @@ Sentry is reached through the internal `private/lib/sentry` facade (`captureExce
   `tsconfig.json` sets `"inlineSources": true`, so every emitted map embeds the complete original `.mts` as
   `sourcesContent`, `src/private/**` included. The build still writes them, so local `--enable-source-maps` debugging
   is unaffected; they just do not ship. `npm pack --dry-run` must report zero `.map` files.
-- `peerDependencies` covers every runtime lib, 24 entries. Each carries an upper bound and no floor (`"redis": "<7"`,
+- `peerDependencies` covers every runtime lib, 25 entries. Each carries an upper bound and no floor (`"redis": "<7"`,
   `"mongoose": "<10"`); `keygrip` keeps its own `^1.1.0`. A floor would assert a minimum never tested here and would
   warn consumers whose install worked yesterday, so ranges only ever close the top end. Set the bound at the major
   above whichever is higher, the version this repo builds against or the current release on npm — deriving it from
@@ -288,7 +290,7 @@ Sentry is reached through the internal `private/lib/sentry` facade (`captureExce
   (786 passing, 100% on all four metrics, `declaration: true` + `skipLibCheck: false`) before the range was written.
   `redis` stayed swapped in and is now the pinned devDependency; `graphql` was restored to `16.x`, which is what every
   consumer runs — `@apollo/server@5` peers `^16.11.0` and no Apollo release supports 17 yet.
-  Library declares zero `dependencies` — consumer must install peers. All 24 are `optional` in
+  Library declares zero `dependencies` — consumer must install peers. All 25 are `optional` in
   `peerDependenciesMeta` (8.0.0; `uuid` left the list, tokens use `node:crypto`) because no barrel exists and each is
   reachable only through subpaths the consumer opts into. That holds only while it stays true — a root `"."`
   export, or an import of a peer from a module every subpath reaches, makes it a hard requirement again.

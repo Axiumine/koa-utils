@@ -10,6 +10,7 @@ Repo-wide rules in root `CLAUDE.md`. Editing this file → Rule 0 there first (c
 - `@sentry/node` + `dotenv` = optional peers, reached by many subpaths → only `lib/sentry.mts` + `lib/loadEnv.mts` import them (top-level `await importOptional(...)`, no-op when absent). Reporting → `import * as Sentry from '@private/lib/sentry.mjs'`. Env file → `loadEnv()` at module scope after the imports, where `dotenv.config()` ran. Never import `@sentry/node` / `dotenv` direct (`test/package/peerReach.spec.mts` `PEER_SCOPE` fails). Absent-peer behaviour tested on a real copy of `dist/` without the peer: `test/helpers/isolatedDist.mts`.
 - `private/glb/**` read hostile JSON only via `jsonAccess` (`field` own-property, `countOf`, `listOf`, `itemOf`, `childOf`). Never index by key from file direct, never trust a type. Wrong type / missing / `constructor` → empty or `0`, no throw. `security/detect-object-injection` = error.
 - `private/glb/**` file over `fta` cap 50 → split by concern, not suppress (`readImageHeader` → `readJpegSize`, `readKtx2Size`).
+- `private/pdf/**`: logic tested in test process (`test/private/pdf/`), worker entry `rewritePdfWorker` stay logic-free. Stryker mutant not active inside worker thread → logic there = untested.
 - Guards mail via injected `IVerifyEmailMailer`, never `new SocketLabsLib()` inline. Disposal policy come from factory's single writer → never branch on `onAbandon` inside a guard. → `src/lib/access/CLAUDE.md`.
 
 ## Security — full prose, do not compress

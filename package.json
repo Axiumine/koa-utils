@@ -174,6 +174,10 @@
 			"import": "./dist/files/fileConst.mjs",
 			"types": "./dist/files/fileConst.d.mts"
 		},
+		"./files/reEncodePdf": {
+			"import": "./dist/files/reEncodePdf.mjs",
+			"types": "./dist/files/reEncodePdf.d.mts"
+		},
 		"./files/reEncodeToJpeg": {
 			"import": "./dist/files/reEncodeToJpeg.mjs",
 			"types": "./dist/files/reEncodeToJpeg.d.mts"
@@ -1299,6 +1303,7 @@
 		"mariadb": "<4",
 		"meshoptimizer": "<2",
 		"mongoose": "<10",
+		"mupdf": "<2",
 		"pg": "<9",
 		"redis": "<7",
 		"reflect-metadata": "<0.3",
@@ -1359,6 +1364,9 @@
 			"optional": true
 		},
 		"mongoose": {
+			"optional": true
+		},
+		"mupdf": {
 			"optional": true
 		},
 		"pg": {
@@ -1431,6 +1439,7 @@
 		"mocha": "^12.0.3",
 		"mongodb-memory-server": "^11.3.0",
 		"mongoose": "^9.12.3",
+		"mupdf": "^1.28.6",
 		"patch-package": "8.0.1",
 		"pg": "^8.23.1",
 		"prettier": "^3.10.1",

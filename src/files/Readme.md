@@ -67,6 +67,20 @@ environment) securely, here is a bullet list of best practices:
 
 By following these steps, you can significantly reduce the risk of security issues when handling image uploads.
 
+## PDF documents
+
+A PDF can run scripts, start programs, send form data, carry other files and keep who wrote it. `uploadTempPdf` scans
+it and returns the uploaded bytes unless `reEncode` is given.
+
+- **Re-encode what you serve**: `uploadTempPdf(pdf, { reEncode: true })`, or `reEncodePdf(path, { strip })`, writes the
+  file again with MuPDF (optional peer `mupdf`). The new file holds no earlier version and no encryption.
+- **Choose what to remove**: `javaScript`, `actions`, `embeddedFiles`, `multimedia` and `metadata` are removed by
+  default; `links`, `forms` and `annotations` on request. `forms` takes the filled-in values off the page.
+- **Know the limit**: pages are not turned into images. Pictures and fonts inside the PDF are copied as they are. Serve
+  uploads as downloads, and convert hostile files in a sandbox.
+- **Mind the load**: each re-encode runs in its own worker thread, four at most at once, each ended after `timeout`
+  (30 s by default). Further files wait in line: rate limit your uploads.
+
 ## 3D models (GLB)
 
 A GLB is not an image, and the list above does not cover it. A binary glTF is a JSON document plus binary data, so the

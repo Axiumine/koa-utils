@@ -58,6 +58,9 @@
 	"./files/moveTempFile": [
 		"moveTempFile"
 	],
+	"./files/reEncodePdf": [
+		"reEncodePdf"
+	],
 	"./files/reEncodeToJpeg": [
 		"reEncodeToJpeg"
 	],

@@ -8,7 +8,7 @@ A library, not a service. It has no process, port or scheduler of its own. A con
 
 ## Structure
 
-There is no barrel. Each public symbol lives in its own file and is reachable only through its own `exports` subpath (301 of them). That is a design decision with a consequence: a consumer that never imports a subpath never loads the optional peer behind it.
+There is no barrel. Each public symbol lives in its own file and is reachable only through its own `exports` subpath (302 of them). That is a design decision with a consequence: a consumer that never imports a subpath never loads the optional peer behind it.
 
 ```mermaid
 flowchart LR
@@ -63,7 +63,7 @@ flowchart LR
 
 **Password reset.** `resetPwd` stores a random `account.resetHash` and mails a link; `updatePassword` accepts it only within its window and only if the hash matches. It never reads or writes the email-verification hash.
 
-**Upload.** The stream is capped (5 MB by default), written to a temp file, checked by extension and by magic number, scanned by ClamAV and, for images, re-encoded with sharp without metadata. `uploadTempImage` and `uploadTempPdf` reject a file that fails a step, one the scan could not check included, and delete it. A PDF is not re-encoded ([security.md](security.md) L13).
+**Upload.** The stream is capped (5 MB by default), written to a temp file, checked by extension and by magic number, scanned by ClamAV and, for images, re-encoded with sharp without metadata. `uploadTempImage` and `uploadTempPdf` reject a file that fails a step, one the scan could not check included, and delete it. A PDF is re-encoded only when asked (`uploadTempPdf(pdf, { reEncode })`): MuPDF writes it again, in a worker thread, without its active content ([security.md](security.md) L13).
 
 **Direct upload to object storage.** The server signs a `PUT` URL with the content type and length (`presignPutUrl`), the browser uploads to the bucket, and a worker of the consumer downloads the object under a size limit (`getObjectToFile`), checks it and stores the result under another key (`putObject`).
 
