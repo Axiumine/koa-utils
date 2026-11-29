@@ -227,6 +227,72 @@ describe('files/sanitiseGlb: hostile files are rejected, never thrown on', funct
 			expect(rejectedOf(await sanitiseGlb(dense)).map((reason) => reason.limit)).to.include('maxAccessorElements')
 		})
 
+		// small file, huge reader alloc → refused from JSON, before reader
+		describe('memory the reader would take', () => {
+			const MIB = 1024 * 1024
+			const overOne = (limit: string) => (result: IGlbSanitiseResult) => {
+				expect(rejectedOf(result).map((reason) => reason.limit)).to.deep.equal([limit])
+				expect(result.stats.texturesReencoded).to.equal(0)
+			}
+			// 1 view of `bytes` + `count` extra accessors, each made by `accessor`
+			const fanned = (bytes: number, count: number, accessor: object) =>
+				packGlb(
+					{
+						asset: { version: '2.0' },
+						buffers: [{ byteLength: bytes }],
+						bufferViews: [{ buffer: 0, byteLength: bytes }],
+						accessors: Array.from({ length: count }, () => accessor)
+					},
+					new Uint8Array(bytes)
+				)
+
+			it('600 accessors over one 8 MiB view', async () => {
+				const glb = fanned(8 * MIB, 600, { bufferView: 0, componentType: 5126, count: MIB / 2, type: 'VEC4' })
+				overOne('maxAccessorBytes')(await sanitiseGlb(glb))
+			})
+
+			it('4900 accessors without a buffer view', async () => {
+				const glb = fanned(4, 4900, { componentType: 5126, count: 2_000_000, type: 'MAT4' })
+				overOne('maxAccessorBytes')(await sanitiseGlb(glb))
+			})
+
+			it('4900 sparse accessors with 1 sparse element each', async () => {
+				const sparse = { count: 1, indices: { bufferView: 0, componentType: 5125 }, values: { bufferView: 0 } }
+				const glb = fanned(16, 4900, { componentType: 5126, count: 2_000_000, type: 'VEC4', sparse })
+				overOne('maxAccessorBytes')(await sanitiseGlb(glb))
+			})
+
+			it('100 images over one view of 2 MiB', async () => {
+				const png = await makeImage('png')
+				const bytes = new Uint8Array(2 * MIB)
+				bytes.set(png)
+				const glb = packGlb(
+					{
+						asset: { version: '2.0' },
+						buffers: [{ byteLength: bytes.length }],
+						bufferViews: [{ buffer: 0, byteLength: bytes.length }],
+						images: Array.from({ length: 100 }, () => ({ bufferView: 0, mimeType: 'image/png' }))
+					},
+					bytes
+				)
+				overOne('maxImageBytes')(await sanitiseGlb(glb))
+			})
+
+			it('an ordinary file passes at exactly the bytes its accessors take, not one below', async () => {
+				const glb = await buildGlb({ triangles: 300, vertices: 300 })
+				const { json } = splitGlb(glb)
+				const components: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 }
+				const widths: Record<number, number> = { 5121: 1, 5123: 2, 5125: 4, 5126: 4 }
+				const bytes = (json['accessors'] as Record<string, any>[]).reduce(
+					(sum, a) => sum + a['count'] * (components[a['type'] as string] ?? 0) * (widths[a['componentType'] as number] ?? 0),
+					0
+				)
+				expect(bytes).to.be.greaterThan(0)
+				expect((await sanitiseGlb(glb, { maxAccessorBytes: bytes })).accepted).to.equal(true)
+				overOne('maxAccessorBytes')(await sanitiseGlb(glb, { maxAccessorBytes: bytes - 1 }))
+			})
+		})
+
 		it('a buffer that declares far more bytes than the limit', async () => {
 			const glb = patchGlbJson(await buildGlb(), (json) => {
 				json['buffers'][0].byteLength = 4_000_000_000

@@ -145,6 +145,29 @@ describe('s3 getObjectToFile', () => {
 		expect(err.code).to.not.equal('ENOENT')
 	})
 
+	// silent service → socketTimeout ends it, no pending call, no file
+	for (const [name, write] of [
+		['stalls in the middle of the body', (res: http.ServerResponse) => res.writeHead(200, { 'content-length': 10 }).write('0123')],
+		['never answers', () => {}]
+	] as const) {
+		it(`a service that ${name} → TimeoutError, no file`, async () => {
+			client.destroy()
+			client = createS3Client({
+				endpoint: fake.endpoint,
+				region: 'auto',
+				accessKeyId: 'test',
+				secretAccessKey: 'test',
+				socketTimeout: 200
+			})
+			fake.override = (_req, res) => void write(res)
+
+			const err = await failure(get(10))
+
+			expect(err.name).to.equal('TimeoutError')
+			expect(existsSync(filePath)).to.equal(false)
+		})
+	}
+
 	it('a folder that does not exist → ENOENT, connection dropped', async () => {
 		const dropped = answerAndHold((res) => {
 			res.writeHead(200, { 'content-length': 10 })

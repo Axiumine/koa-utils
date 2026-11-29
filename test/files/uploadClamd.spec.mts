@@ -29,9 +29,9 @@ describe('virus scan against a clamd socket', () => {
 			encoding: '7bit'
 		})
 
-	const connect = async (reply: string, transport: 'unix' | 'tcp' = 'unix', removeInfected = true) => {
+	const connect = async (reply: string, transport: 'unix' | 'tcp' = 'unix', removeInfected = true, timeout?: number) => {
 		clamd = await startFakeClamd(reply, transport)
-		await initClamScan({ removeInfected, clamdscan: clamd.clamdscan })
+		await initClamScan({ removeInfected, clamdscan: { ...clamd.clamdscan, ...(timeout ? { timeout } : {}) } })
 		return clamd
 	}
 
@@ -91,6 +91,30 @@ describe('virus scan against a clamd socket', () => {
 			expect(err).to.be.instanceOf(VirusScanError)
 			expect((err as VirusScanError).code).to.equal('SCAN_FAILED')
 			expect(readdirSync(tempDir)).to.deep.equal([])
+		})
+
+		// daemon stops answering, or hangs up w/o reply → deadline = clamdscan.timeout → refused, file gone
+		for (const reply of ['SILENT', 'HANG_UP']) {
+			it(`${transport}: a daemon that is ${reply} on the scan refuses the upload in time and leaves nothing`, async () => {
+				await connect(reply, transport, true, 300)
+				const started = Date.now()
+
+				const err = await refusal(() => uploadTempImage(upload(), { tempDir }))
+
+				expect((err as VirusScanError).code).to.equal('SCAN_FAILED')
+				expect(Date.now() - started).to.be.lessThan(1800)
+				expect(readdirSync(tempDir)).to.deep.equal([])
+			})
+		}
+
+		it(`${transport}: a daemon frozen at the init rejects initClamScan in time`, async () => {
+			clamd = await startFakeClamd('FROZEN', transport)
+			const started = Date.now()
+
+			const err = await refusal(() => initClamScan({ clamdscan: { ...clamd?.clamdscan, timeout: 300 } }))
+
+			expect((err as Error).message).to.equal('ClamAV did not answer in 300 ms')
+			expect(Date.now() - started).to.be.lessThan(1800)
 		})
 
 		for (const reply of ['COMMAND READ TIMED OUT', 'lstat() failed ERROR']) {

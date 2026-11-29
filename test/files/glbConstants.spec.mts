@@ -44,6 +44,7 @@ describe('files/GLB_POLICY_DEFAULTS', () => {
 			maxAccessors: 5000,
 			maxAccessorElements: 2_000_000,
 			maxSparseElements: 100_000,
+			maxAccessorBytes: 128 * MIB,
 			maxMeshes: 1000,
 			maxNodes: 10_000,
 			maxMaterials: 500,
@@ -51,6 +52,7 @@ describe('files/GLB_POLICY_DEFAULTS', () => {
 			maxAnimations: 100,
 			maxTextureSide: 2048,
 			maxTexturePixels: 64 * MIB,
+			maxImageBytes: 32 * MIB,
 			textureQuality: 90,
 			allowedExtensions: [
 				'KHR_materials_anisotropy',

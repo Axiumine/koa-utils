@@ -198,7 +198,18 @@ Swaps the last extension of the file name in a path (`ext` without the dot). A p
 export function assertWholeNumber(value: number, name: string, max: number = Number.MAX_SAFE_INTEGER)
 ```
 
-Throws `TypeError('Invalid <name>: expected a whole number from 1 to <max>')` unless `value` is an integer in that range. It guards the limits of `storeUploadAsTemp`, `uploadTempImage`, `getObjectToFile` and `presignPutUrl`: a `NaN` or a `0` would switch such a check off (`sharp` reads `limitInputPixels: 0` as no limit).
+Throws `TypeError('Invalid <name>: expected a whole number from 1 to <max>')` unless `value` is an integer in that range. It guards the limits of `storeUploadAsTemp`, `uploadTempImage`, `createS3Client`, `getObjectToFile` and `presignPutUrl`: a `NaN` or a `0` would switch such a check off (`sharp` reads `limitInputPixels: 0` as no limit).
+
+### `assertFolder`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export function assertFolder(value: unknown, name: string)
+```
+
+Throws `TypeError('Invalid <name>: expected the path of a folder')` for anything but a non-empty string. `storeUploadAsTemp` (`dir`) and `uploadTempImage` (`tempDir`) use it: `path.join('', name)` is relative to the working folder of the process.
 
 ### `_validateMimeType`
 
@@ -256,10 +267,10 @@ Internal modules behind `files/sanitiseGlb`, `files/sanitiseGlbFile` and `files/
 | `parseGlbJson` | Strict UTF-8 decode, `JSON.parse`, the result must be an object (`JSON_INVALID` otherwise). |
 | `checkGlbUris` | Any `uri` on a buffer or an image: `URI_DATA` for `data:` (any case), else `URI_EXTERNAL`; pointer `/<collection>/<i>/uri`. An empty `uri` counts. |
 | `checkGlbExtensions` | The union of `extensionsUsed`, `extensionsRequired` and the keys of the root `extensions`: forbidden first, then not in the allowlist. |
-| `checkGlbCounts` | Nodes, meshes, materials, textures (images count against `maxTextures`), animations, accessors; `checkGlbAccessors` (biggest `count` and the sum of `sparse.count`); `checkGlbBuffers` (declared bytes plus `count * byteStride` of every `EXT_meshopt_compression` view, because the decoder allocates that up front). |
+| `checkGlbCounts` | Nodes, meshes, materials, textures (images count against `maxTextures`), animations, accessors; `checkGlbAccessors` (biggest `count`, the sum of `sparse.count` and the bytes of all accessors together against `maxAccessorBytes`; an unknown `type` counts as 16 components and an unknown `componentType` as 8 bytes); `checkGlbBuffers` (declared bytes plus `count * byteStride` of every `EXT_meshopt_compression` view, because the decoder allocates that up front). |
 | `checkGlbGeometry` | Triangles and vertices per node instance, with a per-mesh memo, for modes 4, 5 and 6; an indexed primitive counts its index accessor. |
 | `IImageSize`, `readImageHeader`, `readJpegSize`, `readKtx2Size` | `detectImageFormat` (magic number) and `readImageSize` (width and height from the header, `null` for a cut or malformed header or a side of 0 or 2^31 and over; the `DataView` reads that run past the end are caught). PNG needs an `IHDR` of 13 bytes first; JPEG walks segments to a start-of-frame marker; WebP reads `VP8 `, `VP8L` and `VP8X`; KTX2 needs 1 to 32 levels that all end inside the file. |
-| `checkGlbImages` | Reads each embedded image from the BIN chunk and checks the format against the claimed `mimeType`, each side against `maxTextureSide` and the pixel total against `maxTexturePixels`; fills `stats.maxTextureSide`. An image with a `uri` is left to `checkGlbUris`. |
+| `checkGlbImages` | Reads each embedded image from the BIN chunk and checks the format against the claimed `mimeType`, each side against `maxTextureSide`, the pixel total against `maxTexturePixels` and the byte total against `maxImageBytes` (each image counted, shared views included); fills `stats.maxTextureSide`. An image with a `uri` is left to `checkGlbUris`. |
 | `inspectGlbJson` | Runs the checks above in a fixed order (uris, extensions, counts, accessors, buffers, geometry, images). |
 | `validateKhronos` | `gltf-validator` through a replaceable `validate` argument (the tests pass fakes); `maxIssues: 100`, severity 0 becomes `VALIDATOR_ERROR` (up to 20), a crash `VALIDATOR_FAILED`, a counted error with no message a generic reason. The library has no types: `src/types/gltf-validator.d.ts`. |
 | `glbIo` | A silent glTF Transform `WebIO` with only the allowed extensions registered and the meshopt decoder and encoder ready. |
@@ -276,11 +287,11 @@ Internal modules behind `files/reEncodePdf` (public reference: `docs/code/files.
 
 | Module | What it does |
 |---|---|
-| `resolvePdfOptions` | `assertKnownKeys(value, known, name)` throws `TypeError` for a non-object or an unknown key. `resolvePdfOptions(options)` checks the options and answers `{ strip, timeout }`: the set of categories to remove (`TPdfStrip`) and the time limit in milliseconds, defaults applied. |
+| `resolvePdfOptions` | `resolvePdfOptions(options)` checks the options and answers `{ strip, timeout, maxWaiting }`: the set of categories to remove (`TPdfStrip`), the time limit in milliseconds and the number of calls that may wait for a turn, defaults applied. |
 | `pdfStripRules` | The tables: action type (`/S`) → category, annotation `/Subtype` → category (any other one but `Link` is `annotations`), keys removed from any dictionary, from the catalog, from its name trees and from the trailer. |
 | `pdfDictionary` | `clearDictionary` removes every entry. `visitDictionaries(root, visit)` walks the dictionaries written inside an object, without following references and without recursion. |
 | `stripPdf` | `stripPdf(document, strip)`: removed annotations are taken off the page and emptied (a structure tree can still reference them); removed actions are emptied wherever they are; keys go by the tables. Every entry of the cross-reference table is visited. |
-| `rewritePdf` | Opens the bytes, refuses a password protected file and one without pages, strips, saves with `garbage=yes,compress,encrypt=none` and answers the new bytes. Unreferenced objects leave the file and the other objects keep their numbers. `garbage=compact` is left out because its renumbering copies an object that has more than one reference and whose dictionary holds a reference, and the copy loses its stream: with the extra reference `mupdf` 1.28.6 leaves on every object handed to JavaScript, images (one with a soft mask, for example) left the file whenever none of `javaScript`, `embeddedFiles` and `metadata` was stripped. `deduplicate` renumbers too, and it, `clean` and `sanitize` each changed how pages of real files render. |
+| `rewritePdf` | Opens the bytes, refuses a password protected file and one without pages, strips, saves with `garbage=yes,compress,encrypt=none,objstms` (the last one packs the objects that are not streams into compressed object streams and renumbers nothing) and answers the new bytes. Unreferenced objects leave the file and the other objects keep their numbers. `garbage=compact` is left out because its renumbering copies an object that has more than one reference and whose dictionary holds a reference, and the copy loses its stream: with the extra reference `mupdf` 1.28.6 leaves on every object handed to JavaScript, images (one with a soft mask, for example) left the file whenever none of `javaScript`, `embeddedFiles` and `metadata` was stripped. `deduplicate` renumbers too, and it, `clean` and `sanitize` each changed how pages of real files render. |
 | `runInWorker` | `runInWorker(script, workerData, timeout)` runs a script once in a worker thread and answers its one message, then ends the thread; rejects with the error it throws, when it ends without a message or when it takes longer than `timeout` ms. It settles only once the thread is gone (a failing `terminate()` aside). |
 | `rewritePdfWorker` | The worker entry: `rewritePdf` on `workerData`, the result posted back. No logic of its own, so that every rule is tested in the test process. |
 
@@ -830,9 +841,17 @@ export async function applyPasswordReset(
 
 The transaction body of `updatePassword`, moved out of the resolver file only to keep it inside the complexity budget. Reads the record through `deps.getResetPwd(session, uEmail)`, runs `assertResetAllowed`, writes the new password through `deps.updatePasswordDb` (a falsy result throws `throwInternalError()`, 500, and skips the cleanup), clears the request through `deps.removeResetReq`, and returns the account holder's name for the post-commit confirmation mail. `IApplyPasswordResetDeps` has the same three members as the public `IUpdatePasswordDeps`.
 
+## `lib/assertKnownKeys`
+
+`assertKnownKeys(value, known, name)` throws `TypeError('Invalid <name>: expected an object')` for a non-object and `TypeError('Unknown key in <name>: <key>')` for a key outside `known`. Used by `scanVirus`, `storeUploadAsTemp`, `uploadTempImage`, `uploadTempPdf` and `resolvePdfOptions`, so a misspelt option never passes in silence.
+
+## `lib/withDeadline`
+
+`withDeadline(work, milliseconds, message)` answers what the promise `work` answers, or rejects with `Error(message)` when it has not settled in time; the longest delay is the one a Node.js timer takes (2147483647 ms). It does not stop the work. `files/scanVirus` wraps every call to `clamscan` in it.
+
 ## `lib/createLimiter`
 
-`createLimiter(size)` answers `inTurn(task)`, which starts `task` when fewer than `size` are running and otherwise queues it, first come first served. The place is freed whether the task resolves or rejects. The queue has no bound. `files/reEncodePdf` uses one per process to cap its worker threads.
+`createLimiter(size, refusal)` answers `inTurn(task, maxWaiting)`, which starts `task` when fewer than `size` are running and otherwise queues it, first come first served. The place is freed whether the task resolves or rejects. With `maxWaiting`, a call that finds that many queued is rejected with `Error(refusal)` and its task never runs; without it the queue has no bound. `files/reEncodePdf` uses one per process to cap its worker threads and the line behind them.
 
 ## `lib/importOptional`
 

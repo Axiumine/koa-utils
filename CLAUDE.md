@@ -143,6 +143,7 @@ Docs hand-written. Nothing verify them → drift silent → consumers read stale
 - `yarn mutation` — `patch-package && stryker run`. Full run, ~13 min on 4 workers (last run: 1370 s on 2 workers), sandbox (tree untouched). Report `reports/mutation/index.html`. See *Mutation gate* in `.githooks/CLAUDE.md`.
 - `yarn mutation:changed [base-ref]` — mutate only `src/**/*.mts` changed vs merge-base (default `origin/main`, else `HEAD~1`). Own incremental file, clear-text report only.
 - `yarn leak:check` — heap tripwire on built `dist/` (`yarn build` first). CI weekly/dispatch only, advisory.
+- `yarn test:s3` — `s3 ` specs vs real SeaweedFS in Docker (`scripts/s3-server-test.sh`, image pinned by digest, container removed after). Run after change in `src/s3/**`. Not in hooks / CI.
 - Snapshots: `test/__snapshots__/*.json`. Regen `UPDATE_SNAPSHOT=1 yarn test`, only on intentional API change, read diff. See `test/CLAUDE.md`.
 - `yarn clean` — wipe `dist/`.
 - `yarn test` — `build` + `build:tests` + mocha. No coverage check.

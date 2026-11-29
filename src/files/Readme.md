@@ -79,7 +79,8 @@ it and returns the uploaded bytes unless `reEncode` is given.
 - **Know the limit**: pages are not turned into images. Pictures and fonts inside the PDF are copied as they are. Serve
   uploads as downloads, and convert hostile files in a sandbox.
 - **Mind the load**: each re-encode runs in its own worker thread, four at most at once, each ended after `timeout`
-  (30 s by default). Further files wait in line: rate limit your uploads.
+  (30 s by default). Further files wait in line, `maxWaiting` of them at most (100 by default), and one more is
+  refused: rate limit your uploads.
 
 ## 3D models (GLB)
 
@@ -96,6 +97,9 @@ and `extras` and unknown extensions carry data nobody checked.
 - **Limit what the file declares**: triangles, vertices, accessors (sparse counts too), meshes, nodes, materials,
   textures, animations, buffer bytes, and the width and height of each texture read from its image header, before any
   decode.
+- **Limit what reading costs**: many accessors or images may point at the same bytes, and an accessor may have no bytes
+  at all; the reader makes an array for each. The sum over all accessors (`maxAccessorBytes`) and over all images
+  (`maxImageBytes`) is checked before anything reads the data.
 - **Validate, then rewrite**: run the Khronos glTF Validator, rewrite the model through glTF Transform (drop `extras`,
   unknown extensions and unused data, decode-test and re-encode meshopt data), re-encode PNG, JPEG and WebP textures with
   `sharp`, and write a fresh GLB. Check the new file again.

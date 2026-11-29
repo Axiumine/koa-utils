@@ -25,6 +25,34 @@ describe('createS3Client', () => {
 		expect(createS3Client({ ...OPTIONS, forcePathStyle: false }).config.forcePathStyle).to.equal(false)
 	})
 
+	// handler resolves its config async → read the promise it keeps
+	const timeoutsOf = async (options: object) => {
+		const handler = createS3Client({ ...OPTIONS, ...options }).config.requestHandler as unknown as {
+			configProvider: Promise<{ connectionTimeout: number; socketTimeout: number }>
+		}
+		const { connectionTimeout, socketTimeout } = await handler.configProvider
+		return { connectionTimeout, socketTimeout }
+	}
+
+	it('timeouts: 10 s to connect and 60 s of silence by default, own values taken', async () => {
+		expect(await timeoutsOf({})).to.deep.equal({ connectionTimeout: 10_000, socketTimeout: 60_000 })
+		expect(await timeoutsOf({ connectionTimeout: 1, socketTimeout: 2_147_483_647 })).to.deep.equal({
+			connectionTimeout: 1,
+			socketTimeout: 2_147_483_647
+		})
+	})
+
+	for (const name of ['connectionTimeout', 'socketTimeout']) {
+		it(`${name}: not a whole number of milliseconds a timer takes → TypeError`, () => {
+			for (const value of [0, -1, 1.5, Number.NaN, 2_147_483_648]) {
+				expect(() => createS3Client({ ...OPTIONS, [name]: value })).to.throw(
+					TypeError,
+					`Invalid ${name}: expected a whole number from 1 to 2147483647`
+				)
+			}
+		})
+	}
+
 	it('checksums only when an operation requires them', async () => {
 		const { config } = createS3Client(OPTIONS)
 

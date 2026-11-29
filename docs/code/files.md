@@ -258,6 +258,8 @@ await initClamScan({ clamdscan: { host: 'clamav.internal', port: 3310 } })
 
 A `socket` you name beside `host` / `port` is kept. To run without any daemon address, pass `socket: false` yourself.
 
+`clamdscan.timeout` (60 000 ms by default, also used for `0`) is a deadline of this package too: this call and every later scan give up after that time. `clamscan` itself can stay pending for ever when the daemon stops answering or closes the connection without a reply. The connection of a call that was given up is left to `clamscan`. For large files, or a slow daemon, raise the value.
+
 **Parameters:**
 
 | Name | Type | Description |
@@ -266,7 +268,7 @@ A `socket` you name beside `host` / `port` is kept. To run without any daemon ad
 
 **Returns:** `Promise<NodeClam>` — the initialized ClamScan instance (also stored in the module-private `clamScanInstance`).
 
-**Throws:** rethrows whatever `NodeClam.init` throws, after reporting it to Sentry via `Sentry.captureException(e)`. With a socket or `host` / `port`, `clamscan` pings the daemon during init, so an unreachable daemon rejects here.
+**Throws:** `Error('ClamAV did not answer in <timeout> ms')` past the deadline, and otherwise rethrows whatever `NodeClam.init` throws, after reporting it to Sentry via `Sentry.captureException(e)`. With a socket or `host` / `port`, `clamscan` pings the daemon during init, so an unreachable daemon rejects here.
 
 **Notes:** Logs `[ClamScan] init...` / `[ClamScan] OK: ...` / `[ClamScan] Error` via `console.info`/`console.error`. `removeInfected` is a flag of the ClamAV command-line scanners: a scan through a socket or over TCP does **not** delete the infected file (checked against a running `clamd` with the default options). Delete a refused file yourself, or use `uploadTempImage`, which does.
 
@@ -291,7 +293,7 @@ export interface IScanVirusOptions {
 }
 ```
 
-Scans `filePath` with the singleton initialized by `initClamScan`. If the file is infected, it reports a Sentry warning (tag `file`, context `viruses: { list, count }`, message `Infected file detected: ${filePath}`) and sets `alerted: true`. It does not delete the file. A scan can also fail to give an answer: it errors (daemon unreachable, file the daemon cannot read), or ClamAV replies without a verdict (a timeout, an unreadable reply; reported to Sentry as `ClamAV returned no verdict`).
+Scans `filePath` with the singleton initialized by `initClamScan`. If the file is infected, it reports a Sentry warning (tag `file`, context `viruses: { list, count }`, message `Infected file detected: ${filePath}`) and sets `alerted: true`. It does not delete the file. A scan can also fail to give an answer: it errors (daemon unreachable, file the daemon cannot read), ClamAV replies without a verdict (a timeout, an unreadable reply; reported to Sentry as `ClamAV returned no verdict`), or gives no reply at all within `clamdscan.timeout` (see [`initClamScan`](#initclamscan); `ClamAV did not answer in <timeout> ms`).
 
 - Without `failClosed` (the default) `scanVirus` does not reject in either case. An infected file resolves with `isInfected: true`; a scan with no answer resolves with `{ isInfected: false, viruses: [], alerted: false, scanned: false }`. **The caller must check both fields**: `scanned: false` is unknown, not clean.
 - With `failClosed: true` it resolves only for a file ClamAV called clean, and rejects with a [`VirusScanError`](#virusscanerror) otherwise.
@@ -307,11 +309,15 @@ Through a unix socket `clamd` opens the file itself, so its user needs read acce
 | Name | Type | Description |
 |---|---|---|
 | filePath | string | Path of the file to scan. |
-| options | `IScanVirusOptions` (optional) | `failClosed: true` rejects unless the file is clean. |
+| options | `IScanVirusOptions` (optional) | `failClosed: true` rejects unless the file is clean. Any other key is refused. |
 
 **Returns:** `Promise<IScanVirusResult>` — on a completed scan, `isInfected`/`viruses` come from ClamAV, `alerted` is `true` only when the infected-file Sentry warning fired, and `scanned` is `true`.
 
-**Throws:** `Error('ClamScan has not been initialized. Call initClamScan first.')` if `initClamScan` was never called. With `failClosed: true`, `VirusScanError` with `code: 'VIRUS_FOUND'` or `code: 'SCAN_FAILED'`.
+**Throws:**
+
+- `Error('ClamScan has not been initialized. Call initClamScan first.')` if `initClamScan` was never called or has not succeeded yet, without `failClosed`.
+- With `failClosed: true`, `VirusScanError` with `code: 'VIRUS_FOUND'` or `code: 'SCAN_FAILED'`. A scanner that is not initialised is `SCAN_FAILED`, with that `Error` as `cause`.
+- `TypeError('Unknown key in options: <key>')` for a misspelt option, before any scan.
 
 ### `VirusScanError`
 
@@ -429,7 +435,7 @@ Same pattern targeting WebP: `reEncode` reads the source into a `Buffer` first, 
 export async function reEncodePdf(filePath: string, options: IReEncodePdfOptions = {}): Promise<string>
 ```
 
-Writes a PDF again, in place, from the objects `mupdf` parsed out of it, after removing what `options.strip` asks for. The pages are not turned into images: text stays text. The new file holds no earlier version (the history of incremental updates is left behind), no object nothing refers to, no bytes outside the document and no encryption (a file that opens without a password comes out decrypted). Images, fonts and page content are copied as they are. The new file can be larger than the old one.
+Writes a PDF again, in place, from the objects `mupdf` parsed out of it, after removing what `options.strip` asks for. The pages are not turned into images: text stays text. The new file holds no earlier version (the history of incremental updates is left behind), no object nothing refers to, no bytes outside the document and no encryption (a file that opens without a password comes out decrypted). Images, fonts and page content are copied as they are. The objects that are not streams are packed into compressed object streams, so the file is written as PDF 1.5 or later; it can still be larger than the old one.
 
 Needs the optional peer `mupdf` (the WebAssembly build of MuPDF, AGPL-3.0-or-later).
 
@@ -456,7 +462,7 @@ The keys are independent: switching one off keeps its content, whatever the othe
 
 - `metadata` does not reach what is inside a picture (the EXIF data of an embedded JPEG), nor the author names stored in annotations (`annotations: true` removes those).
 - A rewritten file loses the validity of its digital signatures.
-- Each call runs in a worker thread of its own. The event loop is not blocked, and the memory MuPDF takes is released with the thread, which it would not be otherwise. A thread costs some tens of milliseconds and megabytes, so **at most four run at once** in a process (one per core on a smaller machine); further calls wait for their turn, and the line has no bound: rate limit your uploads. Under the Node permission model the process needs `--allow-worker`.
+- Each call runs in a worker thread of its own. The event loop is not blocked, and the memory MuPDF takes is released with the thread, which it would not be otherwise. A thread costs some tens of milliseconds and megabytes, so **at most four run at once** in a process (one per core on a smaller machine); further calls wait for their turn. At most `maxWaiting` of them wait (100 by default): a call that finds the line full is refused at once, and its file is left as it was. Rate limit your uploads. Under the Node permission model the process needs `--allow-worker`.
 - A thread that takes longer than `timeout` is ended. Four files that each run into it hold every other re-encode back for that long.
 - MuPDF repairs a damaged file when it can, and writes its warnings to standard error.
 
@@ -467,12 +473,14 @@ The keys are independent: switching one off keeps its content, whatever the othe
 | filePath | string | PDF file, rewritten in place. |
 | options.strip | `IPdfStripOptions` | What to remove, see the table. |
 | options.timeout | number (default `30000`) | Milliseconds the work on one file may take, from the start of its thread. Whole number from 1 to 2147483647. |
+| options.maxWaiting | number (default `100`) | Calls that may wait for a turn in this process: a call that finds this many waiting is refused. Whole number of at least 1. |
 
 **Returns:** `Promise<string>` — `filePath`.
 
 **Throws:**
 
-- `TypeError` — an unknown key or a value that is not a boolean, before the file is read: `Unknown key in strip: <key>`, `Unknown key in reEncode: <key>`, `Invalid strip.<key>: expected a boolean`, `Invalid <strip or reEncode>: expected an object`, `Invalid reEncode.timeout: expected a whole number from 1 to 2147483647`.
+- `TypeError` — an unknown key or a value that is not a boolean, before the file is read: `Unknown key in strip: <key>`, `Unknown key in reEncode: <key>`, `Invalid strip.<key>: expected a boolean`, `Invalid <strip or reEncode>: expected an object`, `Invalid reEncode.timeout: expected a whole number from 1 to 2147483647`, `Invalid reEncode.maxWaiting: expected a whole number from 1 to 9007199254740991`.
+- `Error('Too many PDF files are waiting to be re-encoded')` when `maxWaiting` calls already wait.
 - `Error('The PDF is password protected')`, `Error('The PDF has no pages')`, `Error('The worker gave no result in <timeout> ms')`, or the error of MuPDF for a file it cannot read, of `fs`, or of a missing `mupdf`. The file is left as it was when it is refused or the rewrite fails; only a write that fails part way (a full disk) can leave it partly written.
 
 ## GLB sanitiser
@@ -483,7 +491,7 @@ The stages run in this order and the first stage that finds a problem ends the r
 
 1. **Container** (`checkGlbContainer`): size, `glTF` magic, version 2, declared length against the real length, one JSON chunk then at most one BIN chunk ending at the end of the file.
 2. **JSON**: the JSON chunk is strict UTF-8 holding one JSON object.
-3. **Policy** (the policy fields below): no `uri` on any buffer or image (`data:` URIs included), only allowed extensions (`KHR_interactivity` is refused whatever the list says), limits on triangles, vertices, accessors (sparse `count` included), meshes, nodes, materials, textures, animations and buffer bytes, and the size of every texture, read **from the image header** before anything decodes it. The image format is taken from the magic number, not from the claimed `mimeType`.
+3. **Policy** (the policy fields below): no `uri` on any buffer or image (`data:` URIs included), only allowed extensions (`KHR_interactivity` is refused whatever the list says), limits on triangles, vertices, accessors (sparse `count` included) and the bytes they take together, meshes, nodes, materials, textures, animations, buffer bytes and image bytes, and the size of every texture, read **from the image header** before anything decodes it. The image format is taken from the magic number, not from the claimed `mimeType`.
 4. **Khronos glTF Validator** (`gltf-validator`): any error rejects. Warnings never do.
 5. **Rewrite** through glTF Transform: `EXT_meshopt_compression` data is decoded (bad data rejects) and written compressed again; every `extras` is dropped, unknown extensions and unused data are dropped; PNG, JPEG and WebP textures are decoded and re-encoded with `sharp`, which drops EXIF, XMP, the ICC profile and any bytes hidden after the image data; the model is written as one embedded buffer. Names, the scene graph, solid-colour textures and empty nodes are kept.
 6. **Output check**: the new file goes through the validator and the decoder once more.
@@ -595,6 +603,7 @@ A `Readonly<IGlbPolicy>`. A caller that wants one more extension spreads the lis
 | maxAccessors | 5000 | number of accessors |
 | maxAccessorElements | 2 000 000 | `count` of the biggest single accessor |
 | maxSparseElements | 100 000 | sum of every `sparse.count` |
+| maxAccessorBytes | the value of `maxBufferBytes` (128 MiB) | sum over all accessors of `count` times the bytes of one element, sparse accessors and accessors without a buffer view included |
 | maxMeshes | 1000 | number of meshes |
 | maxNodes | 10 000 | number of nodes |
 | maxMaterials | 500 | number of materials |
@@ -602,8 +611,11 @@ A `Readonly<IGlbPolicy>`. A caller that wants one more extension spreads the lis
 | maxAnimations | 100 | number of animations |
 | maxTextureSide | 2048 | width or height of one image, from its header |
 | maxTexturePixels | 64 Mi pixels | sum of width times height over all images |
+| maxImageBytes | the value of `maxBytes` (32 MiB) | sum of the bytes of all images, a shared buffer view counted once for each image |
 | textureQuality | 90 | JPEG and WebP quality on re-encode; PNG stays lossless |
 | allowedExtensions | 16 names | the `KHR_materials_*` set (anisotropy, clearcoat, dispersion, emissive_strength, ior, iridescence, sheen, specular, transmission, unlit, volume), `KHR_texture_transform`, `KHR_mesh_quantization`, `EXT_meshopt_compression`, `KHR_texture_basisu`, `EXT_texture_webp` |
+
+`maxAccessorBytes` and `maxImageBytes` limit what reading the file costs in memory. glTF allows many accessors, and many images, to point at the same bytes, or an accessor to have no bytes at all, and glTF Transform makes a separate array for each: without these two limits a file of a few hundred kilobytes can ask for gigabytes. When you do not pass them, `sanitiseGlb` takes `maxAccessorBytes` from `maxBufferBytes` and `maxImageBytes` from `maxBytes`, so raising the size of a file raises them too. A policy that spreads `GLB_POLICY_DEFAULTS` passes them explicitly, so raise them there as well.
 
 The defaults are judgement calls for a web viewer, not a standard. A 4K texture is over the default `maxTextureSide`: raise it per call when the product needs it.
 
@@ -724,11 +736,11 @@ A number as the second argument is the byte limit, as in earlier releases: `stor
 | Name | Type | Description |
 |---|---|---|
 | upload | `Promise<IFileUpload>` | The GraphQL/Koa file-upload promise (`createReadStream`, `filename`, `mimetype`, `encoding`). |
-| options | `number \| IStoreUploadOptions` | `dir`: folder to write into, default `/tmp`; it must exist. `maxFileSize`: limit in bytes, default 5 MiB; a whole number of at least 1. A number alone is the limit and is used as given. |
+| options | `number \| IStoreUploadOptions` | `dir`: folder to write into, default `/tmp`; it must exist, and an empty string is refused. `maxFileSize`: limit in bytes, default 5 MiB; a whole number of at least 1. A number alone is the limit and is used as given. |
 
 **Returns:** `Promise<IStoreFile>` — `{ originalFilename, fileName, filePath }` for the stored temp file.
 
-**Throws:** `Error('File size exceeds the limit of ${maxFileSize} bytes')` — when the stream exceeds the limit. On a write/read-stream error (a `dir` that does not exist included), rejects with the underlying `Error` itself (not a generic message) — the 'error' handler records it and the 'close' handler rejects with the recorded error after unlinking the partial file. `TypeError('Invalid maxFileSize: expected a whole number from 1 to 9007199254740991')` for a wrong `maxFileSize` in the options object, before the upload is read. Covered by `test/files/storeUploadAsTemp.spec.mts`.
+**Throws:** `Error('File size exceeds the limit of ${maxFileSize} bytes')` — when the stream exceeds the limit. On a write/read-stream error (a `dir` that does not exist included), rejects with the underlying `Error` itself (not a generic message) — the 'error' handler records it and the 'close' handler rejects with the recorded error after unlinking the partial file. `TypeError('Invalid maxFileSize: expected a whole number from 1 to 9007199254740991')` for a wrong `maxFileSize` in the options object, `TypeError('Invalid dir: expected the path of a folder')` for an empty or non-string `dir`, and `TypeError('Unknown key in options: <key>')` for a misspelt option, all before the upload is read. Covered by `test/files/storeUploadAsTemp.spec.mts`.
 
 ### `uploadTempImage`
 
@@ -779,16 +791,16 @@ try {
 | options.tempDir | string | Folder of the temp files, default `/tmp`. It must exist, and `clamd` must be able to read it. |
 | options.maxFileSize | number | Limit of the upload in bytes, default 5 MiB. |
 | options.maxPixels | number | Limit of width × height, passed to `sharp` as `limitInputPixels`. Default: the limit of `sharp` (268 402 689). |
-| options.webp.lossless | boolean | Default `true`. |
-| options.webp.quality | number | 1 to 100, default 100. With `lossless: true` it only steers how hard the encoder works; set `lossless: false` for a smaller lossy file. |
+| options.webp.lossless | boolean | Default `true`, and `false` when `quality` is given without it. |
+| options.webp.quality | number | 1 to 100, default 100. Given alone it makes the output lossy. With `lossless: true` it only steers how hard the encoder works. |
 
 **Returns:** `Promise<IUploadTemp>` — `{ ext: 'webp', tempFile: <path to re-encoded .webp file> }`.
 
 **Throws:**
 
 - `VirusScanError` — `code: 'VIRUS_FOUND'` for an infected file, `code: 'SCAN_FAILED'` when the scan gave no verdict.
-- `Error('Error storing image')` — any other refusal (size, pixels, extension, MIME type, a broken image, ClamAV never initialized). The original error is not preserved on the thrown object, only logged.
-- `TypeError('Invalid <option>: expected a whole number from 1 to <max>')` — a wrong `maxFileSize`, `maxPixels` or `webp.quality`, before the upload is read and without the log line.
+- `Error('Error storing image')` — any other refusal (size, pixels, extension, MIME type, a broken image). The original error is not preserved on the thrown object, only logged. A ClamAV that is not initialised is a `VirusScanError` with `code: 'SCAN_FAILED'`.
+- `TypeError` — a wrong option, before the upload is read and without the log line: `Invalid <option>: expected a whole number from 1 to <max>` (`maxFileSize`, `maxPixels`, `webp.quality`), `Invalid tempDir: expected the path of a folder` (an empty string included), `Unknown key in options: <key>` or `Unknown key in webp: <key>` (a misspelt option), `Invalid webp: expected an object`.
 
 **Notes:** Does not call a mover — the caller is expected to pass `tempFile` to `moveImageFile` afterward, or to store it with [`putObject`](./s3.md#putobject). Rate limiting, upload logging (`logUpload`), and safe-filename steps are marked `@todo`/done-elsewhere in comments, not implemented in this function.
 
@@ -801,9 +813,9 @@ try {
 export async function uploadTempPdf(pdf: Promise<IFileUpload>, options: IUploadTempPdfOptions = {}): Promise<IUploadTemp>
 ```
 
-Full PDF-upload orchestrator: `storeUploadAsTemp(pdf)` → `validatePdfExtension(fileName, filePath)` → `validateMimeTypePdf(filePath)` → `scanVirus(filePath, { failClosed: true })`. Unlike the image pipeline the file is **re-encoded only on request**: without `reEncode` the returned file holds the bytes that were uploaded. With it, [`reEncodePdf`](#reencodepdf) writes the file again without its active content, and `scanVirus` runs a second time on the result, so that what the rewrite opened up (a decrypted file) is scanned too ([security.md](../security.md) L13).
+Full PDF-upload orchestrator: `storeUploadAsTemp(pdf, { dir: tempDir, maxFileSize })` → `validatePdfExtension(fileName, filePath)` → `validateMimeTypePdf(filePath)` → `scanVirus(filePath, { failClosed: true })`. Unlike the image pipeline the file is **re-encoded only on request**: without `reEncode` the returned file holds the bytes that were uploaded. With it, [`reEncodePdf`](#reencodepdf) writes the file again without its active content, and `scanVirus` runs a second time on the result, so that what the rewrite opened up (a decrypted file) is scanned too ([security.md](../security.md) L13).
 
-The pipeline **fails closed**: the upload is accepted only when ClamAV called it clean. A refused upload, whatever the reason, leaves no file in `/tmp` (a clean-up that itself fails is reported to Sentry and does not replace the refusal). Every failure is logged with `console.error('Error storing pdf:', e)`. `initClamScan` must have been called. When the scan goes through a unix socket, `clamd` opens the file itself, so it must be able to read `/tmp`; this function has no option for another folder.
+The pipeline **fails closed**: the upload is accepted only when ClamAV called it clean. A refused upload, whatever the reason, leaves no file in the temp folder (a clean-up that itself fails is reported to Sentry and does not replace the refusal). Every failure is logged with `console.error('Error storing pdf:', e)`. `initClamScan` must have been called. When the scan goes through a unix socket, `clamd` opens the file itself, so it must be able to read `tempDir`.
 
 ```ts
 import { uploadTempPdf } from '@axiumine/koa-utils/files/uploadTempPdf'
@@ -824,14 +836,16 @@ try {
 | Name | Type | Description |
 |---|---|---|
 | pdf | `Promise<IFileUpload>` | Incoming file upload promise, same shape consumed by `storeUploadAsTemp`. |
-| options.reEncode | `boolean \| IReEncodePdfOptions` | `true` or `{ strip, timeout }` to write the file again (needs `mupdf`). Default `false`. |
+| options.tempDir | string | Folder of the temp file, default `/tmp`. It must exist, and `clamd` must be able to read it. |
+| options.maxFileSize | number | Limit of the upload in bytes, default 5 MiB. |
+| options.reEncode | `boolean \| IReEncodePdfOptions` | `true` or `{ strip, timeout, maxWaiting }` to write the file again (needs `mupdf`). Default `false`. |
 
 **Returns:** `Promise<IUploadTemp>` — `{ ext: 'pdf', tempFile: <path to the validated temp file> }`, rewritten when `reEncode` asked for it.
 
 **Throws:**
 
-- `VirusScanError` — `code: 'VIRUS_FOUND'` for an infected file, `code: 'SCAN_FAILED'` when the scan gave no verdict.
-- `Error('Error storing pdf')` — any other refusal (size, extension, MIME type, ClamAV never initialized, a PDF that cannot be re-encoded such as a password protected one, a missing `mupdf`). The original error is not preserved on the thrown object, only logged.
-- `TypeError` — an invalid option, before the upload is read and without the log line: an unknown key (`Unknown key in options: <key>`) or what `reEncodePdf` refuses.
+- `VirusScanError` — `code: 'VIRUS_FOUND'` for an infected file, `code: 'SCAN_FAILED'` when the scan gave no verdict, a ClamAV that is not initialised included.
+- `Error('Error storing pdf')` — any other refusal (size, extension, MIME type, a PDF that cannot be re-encoded such as a password protected one, a missing `mupdf`). The original error is not preserved on the thrown object, only logged.
+- `TypeError` — an invalid option, before the upload is read and without the log line: an unknown key (`Unknown key in options: <key>`), `Invalid tempDir: expected the path of a folder`, `Invalid maxFileSize: expected a whole number from 1 to 9007199254740991` or what `reEncodePdf` refuses.
 
 **Notes:** The returned `tempFile` is the file `storeUploadAsTemp` wrote, rewritten in place when asked — the caller is expected to move it out of `/tmp` (e.g. via `moveFileStaticDomain`) promptly.

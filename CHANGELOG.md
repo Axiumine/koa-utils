@@ -5,6 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- `sanitiseGlb` and `sanitiseGlbFile`: two limits, `maxAccessorBytes` (default: `maxBufferBytes`) and `maxImageBytes` (default: `maxBytes`).
+- `createS3Client`: options `connectionTimeout` (default 10 000 ms) and `socketTimeout` (default 60 000 ms).
+- `uploadTempPdf`: options `tempDir` (default `/tmp`) and `maxFileSize` (default 5 MiB).
+- `reEncodePdf` and `uploadTempPdf(pdf, { reEncode })`: option `maxWaiting` (default 100), the number of calls that may wait for a worker thread.
+
+### Changed
+
+- A GLB whose accessors take more than `maxAccessorBytes` together, or whose images take more than `maxImageBytes` together, is now refused with `LIMIT_EXCEEDED`.
+- `clamdscan.timeout` (default 60 000 ms) is now the longest `initClamScan` and each scan wait for ClamAV.
+- `scanVirus(filePath, { failClosed: true })` on a ClamAV that is not initialised rejects with a `VirusScanError` (`SCAN_FAILED`) instead of a plain `Error`. `uploadTempImage` and `uploadTempPdf` therefore throw `VirusScanError` there too.
+- A misspelt option of `scanVirus`, `storeUploadAsTemp` or `uploadTempImage` (`webp` included) throws a `TypeError` instead of being ignored. So does an empty `tempDir` or `dir`.
+- `uploadTempImage(img, { webp: { quality } })` without `lossless` now writes a lossy WebP. Before, the output stayed lossless. Pass `lossless: true` to keep that.
+- Requests of a client from `createS3Client` fail with `TimeoutError` after 60 000 ms of silence instead of waiting without end.
+- `putObject` refuses a stream that is not a file stream with a `TypeError`.
+- A PDF re-encode that finds `maxWaiting` calls already waiting is refused (`Too many PDF files are waiting to be re-encoded`). Before, the line had no bound.
+- A re-encoded PDF packs its objects into object streams and is written as PDF 1.5 or later. Files that came with object streams are no longer written back up to twice as big.
+
+### Fixed
+
+- A ClamAV daemon that stopped answering, or closed the connection without a reply, left the scan and `initClamScan` pending for ever, and the uploaded file stayed in the temp folder.
+- A stalled answer from the storage service left an S3 call pending for ever.
+- `putObject` sent a stream of unknown length in chunks, although the documentation said it was refused.
+- `tempDir: ''` and `dir: ''` wrote the upload to the working folder of the process.
+
+### Security
+
+- **A small GLB could use all the memory of the process.** Up to 10.0.0 `sanitiseGlb` limited each accessor and the declared buffers, never their sum. Many accessors, or many images, over the same bytes, and accessors without any data, passed every limit; the glTF reader then made one array for each. A file of 0.5 MiB could ask for gigabytes. Both sums are now checked from the JSON, before the validator and the reader run.
+
 ## 10.0.0 — 2026-11-29
 
 Hardens the upload pipelines (virus scan, metadata, limits) and adds S3-compatible storage. Nine new `exports` keys and three new optional peer dependencies. **Some behaviour of `uploadTempImage`, `uploadTempPdf`, `scanVirus`, `initClamScan` and the image re-encoders changes: read "Changed" before upgrading.**

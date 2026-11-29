@@ -17,7 +17,8 @@ import type { IGlbSanitiseResult } from './IGlbSanitiseResult.mjs'
  * 1. the container: `glTF` magic, version 2, declared length, chunk layout, size ({@link checkGlbContainer});
  * 2. the JSON chunk parses as one JSON object;
  * 3. the policy: no external or `data:` URI, only allowed extensions, counts, triangles, vertices, accessors (sparse
- *    ones too), buffer bytes, and the size of every texture read from its header before anything decodes it;
+ *    ones too) and the bytes they take together, buffer bytes, the bytes of the images, and the size of every texture
+ *    read from its header before anything decodes it;
  * 4. the Khronos glTF Validator: any error rejects;
  * 5. the rewrite through glTF Transform: meshopt data is decoded (bad data rejects), `extras`, unknown extensions and
  *    unused data are dropped, PNG, JPEG and WebP textures are re-encoded with `sharp`, one embedded buffer is written;

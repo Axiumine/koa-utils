@@ -93,6 +93,21 @@ describe('reEncodePdf', () => {
 		expect(workers).to.equal(12)
 	})
 
+	// all places taken + line of 1 full → next call refused, no thread, file untouched
+	it('refuses at once a call that finds maxWaiting calls already waiting', async () => {
+		const places = Math.min(4, availableParallelism())
+		const original = saveCopy(newLoadedPdf())
+		const files = Array.from({ length: places + 2 }, (_, at) => path.join(dir, `${at}.pdf`))
+		for (const name of files) writeFileSync(name, original)
+
+		const runs = await Promise.allSettled(files.map((name) => reEncodePdf(name, { maxWaiting: 1 })))
+
+		expect(runs.map((run) => run.status)).to.deep.equal([...Array<string>(places + 1).fill('fulfilled'), 'rejected'])
+		expect(runs.at(-1)).to.have.nested.property('reason.message', 'Too many PDF files are waiting to be re-encoded')
+		expect(readFileSync(files.at(-1) as string).equals(original)).to.equal(true)
+		expect(workers).to.equal(places + 1)
+	})
+
 	it('a file that takes longer than timeout is refused and left as it was', async () => {
 		const original = saveCopy(newLoadedPdf())
 		writeFileSync(file, original)

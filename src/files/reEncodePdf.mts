@@ -29,11 +29,13 @@ export interface IReEncodePdfOptions {
 	strip?: IPdfStripOptions | undefined
 	/** milliseconds the work on one file may take, waiting for a turn not counted. Default 30 000 */
 	timeout?: number | undefined
+	/** calls that may wait for a turn: a call that finds this many waiting is refused at once. Default 100 */
+	maxWaiting?: number | undefined
 }
 /* eslint-enable sonarjs/no-redundant-optional -- end of the exactOptionalPropertyTypes block above */
 
 // a thread running MuPDF takes tens of megabytes: further calls wait for their turn
-const inTurn = createLimiter(Math.min(4, availableParallelism()))
+const inTurn = createLimiter(Math.min(4, availableParallelism()), 'Too many PDF files are waiting to be re-encoded')
 
 /**
  * Write a PDF again, in place, from its parsed objects, and remove what `options.strip` asks for. Text stays text: the
@@ -41,20 +43,21 @@ const inTurn = createLimiter(Math.min(4, availableParallelism()))
  *
  * Each call runs in a worker thread of its own, so the event loop is not blocked and the memory MuPDF takes is released
  * with the thread. A thread costs some tens of milliseconds and megabytes: at most four run at once in a process (one per
- * core on a smaller machine), further calls wait. A thread that takes longer than `timeout` is ended.
+ * core on a smaller machine), further calls wait, `maxWaiting` of them at most. A thread that takes longer than `timeout`
+ * is ended.
  *
  * Needs the optional peer `mupdf`, loaded in the worker.
  *
  * @param filePath
  * @param options without `strip`, scripts, actions, embedded files, multimedia and metadata are removed; `timeout` is
- * 30 000 ms
+ * 30 000 ms and `maxWaiting` 100
  * @returns `filePath`
  * @throws TypeError for an invalid option, before the file is read. `Error` for a password protected file, a file without
- * pages, one MuPDF cannot read or one that takes too long; the file is then left as it was. A write that fails (a full
- * disk) can leave it partly written
+ * pages, one MuPDF cannot read, one that takes too long or a line of waiting calls that is full; the file is then left as
+ * it was. A write that fails (a full disk) can leave it partly written
  */
 export async function reEncodePdf(filePath: string, options: IReEncodePdfOptions = {}): Promise<string> {
-	const { strip, timeout } = resolvePdfOptions(options)
+	const { strip, timeout, maxWaiting } = resolvePdfOptions(options)
 	return await inTurn(async () => {
 		// eslint-disable-next-line security/detect-non-literal-fs-filename -- the path is the caller's own, nothing here builds it from request data
 		const bytes = await fs.readFile(filePath)
@@ -63,5 +66,5 @@ export async function reEncodePdf(filePath: string, options: IReEncodePdfOptions
 		// eslint-disable-next-line security/detect-non-literal-fs-filename -- same path as the read above
 		await fs.writeFile(filePath, rewritten)
 		return filePath
-	})
+	}, maxWaiting)
 }

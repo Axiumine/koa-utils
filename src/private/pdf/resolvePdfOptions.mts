@@ -1,4 +1,5 @@
 import { assertWholeNumber } from '@private/files/assertWholeNumber.mjs'
+import { assertKnownKeys } from '@private/lib/assertKnownKeys.mjs'
 
 import type { IPdfStripOptions, IReEncodePdfOptions } from '../../files/reEncodePdf.mjs'
 
@@ -22,18 +23,9 @@ const DEFAULTS: Record<TPdfCategory, boolean> = {
 const DEFAULT_TIMEOUT = 30_000
 // the longest delay a timer of Node takes
 const MAX_TIMEOUT = 2_147_483_647
+const DEFAULT_MAX_WAITING = 100
 
 // A misspelt key must not pass in silence: the caller would believe something is removed
-export function assertKnownKeys(value: unknown, known: string[], name: string) {
-	if (typeof value !== 'object' || value === null) {
-		throw new TypeError(`Invalid ${name}: expected an object`)
-	}
-	const unknownKey = Object.keys(value).find((key) => !known.includes(key))
-	if (unknownKey !== undefined) {
-		throw new TypeError(`Unknown key in ${name}: ${unknownKey}`)
-	}
-}
-
 function resolveStrip(strip: IPdfStripOptions): TPdfStrip {
 	assertKnownKeys(strip, Object.keys(DEFAULTS), 'strip')
 
@@ -51,12 +43,13 @@ function resolveStrip(strip: IPdfStripOptions): TPdfStrip {
 /**
  * Check the options of a PDF re-encode and fill in the defaults.
  *
- * @throws TypeError for an unknown key, a `strip` value that is not a boolean or a `timeout` that is not a whole number of
- * milliseconds
+ * @throws TypeError for an unknown key, a `strip` value that is not a boolean, a `timeout` that is not a whole number of
+ * milliseconds or a `maxWaiting` that is not a whole number of calls
  */
-export function resolvePdfOptions(options: IReEncodePdfOptions): { strip: TPdfStrip; timeout: number } {
-	assertKnownKeys(options, ['strip', 'timeout'], 'reEncode')
-	const { strip = {}, timeout = DEFAULT_TIMEOUT } = options
+export function resolvePdfOptions(options: IReEncodePdfOptions): { strip: TPdfStrip; timeout: number; maxWaiting: number } {
+	assertKnownKeys(options, ['strip', 'timeout', 'maxWaiting'], 'reEncode')
+	const { strip = {}, timeout = DEFAULT_TIMEOUT, maxWaiting = DEFAULT_MAX_WAITING } = options
 	assertWholeNumber(timeout, 'reEncode.timeout', MAX_TIMEOUT)
-	return { strip: resolveStrip(strip), timeout }
+	assertWholeNumber(maxWaiting, 'reEncode.maxWaiting')
+	return { strip: resolveStrip(strip), timeout, maxWaiting }
 }

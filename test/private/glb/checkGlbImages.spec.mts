@@ -82,6 +82,31 @@ describe('private/glb/checkGlbImages', () => {
 		])
 	})
 
+	// reader copies view once per image → shared view counts once per image
+	it('the bytes of all images add up, a shared view once per image: equal to the limit passes, one more does not', async () => {
+		const png = await makeImage('png', 4, 4)
+		const { bin, json } = pack([{ bytes: png }])
+		const shared = { ...json, images: [{ bufferView: 0 }, { bufferView: 0 }, { bufferView: 0 }] }
+		const total = png.length * 3
+		expect(run(shared, bin, { maxImageBytes: total }).reasons).to.deep.equal([])
+		expect(run(shared, bin, { maxImageBytes: total - 1 }).reasons).to.deep.equal([
+			{
+				code: 'LIMIT_EXCEEDED',
+				limit: 'maxImageBytes',
+				message: `the bytes of the images: ${total} is over the limit maxImageBytes = ${total - 1}`
+			}
+		])
+	})
+
+	it('an image with no readable bytes, or with a uri, adds no bytes', async () => {
+		const png = await makeImage('png')
+		const { bin, json } = pack([{ bytes: png }])
+		const mixed = { ...json, images: [{ bufferView: 0 }, { bufferView: 9 }, { uri: 'x.png', bufferView: 0 }] }
+		expect(run(mixed, bin, { maxImageBytes: png.length }).reasons.map((reason) => reason.code)).to.deep.equal([
+			'IMAGE_UNREADABLE'
+		])
+	})
+
 	it('the longest side is the maximum over the images, not the last one', async () => {
 		const { bin, json } = pack([{ bytes: await makeImage('png', 30, 2) }, { bytes: await makeImage('png', 5, 5) }])
 		expect(run(json, bin).stats.maxTextureSide).to.equal(30)
