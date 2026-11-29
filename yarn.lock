@@ -384,6 +384,7 @@ __metadata:
     mariadb: <4
     meshoptimizer: <2
     mongoose: <10
+    mupdf: <2
     pg: <9
     redis: <7
     reflect-metadata: <0.3
@@ -426,6 +427,8 @@ __metadata:
     meshoptimizer:
       optional: true
     mongoose:
+      optional: true
+    mupdf:
       optional: true
     pg:
       optional: true
