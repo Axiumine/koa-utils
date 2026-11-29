@@ -44,8 +44,28 @@ describe('private/glb/resolveGlbPolicy', () => {
 		expect(JSON.stringify(GLB_POLICY_DEFAULTS)).to.equal(before)
 	})
 
-	it('knows 15 limits', () => {
-		expect(LIMIT_KEYS).to.have.length(15)
+	it('knows 17 limits', () => {
+		expect(LIMIT_KEYS).to.have.length(17)
+	})
+
+	// not given → follows other limit, both directions
+	it('maxAccessorBytes follows maxBufferBytes and maxImageBytes follows maxBytes, unless given', () => {
+		for (const size of [7, 2 ** 40]) {
+			const followed = resolveGlbPolicy({ maxBufferBytes: size, maxBytes: size + 1 })
+			expect([followed.maxAccessorBytes, followed.maxImageBytes]).to.deep.equal([size, size + 1])
+		}
+		const own = resolveGlbPolicy({ maxBufferBytes: 7, maxBytes: 8, maxAccessorBytes: 9, maxImageBytes: 10 })
+		expect([own.maxAccessorBytes, own.maxImageBytes]).to.deep.equal([9, 10])
+	})
+
+	it('a resolved policy resolves to itself', () => {
+		const once = resolveGlbPolicy({ maxBufferBytes: 7, maxImageBytes: 3 })
+		expect(resolveGlbPolicy(once)).to.deep.equal(once)
+	})
+
+	it('a bad limit that others follow is the one the error names', () => {
+		expect((bad({ maxBufferBytes: 0 }) as Error).message).to.equal('sanitiseGlb: option maxBufferBytes must be a positive integer')
+		expect((bad({ maxBytes: 0 }) as Error).message).to.equal('sanitiseGlb: option maxBytes must be a positive integer')
 	})
 
 	for (const key of LIMIT_KEYS) {

@@ -483,7 +483,7 @@ The stages run in this order and the first stage that finds a problem ends the r
 
 1. **Container** (`checkGlbContainer`): size, `glTF` magic, version 2, declared length against the real length, one JSON chunk then at most one BIN chunk ending at the end of the file.
 2. **JSON**: the JSON chunk is strict UTF-8 holding one JSON object.
-3. **Policy** (the policy fields below): no `uri` on any buffer or image (`data:` URIs included), only allowed extensions (`KHR_interactivity` is refused whatever the list says), limits on triangles, vertices, accessors (sparse `count` included), meshes, nodes, materials, textures, animations and buffer bytes, and the size of every texture, read **from the image header** before anything decodes it. The image format is taken from the magic number, not from the claimed `mimeType`.
+3. **Policy** (the policy fields below): no `uri` on any buffer or image (`data:` URIs included), only allowed extensions (`KHR_interactivity` is refused whatever the list says), limits on triangles, vertices, accessors (sparse `count` included) and the bytes they take together, meshes, nodes, materials, textures, animations, buffer bytes and image bytes, and the size of every texture, read **from the image header** before anything decodes it. The image format is taken from the magic number, not from the claimed `mimeType`.
 4. **Khronos glTF Validator** (`gltf-validator`): any error rejects. Warnings never do.
 5. **Rewrite** through glTF Transform: `EXT_meshopt_compression` data is decoded (bad data rejects) and written compressed again; every `extras` is dropped, unknown extensions and unused data are dropped; PNG, JPEG and WebP textures are decoded and re-encoded with `sharp`, which drops EXIF, XMP, the ICC profile and any bytes hidden after the image data; the model is written as one embedded buffer. Names, the scene graph, solid-colour textures and empty nodes are kept.
 6. **Output check**: the new file goes through the validator and the decoder once more.
@@ -595,6 +595,7 @@ A `Readonly<IGlbPolicy>`. A caller that wants one more extension spreads the lis
 | maxAccessors | 5000 | number of accessors |
 | maxAccessorElements | 2 000 000 | `count` of the biggest single accessor |
 | maxSparseElements | 100 000 | sum of every `sparse.count` |
+| maxAccessorBytes | the value of `maxBufferBytes` (128 MiB) | sum over all accessors of `count` times the bytes of one element, sparse accessors and accessors without a buffer view included |
 | maxMeshes | 1000 | number of meshes |
 | maxNodes | 10 000 | number of nodes |
 | maxMaterials | 500 | number of materials |
@@ -602,8 +603,11 @@ A `Readonly<IGlbPolicy>`. A caller that wants one more extension spreads the lis
 | maxAnimations | 100 | number of animations |
 | maxTextureSide | 2048 | width or height of one image, from its header |
 | maxTexturePixels | 64 Mi pixels | sum of width times height over all images |
+| maxImageBytes | the value of `maxBytes` (32 MiB) | sum of the bytes of all images, a shared buffer view counted once for each image |
 | textureQuality | 90 | JPEG and WebP quality on re-encode; PNG stays lossless |
 | allowedExtensions | 16 names | the `KHR_materials_*` set (anisotropy, clearcoat, dispersion, emissive_strength, ior, iridescence, sheen, specular, transmission, unlit, volume), `KHR_texture_transform`, `KHR_mesh_quantization`, `EXT_meshopt_compression`, `KHR_texture_basisu`, `EXT_texture_webp` |
+
+`maxAccessorBytes` and `maxImageBytes` limit what reading the file costs in memory. glTF allows many accessors, and many images, to point at the same bytes, or an accessor to have no bytes at all, and glTF Transform makes a separate array for each: without these two limits a file of a few hundred kilobytes can ask for gigabytes. When you do not pass them, `sanitiseGlb` takes `maxAccessorBytes` from `maxBufferBytes` and `maxImageBytes` from `maxBytes`, so raising the size of a file raises them too. A policy that spreads `GLB_POLICY_DEFAULTS` passes them explicitly, so raise them there as well.
 
 The defaults are judgement calls for a web viewer, not a standard. A 4K texture is over the default `maxTextureSide`: raise it per call when the product needs it.
 

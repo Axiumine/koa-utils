@@ -73,9 +73,65 @@ describe('private/glb/checkGlbAccessors', () => {
 		])
 	})
 
-	it('a sparse accessor with a huge count and one sparse element hits the accessor limit', () => {
+	it('a sparse accessor with a huge count and one sparse element hits the accessor limit and the byte limit', () => {
 		const json = { accessors: [{ count: 2_000_000_000, sparse: { count: 1 } }] }
-		expect(checkGlbAccessors(json, policy({})).map((reason) => reason.limit)).to.deep.equal(['maxAccessorElements'])
+		expect(checkGlbAccessors(json, policy({})).map((reason) => reason.limit)).to.deep.equal([
+			'maxAccessorElements',
+			'maxAccessorBytes'
+		])
+	})
+
+	// bytes of 1 accessor = count x components x component size
+	const sizes = [
+		['SCALAR', 1],
+		['VEC2', 2],
+		['VEC3', 3],
+		['VEC4', 4],
+		['MAT2', 4],
+		['MAT3', 9],
+		['MAT4', 16]
+	] as const
+	const widths = [
+		[5120, 1],
+		[5121, 1],
+		[5122, 2],
+		[5123, 2],
+		[5125, 4],
+		[5126, 4]
+	] as const
+	const over = (accessors: object[], maxAccessorBytes: number) =>
+		checkGlbAccessors({ accessors }, policy({ maxAccessorBytes })).map((reason) => reason.message)
+
+	for (const [type, components] of sizes) {
+		for (const [componentType, width] of widths) {
+			it(`${type} of ${componentType}: ${components * width} bytes per element, equal to the limit passes`, () => {
+				const bytes = 10 * components * width
+				expect(over([{ count: 10, type, componentType }], bytes)).to.deep.equal([])
+				expect(over([{ count: 10, type, componentType }], bytes - 1)).to.deep.equal([
+					`the accessors together: ${bytes} is over the limit maxAccessorBytes = ${bytes - 1}`
+				])
+			})
+		}
+	}
+
+	it('sums every accessor: with a view, without one, sparse', () => {
+		const one = { count: 10, type: 'VEC4', componentType: 5126 }
+		const accessors = [{ ...one, bufferView: 0 }, one, { ...one, sparse: { count: 1 } }]
+		expect(over(accessors, 480)).to.deep.equal([])
+		expect(over(accessors, 479)).to.deep.equal(['the accessors together: 480 is over the limit maxAccessorBytes = 479'])
+	})
+
+	it('counts an unknown type as 16 components and an unknown component type as 8 bytes', () => {
+		for (const type of [undefined, 'VEC9', 'constructor', 5]) {
+			expect(over([{ count: 1, type, componentType: 5126 }], 63), String(type)).to.deep.equal([
+				'the accessors together: 64 is over the limit maxAccessorBytes = 63'
+			])
+		}
+		for (const componentType of [undefined, 5124, 5130, '5126']) {
+			expect(over([{ count: 1, type: 'SCALAR', componentType }], 7), String(componentType)).to.deep.equal([
+				'the accessors together: 8 is over the limit maxAccessorBytes = 7'
+			])
+		}
 	})
 
 	it('ignores accessors that are not objects and counts that are not integers', () => {

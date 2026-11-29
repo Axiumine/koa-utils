@@ -49,19 +49,22 @@ function inspectImage(image: IJsonObject, index: number, views: unknown[], bin: 
 /**
  * Read the size of every embedded image from its header, before anything decodes it, and check it against
  * `maxTextureSide` and `maxTexturePixels`. A header can claim 100 000 by 100 000 pixels in a few dozen bytes: that is the
- * texture bomb. The format comes from the magic number, not from the `mimeType` the file claims. Images that carry a `uri`
- * are left to the URI check. Fills `stats.maxTextureSide`.
+ * texture bomb. The format comes from the magic number, not from the `mimeType` the file claims. The bytes of all images
+ * together are checked against `maxImageBytes`, an image counted once each, because the reader copies the buffer view of
+ * every image even when many share one. Images that carry a `uri` are left to the URI check. Fills `stats.maxTextureSide`.
  */
 export function checkGlbImages(json: IJsonObject, bin: Uint8Array | null, policy: IGlbPolicy, stats: IGlbStats): IGlbReason[] {
 	const views = listOf(field(json, 'bufferViews'))
 	const reasons: IGlbReason[] = []
 	let pixels = 0
+	let copied = 0
 	const images = listOf(field(json, 'images'))
 	images.forEach((_item, index) => {
 		const image = itemOf(images, index)
 		if (field(image, 'uri') !== undefined) {
 			return
 		}
+		copied += imageBytes(image, views, bin)?.length ?? 0
 		const { size, reasons: own } = inspectImage(image, index, views, bin)
 		reasons.push(...own)
 		if (size !== null) {
@@ -71,5 +74,9 @@ export function checkGlbImages(json: IJsonObject, bin: Uint8Array | null, policy
 			reasons.push(...limitReasons('maxTextureSide', `images[${index}]`, side, policy.maxTextureSide))
 		}
 	})
-	return [...reasons, ...limitReasons('maxTexturePixels', 'the images together', pixels, policy.maxTexturePixels)]
+	return [
+		...reasons,
+		...limitReasons('maxTexturePixels', 'the images together', pixels, policy.maxTexturePixels),
+		...limitReasons('maxImageBytes', 'the bytes of the images', copied, policy.maxImageBytes)
+	]
 }

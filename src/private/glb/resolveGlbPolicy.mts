@@ -41,14 +41,24 @@ function assertExtensions(allowed: unknown) {
 }
 
 /**
+ * The defaults, then the caller's options. Two limits follow another one when they are not given, so raising the size of
+ * a file or of its buffers raises them too.
+ */
+function withDefaults(given: Partial<IGlbPolicy>): IGlbPolicy {
+	const sizes: IGlbPolicy = { ...GLB_POLICY_DEFAULTS, ...given }
+	return { ...GLB_POLICY_DEFAULTS, maxAccessorBytes: sizes.maxBufferBytes, maxImageBytes: sizes.maxBytes, ...given }
+}
+
+/**
  * The defaults with the caller's options on top. Throws on misuse: an unknown option, a limit that is not a positive
- * integer, a quality out of range, or an extension the sanitiser has no code for. A field set to `undefined` keeps its default.
+ * integer, a quality out of range, or an extension the sanitiser has no code for. A field set to `undefined` keeps its
+ * default. `maxAccessorBytes` defaults to `maxBufferBytes` and `maxImageBytes` to `maxBytes`.
  */
 export function resolveGlbPolicy(options: Partial<IGlbPolicy>): IGlbPolicy {
 	assertKnownKeys(options)
 	const given: Record<string, unknown> = { ...options }
 	const defined = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined)) as Partial<IGlbPolicy>
-	const policy: IGlbPolicy = { ...GLB_POLICY_DEFAULTS, ...defined }
+	const policy = withDefaults(defined)
 	assertLimits(policy)
 	assertQuality(policy.textureQuality)
 	assertExtensions(policy.allowedExtensions)

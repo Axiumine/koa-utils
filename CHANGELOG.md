@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- `sanitiseGlb` and `sanitiseGlbFile`: two limits, `maxAccessorBytes` (default: `maxBufferBytes`) and `maxImageBytes` (default: `maxBytes`).
+
+### Changed
+
+- A GLB whose accessors take more than `maxAccessorBytes` together, or whose images take more than `maxImageBytes` together, is now refused with `LIMIT_EXCEEDED`.
+
+### Security
+
+- **A small GLB could use all the memory of the process.** Up to 10.0.0 `sanitiseGlb` limited each accessor and the declared buffers, never their sum. Many accessors, or many images, over the same bytes, and accessors without any data, passed every limit; the glTF reader then made one array for each. A file of 0.5 MiB could ask for gigabytes. Both sums are now checked from the JSON, before the validator and the reader run.
+
 ## 10.0.0 — 2026-11-29
 
 Hardens the upload pipelines (virus scan, metadata, limits) and adds S3-compatible storage. Nine new `exports` keys and three new optional peer dependencies. **Some behaviour of `uploadTempImage`, `uploadTempPdf`, `scanVirus`, `initClamScan` and the image re-encoders changes: read "Changed" before upgrading.**

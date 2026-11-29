@@ -20,6 +20,12 @@ export interface IGlbPolicy {
 	maxAccessorElements: number
 	/** Sum of the `sparse.count` of every accessor. */
 	maxSparseElements: number
+	/**
+	 * Sum over every accessor of `count` times the bytes of one element, sparse accessors and accessors without a buffer
+	 * view included. Several accessors may read the same bytes, and the reader copies them once for each. Not given: the
+	 * value of `maxBufferBytes`.
+	 */
+	maxAccessorBytes: number
 	/** Number of meshes. */
 	maxMeshes: number
 	/** Number of nodes. */
@@ -34,6 +40,11 @@ export interface IGlbPolicy {
 	maxTextureSide: number
 	/** Sum of width times height over every image, read from the headers. */
 	maxTexturePixels: number
+	/**
+	 * Sum of the bytes of every image. Several images may point at the same buffer view, and the reader copies it once for
+	 * each. Not given: the value of `maxBytes`.
+	 */
+	maxImageBytes: number
 	/** JPEG and WebP quality (1 to 100) used when the textures are re-encoded. PNG is always lossless. */
 	textureQuality: number
 	/** Extension names the file may declare. Every name must be one the sanitiser can rewrite. */
@@ -58,6 +69,7 @@ export const GLB_POLICY_DEFAULTS: Readonly<IGlbPolicy> = {
 	maxAccessors: 5000,
 	maxAccessorElements: 2_000_000,
 	maxSparseElements: 100_000,
+	maxAccessorBytes: 128 * MIB,
 	maxMeshes: 1000,
 	maxNodes: 10_000,
 	maxMaterials: 500,
@@ -65,6 +77,7 @@ export const GLB_POLICY_DEFAULTS: Readonly<IGlbPolicy> = {
 	maxAnimations: 100,
 	maxTextureSide: 2048,
 	maxTexturePixels: 64 * MIB,
+	maxImageBytes: 32 * MIB,
 	textureQuality: 90,
 	allowedExtensions: [
 		'KHR_materials_anisotropy',

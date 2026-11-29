@@ -19,6 +19,7 @@ Repo-wide rules in root `CLAUDE.md`. Editing this file → Rule 0 there first (c
 - `checkForNSFW.mjs` fully commented out, excluded in `.c8rc.json`. Reviving it → its tests land in same change.
 - GLB: `sanitiseGlb` never throw on hostile file → `{ accepted: false, reasons }`. Only misuse throw (`TypeError`, `RangeError`). No stage throw on file data.
 - GLB: `sanitiseGlb` copy input first (`new Uint8Array(input)`). glTF Transform read from offset 0 of underlying buffer → pooled `Buffer` / view fail `READ_FAILED`. Copy also freeze bytes vs caller mutation. Never "optimise" away.
+- GLB reader copy per accessor + per image, shared view or not → policy cap **sums** (`maxAccessorBytes`, `maxImageBytes`), not only single item. New reader alloc path from declared data → new sum cap before `validateKhronos`.
 - GLB order fixed: container → JSON → policy → validator → rewrite → verify. Cheap reject before any decode. Never allocate or decode from number file declare. Texture size from header only.
 - GLB allowlist: no Draco (no decoder → unchecked data). `KHR_interactivity` refused whatever list say. Name outside `GLB_SUPPORTED_EXTENSIONS` in `allowedExtensions` → `RangeError`.
 - GLB limit new/changed → `IGlbPolicy` + `GLB_POLICY_DEFAULTS` + pin in `test/files/glbConstants.spec.mts` + `docs/code/files.md` table + CHANGELOG. Reason code new → `GLB_REJECT_CODES` + same pin.
