@@ -1,28 +1,40 @@
 import * as Sentry from '@private/lib/sentry.mjs'
 import NodeClam from 'clamscan'
 
+import { VirusScanError } from './VirusScanError.mjs'
+
 let clamScanInstance: NodeClam | null = null
+
+type TClamdscanOptions = NonNullable<NodeClam.Options['clamdscan']>
+
+// A new object on every call: NodeClam deletes the nested keys from the options it is given.
+function mergeClamOptions(options: Partial<NodeClam.Options> = {}): NodeClam.Options {
+	const { clamdscan: overrides, ...rest } = options
+	const clamdscan: TClamdscanOptions = {
+		socket: '/var/run/clamav/clamd.ctl',
+		timeout: 60000,
+		multiscan: true,
+		localFallback: false,
+		...overrides
+	}
+	// NodeClam prefers the socket to host and port: a caller that names a TCP daemon must not keep the default socket
+	if ((overrides?.host || overrides?.port) && overrides.socket === undefined) {
+		clamdscan.socket = false
+	}
+	return { removeInfected: true, quarantineInfected: false, debugMode: false, ...rest, clamdscan }
+}
 
 /**********
  * Call inside koa initialization
+ *
+ * `options` override the defaults key by key, `clamdscan` included. With `clamdscan.host` or `clamdscan.port` and no
+ * `clamdscan.socket`, the default unix socket is dropped.
  */
 export async function initClamScan(options?: Partial<NodeClam.Options>) {
-	const defaultOptions: NodeClam.Options = {
-		removeInfected: true,
-		quarantineInfected: false,
-		clamdscan: {
-			socket: '/var/run/clamav/clamd.ctl',
-			timeout: 60000,
-			multiscan: true,
-			localFallback: false
-		},
-		debugMode: false
-	}
 	console.info('[ClamScan] init...')
 
 	try {
-		const mergedOptions = { ...defaultOptions, ...options }
-		clamScanInstance = await new NodeClam().init(mergedOptions)
+		clamScanInstance = await new NodeClam().init(mergeClamOptions(options))
 		console.info('[ClamScan] OK: ClamScan has been initialized successfully')
 		return clamScanInstance
 	} catch (e) {
@@ -41,9 +53,9 @@ export async function initClamScan(options?: Partial<NodeClam.Options>) {
  * and is never initialised in the suite, making captureMessage a silent no-op there).
  * `alerted` is set inside the branch precisely so the branch itself is observable.
  *
- * scanVirus still never throws on detection — blocking remains the caller's decision —
- * but the caller now has something to decide with. Note `scanned: false` means the scan
- * did not complete: treat it as unknown, not as clean.
+ * Without `failClosed`, scanVirus does not throw on detection or on a failed scan —
+ * blocking is then the caller's decision. Note `scanned: false` means the scan did
+ * not complete: treat it as unknown, not as clean.
  */
 export interface IScanVirusResult {
 	/** true when ClamAV reported the file as infected */
@@ -52,34 +64,69 @@ export interface IScanVirusResult {
 	viruses: string[]
 	/** true when the infected-file alert was raised */
 	alerted: boolean
-	/** false when the scan itself errored — the result is unknown, NOT clean */
+	/** false when the scan errored or gave no verdict — the result is unknown, NOT clean */
 	scanned: boolean
 }
 
-export async function scanVirus(filePath: string): Promise<IScanVirusResult> {
+/* eslint-disable sonarjs/no-redundant-optional -- under exactOptionalPropertyTypes `?: T` rejects an explicit `undefined`, so `| undefined` is what lets a caller pass `{ failClosed: maybeValue }` */
+export interface IScanVirusOptions {
+	/** throw a `VirusScanError` for an infected file and for a scan that did not complete */
+	failClosed?: boolean | undefined
+}
+/* eslint-enable sonarjs/no-redundant-optional -- end of the exactOptionalPropertyTypes block above */
+
+// NodeClam resolves with `isInfected: null` after a timeout or an unreadable reply: that is not a verdict
+async function readVerdict(scanner: NodeClam, filePath: string) {
+	const { isInfected, viruses } = await scanner.scanFile(filePath)
+	if (typeof isInfected !== 'boolean') {
+		throw new Error('ClamAV returned no verdict')
+	}
+	return { isInfected, viruses }
+}
+
+function alertInfected(filePath: string, viruses: string[]) {
+	Sentry.withScope((scope) => {
+		scope.setTag('file', filePath)
+		scope.setContext('viruses', { list: viruses, count: viruses.length })
+		scope.setLevel('warning')
+		Sentry.captureMessage(`Infected file detected: ${filePath}`)
+	})
+}
+
+/**
+ * Scan a file with ClamAV. The file is left where it is: removing a refused file is the caller's job.
+ *
+ * @param filePath
+ * @param options `failClosed: true` rejects with a `VirusScanError` unless ClamAV said the file is clean
+ */
+export async function scanVirus(filePath: string, options: IScanVirusOptions = {}): Promise<IScanVirusResult> {
 	if (!clamScanInstance) {
 		throw new Error('ClamScan has not been initialized. Call initClamScan first.')
 	}
 
+	let result: IScanVirusResult
 	try {
-		const { isInfected, viruses } = await clamScanInstance.scanFile(filePath)
+		const { isInfected, viruses } = await readVerdict(clamScanInstance, filePath)
 
 		let alerted = false
 		if (isInfected) {
 			alerted = true
-			Sentry.withScope((scope) => {
-				scope.setTag('file', filePath)
-				scope.setContext('viruses', { list: viruses, count: viruses.length })
-				scope.setLevel('warning')
-				Sentry.captureMessage(`Infected file detected: ${filePath}`)
-			})
+			alertInfected(filePath, viruses)
 		}
 
-		return { isInfected, viruses, alerted, scanned: true }
+		result = { isInfected, viruses, alerted, scanned: true }
 	} catch (e) {
 		Sentry.captureException(e, {
 			extra: { detail: `Error while scanning the file ${filePath}` }
 		})
+		if (options.failClosed) {
+			throw new VirusScanError('SCAN_FAILED', [], { cause: e })
+		}
 		return { isInfected: false, viruses: [], alerted: false, scanned: false }
 	}
+
+	if (options.failClosed && result.isInfected) {
+		throw new VirusScanError('VIRUS_FOUND', result.viruses)
+	}
+	return result
 }

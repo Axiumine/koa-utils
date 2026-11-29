@@ -3,7 +3,7 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Axiumine/koa-utils/badge)](https://scorecard.dev/viewer/?uri=github.com/Axiumine/koa-utils)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/16094/badge)](https://www.bestpractices.dev/projects/16094)
 
-TypeScript utility library for Koa + GraphQL backends. Ships authentication middleware, GraphQL error helpers, data-source connectors (MongoDB, MariaDB, PostgreSQL, Redis), file upload pipeline (ClamAV + sharp re-encode), and transactional email via SocketLabs.
+TypeScript utility library for Koa + GraphQL backends. Ships authentication middleware, GraphQL error helpers, data-source connectors (MongoDB, MariaDB, PostgreSQL, Redis), file upload pipeline (ClamAV + sharp re-encode), S3-compatible object storage (Cloudflare R2), and transactional email via SocketLabs.
 
 - **Module format:** ESM only (`.mjs` + `.d.mts`)
 - **Node:** `^24.14.0 || ^26.13.0` (24 and 26 are the LTS lines; the suite runs on both)
@@ -30,6 +30,8 @@ yarn add @node-rs/bcrypt graphql mongoose redis
 
 | Peer | Needed by (fails at import with `ERR_MODULE_NOT_FOUND` if missing) |
 |---|---|
+| `@aws-sdk/client-s3` | `s3/createS3Client`, `s3/putObject`, `s3/headObject`, `s3/getObjectToFile`, `s3/deleteObject`, `s3/presignPutUrl` |
+| `@aws-sdk/s3-request-presigner` | `s3/presignPutUrl` only |
 | `@node-rs/bcrypt` | the password flows: `lib/encryptPassword`, `lib/hash`, `lib/db/registerNewUser`, `lib/access/createResetPwdFlow`, and the `signUp` / `login*` / `updatePassword` mutations |
 | `graphql` | `graphQL/throw/*`, `graphQL/schema/types/*`, `graphQL/schema/GraphQLInput/*`, the mutations, and every subpath that raises a `GraphQLError` through a `throw*` helper: `lib/checkEmailLen`, `lib/checkPwdLen`, `lib/tryCatchRethrow`, `lib/MongoDB/*`, `lib/MariaDB/throwSqlErrors`, `lib/throwIfNotValidEnumValue`, `lib/access/create*Flow`, `lib/access/*Mailer`, `koa/customFormatErrorFn`, `koa/tdwKoaErrorHandler`, the `koa/middleware/*` handlers, `koa/router/verifyEmail`, `email/SocketLabsLib`, `files/uploadTempImage` and `files/reEncodeTo*` |
 | `mongoose` | `dataSources/MongoDB`, the models (`graphQL/models/MongoDB/*`), the mutations other than `logout` and `refresh`, `lib/db/*`, `lib/OBJECTID_0_OBJ`, `lib/access/create*Flow`, `koa/router/verifyEmail`, `koa/middleware/authenticatedAuthorizationHandler`, `koa/middleware/authenticatedResourceHandler` (its types are also named by a few `.d.mts` files) |
@@ -204,15 +206,39 @@ All `throw*` helpers wrap `throwGraphQLError(status, title, description)` and yi
 ### File uploads
 
 ```ts
-import { initClamScan } from '@axiumine/koa-utils/files/scanVirus'
+import { initClamScan, scanVirus } from '@axiumine/koa-utils/files/scanVirus'
 import { uploadTempImage } from '@axiumine/koa-utils/files/uploadTempImage'
 import { uploadTempPdf } from '@axiumine/koa-utils/files/uploadTempPdf'
 
-await initClamScan()  // once at boot
+await initClamScan()  // once at boot; TCP daemon: initClamScan({ clamdscan: { host, port } })
 const { tempFile, ext } = await uploadTempImage(filePromise)  // jpg/png → webp
+const photo = await uploadTempImage(filePromise, {
+	maxFileSize: 2 * 1024 * 1024,
+	maxPixels: 4096 * 4096,
+	webp: { lossless: false, quality: 85 }
+})
+
+const pdf = await uploadTempPdf(filePromise)
+await scanVirus(pdf.tempFile, { failClosed: true })  // see below; delete the file if this throws
 ```
 
-Pipeline: stream to `/tmp` (5 MB cap) → extension + magic-number MIME check → ClamAV → sharp re-encode (strips EXIF). PDF path scans only (no re-encode).
+Pipeline: stream to `/tmp` (5 MB cap) → extension + magic-number MIME check → ClamAV → sharp re-encode. `tempDir`, `maxFileSize`, `maxPixels` and the WebP encoder are options of `uploadTempImage`.
+
+- **Images fail closed.** An infected file, and a scan that gave no verdict, throw `VirusScanError` (`files/VirusScanError`); a refused upload leaves no temp file. `clamd` must be able to read the temp folder.
+- **No metadata is kept.** The re-encoded image has no EXIF, XMP, IPTC or ICC profile, and is turned the way its EXIF orientation said.
+- **PDFs do not fail closed.** `uploadTempPdf` scans only (no re-encode) and ignores the answer, so check the returned file yourself as above.
+
+### S3-compatible storage
+
+```ts
+import { createS3Client } from '@axiumine/koa-utils/s3/createS3Client'
+import { presignPutUrl } from '@axiumine/koa-utils/s3/presignPutUrl'
+
+const client = createS3Client({ endpoint, region: 'auto', accessKeyId, secretAccessKey })  // Cloudflare R2
+const url = await presignPutUrl(client, { bucket, key, contentType: 'model/gltf-binary', contentLength, expiresIn: 600 })
+```
+
+Also `s3/putObject`, `s3/headObject`, `s3/getObjectToFile` (stops past `maxBytes`) and `s3/deleteObject`. Peers: `@aws-sdk/client-s3`, plus `@aws-sdk/s3-request-presigner` for presigned URLs. Reference and security notes: [docs/code/s3.md](https://github.com/Axiumine/koa-utils/blob/main/docs/code/s3.md).
 
 ### Email
 

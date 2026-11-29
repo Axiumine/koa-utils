@@ -1,6 +1,6 @@
 # File Upload Pipeline
 
-This section covers the `src/files/*` modules that implement koa-utils' upload pipeline: an incoming multipart stream is first written to a temp file (`storeUploadAsTemp`), then run through extension and magic-number MIME validation, a ClamAV virus scan, an (currently disabled) NSFW check, a `sharp`-based re-encode that rebuilds the file from its decoded pixels and replaces the EXIF block (other metadata, such as XMP and the ICC profile, is not stripped, see the note under `reEncodeToJpeg`), and finally a move out of the temp directory into its permanent home. The two orchestrators — `uploadTempImage` (images) and `uploadTempPdf` (PDFs) — wire these building blocks together into a single call. 3D models (`.glb`) have their own building blocks: the GLB validators and the GLB sanitiser, which checks the file structure, applies a size and content policy and writes a clean copy; there is no GLB orchestrator, the caller chains them (see the example under [GLB sanitiser](#glb-sanitiser)). Pieces are grouped below as constants/interfaces, validators, scanners, re-encoders, the GLB sanitiser, movers, and uploaders (orchestrators).
+This section covers the `src/files/*` modules that implement koa-utils' upload pipeline: an incoming multipart stream is first written to a temp file (`storeUploadAsTemp`), then run through extension and magic-number MIME validation, a ClamAV virus scan, an (currently disabled) NSFW check, a `sharp`-based re-encode that rebuilds the file from its decoded pixels and writes no metadata (no EXIF, XMP, IPTC or ICC profile), and finally a move out of the temp directory into its permanent home. The two orchestrators — `uploadTempImage` (images) and `uploadTempPdf` (PDFs) — wire these building blocks together into a single call. 3D models (`.glb`) have their own building blocks: the GLB validators and the GLB sanitiser, which checks the file structure, applies a size and content policy and writes a clean copy; there is no GLB orchestrator, the caller chains them (see the example under [GLB sanitiser](#glb-sanitiser)). Pieces are grouped below as constants/interfaces, validators, scanners, re-encoders, the GLB sanitiser, movers, and uploaders (orchestrators).
 
 ## Constants & interfaces
 
@@ -13,7 +13,7 @@ This section covers the `src/files/*` modules that implement koa-utils' upload p
 export const UPLOAD_TEMP_DIRECTORY_URL = '/tmp'
 ```
 
-Hard-coded absolute path used by `storeUploadAsTemp` as the staging directory for every upload before it is validated. It is not configurable via an env var — changing where temp uploads land requires editing this constant.
+Default staging directory of `storeUploadAsTemp`, where every upload is written before it is validated. Pass `dir` to `storeUploadAsTemp`, or `tempDir` to `uploadTempImage`, to use another one; no env var changes it. `uploadTempPdf` always uses the default.
 
 **Returns:** `string` — always `'/tmp'`.
 
@@ -248,27 +248,35 @@ Thin wrapper over `validateMimeType` fixed to `['model/gltf-binary']` (the `file
 export async function initClamScan(options?: Partial<NodeClam.Options>)
 ```
 
-Initializes the module-level ClamAV (`clamscan`) singleton used by `scanVirus`. Must be called once during Koa app bootstrap before any upload is processed. Default options: `removeInfected: true`, `quarantineInfected: false`, `clamdscan: { socket: '/var/run/clamav/clamd.ctl', timeout: 60000, multiscan: true, localFallback: false }`, `debugMode: false`. The caller-supplied `options` are merged with a **shallow** `{ ...defaultOptions, ...options }` spread — passing a partial `clamdscan` object (e.g. `{ clamdscan: { timeout: 5000 } }`) replaces the whole nested `clamdscan` object rather than merging into it, silently dropping `socket`, `multiscan`, and `localFallback`.
+Initializes the module-level ClamAV (`clamscan`) singleton used by `scanVirus`. Must be called once during Koa app bootstrap before any upload is processed. Default options: `removeInfected: true`, `quarantineInfected: false`, `clamdscan: { socket: '/var/run/clamav/clamd.ctl', timeout: 60000, multiscan: true, localFallback: false }`, `debugMode: false`.
+
+Caller options override the defaults key by key, and `clamdscan` is merged **field by field**: `{ clamdscan: { timeout: 5000 } }` changes the timeout and keeps the other three fields. For a daemon on TCP pass `host` and `port`; the default unix socket is then dropped (`socket: false`), because `clamscan` prefers a socket to `host` / `port`, and `timeout: 60000` and `localFallback: false` stay:
+
+```ts
+await initClamScan({ clamdscan: { host: 'clamav.internal', port: 3310 } })
+```
+
+A `socket` you name beside `host` / `port` is kept. To run without any daemon address, pass `socket: false` yourself.
 
 **Parameters:**
 
 | Name | Type | Description |
 |---|---|---|
-| options | `Partial<NodeClam.Options>` (optional) | Overrides for the default ClamAV/clamdscan config; merged shallowly over the defaults. |
+| options | `Partial<NodeClam.Options>` (optional) | Overrides for the default ClamAV/clamdscan config. The object is not modified. |
 
 **Returns:** `Promise<NodeClam>` — the initialized ClamScan instance (also stored in the module-private `clamScanInstance`).
 
-**Throws:** rethrows whatever `NodeClam.init` throws, after reporting it to Sentry via `Sentry.captureException(e)`.
+**Throws:** rethrows whatever `NodeClam.init` throws, after reporting it to Sentry via `Sentry.captureException(e)`. With a socket or `host` / `port`, `clamscan` pings the daemon during init, so an unreachable daemon rejects here.
 
-**Notes:** Logs `[ClamScan] init...` / `[ClamScan] OK: ...` / `[ClamScan] Error` via `console.info`/`console.error`.
+**Notes:** Logs `[ClamScan] init...` / `[ClamScan] OK: ...` / `[ClamScan] Error` via `console.info`/`console.error`. `removeInfected` is a flag of the ClamAV command-line scanners: a scan through a socket or over TCP does **not** delete the infected file (checked against a running `clamd` with the default options). Delete a refused file yourself, or use `uploadTempImage`, which does.
 
 ### `scanVirus`
 
-**Import:** `import { scanVirus, IScanVirusResult } from '@axiumine/koa-utils/files/scanVirus'`
+**Import:** `import { scanVirus, IScanVirusResult, IScanVirusOptions } from '@axiumine/koa-utils/files/scanVirus'`
 
 **Signature:**
 ```ts
-export async function scanVirus(filePath: string): Promise<IScanVirusResult>
+export async function scanVirus(filePath: string, options: IScanVirusOptions = {}): Promise<IScanVirusResult>
 ```
 ```ts
 export interface IScanVirusResult {
@@ -277,19 +285,57 @@ export interface IScanVirusResult {
 	alerted: boolean
 	scanned: boolean
 }
+
+export interface IScanVirusOptions {
+	failClosed?: boolean | undefined
+}
 ```
 
-Scans `filePath` with the singleton initialized by `initClamScan`. If the file is infected, it reports a Sentry warning (tag `file`, context `viruses: { list, count }`, message `Infected file detected: ${filePath}`) and sets `alerted: true` — it does **not** throw and does **not** delete the file itself; deletion of infected files is left to ClamAV's own `removeInfected: true` default set in `initClamScan`. If the scan itself errors (e.g. daemon unreachable), the error is only reported to Sentry (`Sentry.captureException`); `scanVirus` never rejects on a scan failure, instead resolving with `{ isInfected: false, viruses: [], alerted: false, scanned: false }`, so the pipeline continues even if the virus scan could not run. `scanned: false` means the scan did not complete — treat that as unknown, not as clean.
+Scans `filePath` with the singleton initialized by `initClamScan`. If the file is infected, it reports a Sentry warning (tag `file`, context `viruses: { list, count }`, message `Infected file detected: ${filePath}`) and sets `alerted: true`. It does not delete the file. A scan can also fail to give an answer: it errors (daemon unreachable, file the daemon cannot read), or ClamAV replies without a verdict (a timeout, an unreadable reply; reported to Sentry as `ClamAV returned no verdict`).
+
+- Without `failClosed` (the default) `scanVirus` does not reject in either case. An infected file resolves with `isInfected: true`; a scan with no answer resolves with `{ isInfected: false, viruses: [], alerted: false, scanned: false }`. **The caller must check both fields**: `scanned: false` is unknown, not clean.
+- With `failClosed: true` it resolves only for a file ClamAV called clean, and rejects with a [`VirusScanError`](#virusscanerror) otherwise.
+
+```ts
+await scanVirus(filePath, { failClosed: true }) // throws unless the file is clean
+```
+
+Through a unix socket `clamd` opens the file itself, so its user needs read access to the file and to every folder above it. A private folder (mode `0700`) of your service gives no verdict.
 
 **Parameters:**
 
 | Name | Type | Description |
 |---|---|---|
 | filePath | string | Path of the file to scan. |
+| options | `IScanVirusOptions` (optional) | `failClosed: true` rejects unless the file is clean. |
 
-**Returns:** `Promise<IScanVirusResult>` — on a completed scan, `isInfected`/`viruses` come from ClamAV, `alerted` is `true` only when the infected-file Sentry warning fired, and `scanned` is `true`. On a scan failure, resolves with `{ isInfected: false, viruses: [], alerted: false, scanned: false }` instead of rejecting.
+**Returns:** `Promise<IScanVirusResult>` — on a completed scan, `isInfected`/`viruses` come from ClamAV, `alerted` is `true` only when the infected-file Sentry warning fired, and `scanned` is `true`.
 
-**Throws:** `Error('ClamScan has not been initialized. Call initClamScan first.')` — only if `initClamScan` was never called.
+**Throws:** `Error('ClamScan has not been initialized. Call initClamScan first.')` if `initClamScan` was never called. With `failClosed: true`, `VirusScanError` with `code: 'VIRUS_FOUND'` or `code: 'SCAN_FAILED'`.
+
+### `VirusScanError`
+
+**Import:** `import { VirusScanError, TVirusScanErrorCode } from '@axiumine/koa-utils/files/VirusScanError'`
+
+**Signature:**
+```ts
+export type TVirusScanErrorCode = 'VIRUS_FOUND' | 'SCAN_FAILED'
+
+export class VirusScanError extends Error {
+	readonly code: TVirusScanErrorCode
+	readonly viruses: string[]
+	constructor(code: TVirusScanErrorCode, viruses?: string[], options?: ErrorOptions)
+}
+```
+
+The refusal of `scanVirus` with `failClosed: true` and of `uploadTempImage`. `name` is `'VirusScanError'`.
+
+| `code` | `message` | `viruses` | `cause` |
+|---|---|---|---|
+| `VIRUS_FOUND` | `Infected file refused` | the names ClamAV reported | none |
+| `SCAN_FAILED` | `Virus scan did not complete` | empty | the scan error |
+
+The message names neither the file path nor the signature. It needs no peer.
 
 ### `checkForNSFW`
 
@@ -317,7 +363,7 @@ Placeholder for a NSFW-content moderation step (intended to call sightengine.com
 export async function reEncodeToJpeg(filename: string, quality = 100)
 ```
 
-Re-encodes an image file to progressive JPEG. The file is rebuilt from the decoded pixels and the input's EXIF fields are discarded, but this is **not** a full metadata strip: `withMetadata({})` tells `sharp` to keep the input's metadata and `withExif({})` then overrides only the EXIF block, so an XMP block or an ICC profile in the source is still present in the output (measured on JPEG, PNG, WebP and AVIF output with `sharp` 0.35.5; see `docs/security.md`, limit L13). Do not rely on this call to anonymise images. Delegates to the private `reEncode` helper (`@private/files/reEncode.mjs`, not part of the public API), which first reads the source file into a `Buffer` (`fs.readFile(filePath)`) and then runs `sharp(input).jpeg({ quality, progressive: true }).withMetadata({}).withExif({}).toFile(finalFilepath)` — the buffered read is deliberate: `sharp` refuses to use the same file path as both input and output, which happens whenever the source already carries the target extension (e.g. `reEncodeToJpeg('x.jpeg')`). If the source extension differed from `'jpeg'`, the original file is deleted afterward.
+Re-encodes an image file to progressive JPEG. The file is rebuilt from the decoded pixels and **no metadata is written**: no EXIF, XMP, IPTC or ICC profile. The pixels are first turned the way the EXIF orientation says, so a phone photo stays upright, and converted to sRGB. Delegates to the private `reEncode` helper (`@private/files/reEncode.mjs`, not part of the public API), which first reads the source file into a `Buffer` (`fs.readFile(filePath)`) and then runs `sharp(input).rotate().jpeg({ quality, progressive: true }).toFile(finalFilepath)` (`rotate()` without an angle is `autoOrient()`) — the buffered read is deliberate: `sharp` refuses to use the same file path as both input and output, which happens whenever the source already carries the target extension (e.g. `reEncodeToJpeg('x.jpeg')`). If the source extension differed from `'jpeg'`, the original file is deleted afterward.
 
 **Parameters:**
 
@@ -339,7 +385,7 @@ Re-encodes an image file to progressive JPEG. The file is rebuilt from the decod
 export async function reEncodeToPng(filename: string, quality = 100)
 ```
 
-Same as `reEncodeToJpeg` but targets PNG: `reEncode` reads the source into a `Buffer` first, then runs `sharp(input).png({ quality, progressive: true }).withMetadata({}).withExif({}).toFile(finalFilepath)`, replacing the EXIF block (XMP and the ICC profile are kept, as described under `reEncodeToJpeg`) and deleting the original if its extension differed from `'png'`.
+Same as `reEncodeToJpeg` but targets PNG: `reEncode` reads the source into a `Buffer` first, then runs `sharp(input).rotate().png({ quality, progressive: true }).toFile(finalFilepath)`, writing no metadata, and deleting the original if its extension differed from `'png'`.
 
 **Parameters:**
 
@@ -361,7 +407,7 @@ Same as `reEncodeToJpeg` but targets PNG: `reEncode` reads the source into a `Bu
 export async function reEncodeToWebp(filename: string, quality = 100)
 ```
 
-Same pattern targeting WebP: `reEncode` reads the source into a `Buffer` first, then runs `sharp(input).webp({ quality, lossless: true }).withMetadata({}).withExif({}).toFile(finalFilepath)`. This is the re-encoder used by the image upload pipeline (`uploadTempImage`), which always converts to `'webp'` regardless of the original jpg/png extension, and replaces the EXIF block (XMP and the ICC profile are kept, as described under `reEncodeToJpeg`). Note that `lossless: true` combined with a `quality` argument is somewhat redundant for WebP's lossless mode, but that is what the underlying `sharp` call passes through unchanged.
+Same pattern targeting WebP: `reEncode` reads the source into a `Buffer` first, then runs `sharp(input).rotate().webp({ quality, lossless: true }).toFile(finalFilepath)`, writing no metadata. The output is always lossless; `quality` then only steers how hard the encoder works. `uploadTempImage` produces WebP too and can write it lossy.
 
 **Parameters:**
 
@@ -408,7 +454,7 @@ import { sanitiseGlbFile } from '@axiumine/koa-utils/files/sanitiseGlbFile'
 const { filePath, originalFilename } = await storeUploadAsTemp(upload, 32 * 1024 * 1024)
 await validateGlbExtension(originalFilename, filePath)
 await validateMimeTypeGlb(filePath)
-await scanVirus(filePath)
+await scanVirus(filePath, { failClosed: true }) // throws unless clean; the temp file is then yours to delete
 const result = await sanitiseGlbFile(filePath) // accepted: the file now holds the clean copy; rejected: the file is gone
 if (!result.accepted) {
 	throw new Error(result.reasons.map((reason) => reason.code).join(', '))
@@ -606,21 +652,28 @@ Validates `folder` and `secondFolder` with `assertNoTraversal`, then moves a fil
 
 **Signature:**
 ```ts
-export async function storeUploadAsTemp(upload: Promise<IFileUpload>, maxFileSize: number = MAX_FILE_SIZE): Promise<IStoreFile>
+export interface IStoreUploadOptions {
+	dir?: string | undefined
+	maxFileSize?: number | undefined
+}
+
+export async function storeUploadAsTemp(upload: Promise<IFileUpload>, options: number | IStoreUploadOptions = {}): Promise<IStoreFile>
 ```
 
-Step 1 of the pipeline: awaits the incoming `IFileUpload` (from `../koa/IFileUpload.mjs`), generates a temp filename as `randomUUID()` (from `node:crypto`) `+ <lower-cased original extension>`, and streams it to `${UPLOAD_TEMP_DIRECTORY_URL}/<storedFileName>` (i.e. `/tmp/<uuid><ext>`) while counting bytes as they arrive. `MAX_FILE_SIZE` defaults to `5 * 1024 * 1024` (5 MB) and can be overridden per call via `maxFileSize`. If the running total exceeds the limit mid-stream, the write stream is destroyed and the partial file unlinked before rejecting.
+Step 1 of the pipeline: awaits the incoming `IFileUpload` (from `../koa/IFileUpload.mjs`), generates a temp filename as `randomUUID()` (from `node:crypto`) `+ <lower-cased original extension>`, and streams it to `<dir>/<storedFileName>` (default `/tmp/<uuid><ext>`) while counting bytes as they arrive. The limit defaults to `5 * 1024 * 1024` (5 MiB). If the running total exceeds the limit mid-stream, the write stream is destroyed and the partial file unlinked before rejecting.
+
+A number as the second argument is the byte limit, as in earlier releases: `storeUploadAsTemp(upload, 32 * 1024 * 1024)` is the same as `storeUploadAsTemp(upload, { maxFileSize: 32 * 1024 * 1024 })`.
 
 **Parameters:**
 
 | Name | Type | Description |
 |---|---|---|
 | upload | `Promise<IFileUpload>` | The GraphQL/Koa file-upload promise (`createReadStream`, `filename`, `mimetype`, `encoding`). |
-| maxFileSize | number (default `5 * 1024 * 1024`) | Maximum accepted size in bytes; exceeding it aborts and deletes the partial file. |
+| options | `number \| IStoreUploadOptions` | `dir`: folder to write into, default `/tmp`; it must exist. `maxFileSize`: limit in bytes, default 5 MiB; a whole number of at least 1. A number alone is the limit and is used as given. |
 
 **Returns:** `Promise<IStoreFile>` — `{ originalFilename, fileName, filePath }` for the stored temp file.
 
-**Throws:** `Error('File size exceeds the limit of ${maxFileSize} bytes')` — when the stream exceeds `maxFileSize`, reporting the limit in bytes. On a write/read-stream error, rejects with the underlying `Error` itself (not a generic message) — the 'error' handler records it and the 'close' handler rejects with the recorded error after unlinking the partial file. Both paths are covered by `test/files/storeUploadAsTemp.spec.mts`.
+**Throws:** `Error('File size exceeds the limit of ${maxFileSize} bytes')` — when the stream exceeds the limit. On a write/read-stream error (a `dir` that does not exist included), rejects with the underlying `Error` itself (not a generic message) — the 'error' handler records it and the 'close' handler rejects with the recorded error after unlinking the partial file. `TypeError('Invalid maxFileSize: expected a whole number from 1 to 9007199254740991')` for a wrong `maxFileSize` in the options object, before the upload is read. Covered by `test/files/storeUploadAsTemp.spec.mts`.
 
 ### `uploadTempImage`
 
@@ -630,22 +683,59 @@ Step 1 of the pipeline: awaits the incoming `IFileUpload` (from `../koa/IFileUpl
 
 **Signature:**
 ```ts
-export async function uploadTempImage(img: Promise<IFileUpload>): Promise<IUploadTemp>
+export interface IUploadTempImageOptions {
+	tempDir?: string | undefined
+	maxFileSize?: number | undefined
+	maxPixels?: number | undefined
+	webp?: { lossless?: boolean | undefined; quality?: number | undefined } | undefined
+}
+
+export async function uploadTempImage(img: Promise<IFileUpload>, options: IUploadTempImageOptions = {}): Promise<IUploadTemp>
 ```
 
-Full image-upload orchestrator: `storeUploadAsTemp(img)` → `validateJpgPngExtension(fileName, filePath)` → `validateJpgPngMimeType(filePath)` → `scanVirus(filePath)` → `reEncodeToWebp(filePath)`. The NSFW step (`checkForNSFW`) is commented out and not executed. Every step runs inside a single `try`/`catch`; any thrown error (from validation, virus scan initialization, or re-encoding) is logged via `console.error('Error storing image:', e)` and replaced with a new generic error, losing the original error detail/type.
+Full image-upload orchestrator: `storeUploadAsTemp` → `validateJpgPngExtension` → `validateJpgPngMimeType` → `scanVirus(filePath, { failClosed: true })` → re-encode to WebP (turned by the EXIF orientation, no metadata). The NSFW step (`checkForNSFW`) is commented out and not executed.
+
+The pipeline **fails closed**: the upload is accepted only when ClamAV called it clean. A refused upload, whatever the reason, leaves no file in the temp folder: the upload and any partial WebP are deleted (a clean-up that itself fails is reported to Sentry and does not replace the refusal). Every failure is logged with `console.error('Error storing image:', e)`.
+
+```ts
+import { uploadTempImage } from '@axiumine/koa-utils/files/uploadTempImage'
+import { VirusScanError } from '@axiumine/koa-utils/files/VirusScanError'
+
+try {
+	const { tempFile } = await uploadTempImage(upload, {
+		tempDir: '/srv/app/tmp', // readable by clamd
+		maxFileSize: 2 * 1024 * 1024,
+		maxPixels: 4096 * 4096,
+		webp: { lossless: false, quality: 85 }
+	})
+} catch (e) {
+	if (e instanceof VirusScanError) {
+		// e.code: 'VIRUS_FOUND' or 'SCAN_FAILED'
+	}
+	throw e
+}
+```
 
 **Parameters:**
 
 | Name | Type | Description |
 |---|---|---|
 | img | `Promise<IFileUpload>` | Incoming file upload promise, same shape consumed by `storeUploadAsTemp`. |
+| options.tempDir | string | Folder of the temp files, default `/tmp`. It must exist, and `clamd` must be able to read it. |
+| options.maxFileSize | number | Limit of the upload in bytes, default 5 MiB. |
+| options.maxPixels | number | Limit of width × height, passed to `sharp` as `limitInputPixels`. Default: the limit of `sharp` (268 402 689). |
+| options.webp.lossless | boolean | Default `true`. |
+| options.webp.quality | number | 1 to 100, default 100. With `lossless: true` it only steers how hard the encoder works; set `lossless: false` for a smaller lossy file. |
 
 **Returns:** `Promise<IUploadTemp>` — `{ ext: 'webp', tempFile: <path to re-encoded .webp file> }`.
 
-**Throws:** `Error('Error storing image')` — wraps any failure from the steps above; the original error is not preserved on the thrown object, only logged to the console.
+**Throws:**
 
-**Notes:** Does not call a mover — the caller is expected to pass `tempFile` to `moveImageFile` afterward. Rate limiting, upload logging (`logUpload`), and safe-filename steps are marked `@todo`/done-elsewhere in comments, not implemented in this function.
+- `VirusScanError` — `code: 'VIRUS_FOUND'` for an infected file, `code: 'SCAN_FAILED'` when the scan gave no verdict.
+- `Error('Error storing image')` — any other refusal (size, pixels, extension, MIME type, a broken image, ClamAV never initialized). The original error is not preserved on the thrown object, only logged.
+- `TypeError('Invalid <option>: expected a whole number from 1 to <max>')` — a wrong `maxFileSize`, `maxPixels` or `webp.quality`, before the upload is read and without the log line.
+
+**Notes:** Does not call a mover — the caller is expected to pass `tempFile` to `moveImageFile` afterward, or to store it with [`putObject`](./s3.md#putobject). Rate limiting, upload logging (`logUpload`), and safe-filename steps are marked `@todo`/done-elsewhere in comments, not implemented in this function.
 
 ### `uploadTempPdf`
 
@@ -657,6 +747,8 @@ export async function uploadTempPdf(pdf: Promise<IFileUpload>): Promise<IUploadT
 ```
 
 Full PDF-upload orchestrator: `storeUploadAsTemp(pdf)` → `validatePdfExtension(fileName, filePath)` → `validateMimeTypePdf(filePath)` → `scanVirus(filePath)`. Unlike the image pipeline there is **no re-encode step** — `storedTempFile` is set directly to the validated temp `filePath` (a `@todo` comment notes re-encoding via `dangerzone` is not yet implemented). Errors from any step are caught, logged via `console.error('Error storing pdf:', e)`, and replaced with a generic error.
+
+**The PDF pipeline does not fail closed.** It ignores the result of `scanVirus`, so a PDF is returned when ClamAV reports it as infected (a scan through a socket or TCP leaves the file in place) and when the scan could not run. Until that changes, call `await scanVirus(tempFile, { failClosed: true })` on the returned file and delete it when the call rejects.
 
 **Parameters:**
 

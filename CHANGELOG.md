@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+Hardens the image upload pipeline (virus scan, metadata, limits) and adds S3-compatible storage. Eight new `exports` keys and two new optional peer dependencies. **Some behaviour of `uploadTempImage`, `scanVirus`, `initClamScan` and the image re-encoders changes: read "Changed" before upgrading.**
+
+### Added
+
+- `files/VirusScanError`: `VirusScanError` with `code` `'VIRUS_FOUND'` or `'SCAN_FAILED'` and the reported `viruses`.
+- `scanVirus(filePath, { failClosed: true })` rejects with a `VirusScanError` unless ClamAV said the file is clean. Without the option it still resolves.
+- `uploadTempImage(img, { tempDir, maxFileSize, maxPixels, webp: { lossless, quality } })`. A call without options works as before, with the differences under "Changed". `maxPixels` is passed to `sharp` as `limitInputPixels`. The WebP default stays lossless at quality 100.
+- `storeUploadAsTemp(upload, { dir, maxFileSize })`. `storeUploadAsTemp(upload, maxFileSize)` works as before.
+- S3-compatible storage (Cloudflare R2): `s3/createS3Client`, `s3/putObject`, `s3/headObject`, `s3/getObjectToFile` (never writes more than `maxBytes`), `s3/deleteObject`, `s3/presignPutUrl` (content type and content length signed into the URL) and `s3/S3ObjectTooLargeError`. New optional peers `@aws-sdk/client-s3` and `@aws-sdk/s3-request-presigner`, both `<4`; only the `s3/` subpaths load them. Reference: `docs/code/s3.md`.
+
+### Changed
+
+- **`uploadTempImage` fails closed.** An infected file, and a scan that did not complete, now reject with a `VirusScanError` instead of being accepted. With `clamd` stopped, or unable to read the temp folder, every image upload is refused.
+- **A refused upload leaves no file.** `uploadTempImage` deletes the stored upload and any partial WebP on every failure.
+- **No image metadata is kept.** `uploadTempImage`, `reEncodeToJpeg`, `reEncodeToPng` and `reEncodeToWebp` no longer keep XMP or add an ICC profile: the output has no EXIF, XMP, IPTC or ICC data and is in sRGB. The pixels are first turned by the EXIF orientation; before, the orientation was dropped without being applied, so a rotated phone photo came out sideways.
+- **`initClamScan` merges `clamdscan` field by field.** A partial `clamdscan` keeps the other defaults (`timeout: 60000`, `localFallback: false`, `multiscan: true`). With `host` or `port` and no `socket`, the default unix socket is dropped. A partial `clamdscan` without `host` or `port` now keeps the default socket, where it dropped it before: pass `socket: false` to run without it.
+- `scanVirus` reports a reply without a verdict (a timeout, an unreadable answer) as `scanned: false`. Before, it came back as `scanned: true` and not infected.
+
+### Fixed
+
+- `reEncodeToJpeg`, `reEncodeToPng` and `reEncodeToWebp`, given a file name without an extension inside a folder with a dot in its name, built an output path outside that folder. The output now stays at the given path.
+
+### Security
+
+- An upload that ClamAV reported as infected, or that was never scanned, was returned by `uploadTempImage` as a normal result.
+- Image metadata (XMP, which can hold a location or a name) survived the re-encode.
+
+### Notes
+
+- `removeInfected` does not delete an infected file when the scan goes through a unix socket or TCP: it is a flag of the ClamAV command-line scanners. A direct caller of `scanVirus` deletes the file itself.
+- `uploadTempPdf` is not changed: it still ignores the scan result (`docs/security.md` L13). Call `scanVirus(tempFile, { failClosed: true })` on the file it returns.
+- The refusal of a `PUT` with another content type or length through a presigned URL was checked against SeaweedFS, not against Cloudflare R2. Check it on your own bucket.
+
 ## 9.3.0 — 2026-11-23
 
 Mail to SocketLabs no longer goes through the `@socketlabs/email` SDK. The SDK's latest release, 1.4.4 (October 2023), is unmaintained and depends on `axios` `^0.21.1`, which resolves to 0.21.4 and has published high-severity advisories, so every project that used the SocketLabs sender failed `npm audit` and `yarn npm audit` and nothing could be done about it: there is no fixed SDK. `email/SocketLabsLib` and `email/createSocketLabsSender` now post to the SocketLabs Injection API with Node's built-in `fetch`. No exported symbol, signature, type or `exports` key changes, and the optional peer `@socketlabs/email` is removed.

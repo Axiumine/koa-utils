@@ -39,6 +39,9 @@
 	"./files/IGlbContainer": [],
 	"./files/IGlbSanitiseResult": [],
 	"./files/IUploadTemp": [],
+	"./files/VirusScanError": [
+		"VirusScanError"
+	],
 	"./files/checkGlbContainer": [
 		"checkGlbContainer"
 	],
@@ -746,5 +749,26 @@
 	],
 	"./lib/tryCatchRethrow": [
 		"tryCatchRethrow"
+	],
+	"./s3/S3ObjectTooLargeError": [
+		"S3ObjectTooLargeError"
+	],
+	"./s3/createS3Client": [
+		"createS3Client"
+	],
+	"./s3/deleteObject": [
+		"deleteObject"
+	],
+	"./s3/getObjectToFile": [
+		"getObjectToFile"
+	],
+	"./s3/headObject": [
+		"headObject"
+	],
+	"./s3/presignPutUrl": [
+		"presignPutUrl"
+	],
+	"./s3/putObject": [
+		"putObject"
 	]
 }

@@ -4,6 +4,8 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import NodeClam from 'clamscan'
 
+import { VirusScanError } from '../../dist/files/VirusScanError.mjs'
+
 describe('scanVirus — uninitialized guard (must run before initClamScan is ever called)', () => {
 	// This describe run first in the file → clamScanInstance is null if this is the first import of scanVirus
 	// in the test process. Other spec files already imported + init'd it → ESM cache keep clamScanInstance
@@ -280,5 +282,167 @@ describe('scanVirus — pinned defaults, logs, guard message and Sentry reports'
 		expect(events).to.have.length(1)
 		expect(events[0]?.exception?.values?.[0]?.value).to.equal('scan error')
 		expect(events[0]?.extra).to.deep.equal({ detail: 'Error while scanning the file /tmp/bad.txt' })
+	})
+})
+
+describe('scanVirus — failClosed and replies without a verdict', () => {
+	const events: ErrorEvent[] = []
+
+	before(() => {
+		// sink client → captured events readable, nothing sent
+		Sentry.init({
+			dsn: 'https://key@example.invalid/1',
+			defaultIntegrations: false,
+			integrations: [],
+			skipOpenTelemetrySetup: true,
+			sendClientReports: false,
+			beforeSend: (event) => {
+				events.push(event)
+				return null
+			}
+		})
+	})
+
+	after(async () => {
+		await Sentry.close()
+	})
+
+	beforeEach(() => {
+		events.length = 0
+		Sentry.getCurrentScope().clear()
+		Sentry.getIsolationScope().clear()
+	})
+
+	afterEach(() => {
+		sinon.restore()
+	})
+
+	const scannerWith = async (scanFile: sinon.SinonStub) => {
+		sinon.stub(NodeClam.prototype, 'init').resolves({ scanFile } as unknown as NodeClam)
+		sinon.stub(console, 'info')
+		const mod = await import('../../dist/files/scanVirus.mjs')
+		await mod.initClamScan()
+		return mod.scanVirus
+	}
+
+	const refusal = async (run: Promise<unknown>) => {
+		try {
+			await run
+		} catch (e) {
+			return e as VirusScanError
+		}
+		return expect.fail('expected a rejection')
+	}
+
+	it('failClosed: a clean file resolves with the usual result', async () => {
+		const scanVirus = await scannerWith(sinon.stub().resolves({ isInfected: false, viruses: [] }))
+
+		const res = await scanVirus('/tmp/clean.txt', { failClosed: true })
+
+		expect(res).to.deep.equal({ isInfected: false, viruses: [], alerted: false, scanned: true })
+	})
+
+	it('failClosed: an infected file rejects with VIRUS_FOUND after raising the alert', async () => {
+		const scanVirus = await scannerWith(sinon.stub().resolves({ isInfected: true, viruses: ['Trojan.test'] }))
+
+		const err = await refusal(scanVirus('/tmp/infected.exe', { failClosed: true }))
+
+		expect(err).to.be.instanceOf(VirusScanError)
+		expect(err.code).to.equal('VIRUS_FOUND')
+		expect(err.viruses).to.deep.equal(['Trojan.test'])
+		expect(events.map((event) => event.message)).to.deep.equal(['Infected file detected: /tmp/infected.exe'])
+	})
+
+	it('failClosed: a failed scan rejects with SCAN_FAILED, keeps the cause and reports it once', async () => {
+		const cause = new Error('scan error')
+		const scanVirus = await scannerWith(sinon.stub().rejects(cause))
+
+		const err = await refusal(scanVirus('/tmp/bad.txt', { failClosed: true }))
+
+		expect(err).to.be.instanceOf(VirusScanError)
+		expect(err.code).to.equal('SCAN_FAILED')
+		expect(err.viruses).to.deep.equal([])
+		expect(err.cause).to.equal(cause)
+		expect(events).to.have.length(1)
+	})
+
+	it('failClosed false: an infected file and a failed scan both resolve', async () => {
+		const scanFile = sinon.stub()
+		scanFile.onFirstCall().resolves({ isInfected: true, viruses: ['Trojan.test'] })
+		scanFile.onSecondCall().rejects(new Error('scan error'))
+		const scanVirus = await scannerWith(scanFile)
+
+		expect((await scanVirus('/tmp/a', { failClosed: false })).isInfected).to.equal(true)
+		expect((await scanVirus('/tmp/b', { failClosed: false })).scanned).to.equal(false)
+	})
+
+	for (const verdict of [null, undefined]) {
+		it(`isInfected ${String(verdict)} is no verdict → scanned false, reported to Sentry`, async () => {
+			const scanVirus = await scannerWith(sinon.stub().resolves({ isInfected: verdict, viruses: [] }))
+
+			const res = await scanVirus('/tmp/unknown.bin')
+
+			expect(res).to.deep.equal({ isInfected: false, viruses: [], alerted: false, scanned: false })
+			expect(events[0]?.exception?.values?.[0]?.value).to.equal('ClamAV returned no verdict')
+		})
+
+		it(`isInfected ${String(verdict)} with failClosed → SCAN_FAILED`, async () => {
+			const scanVirus = await scannerWith(sinon.stub().resolves({ isInfected: verdict, viruses: [] }))
+
+			const err = await refusal(scanVirus('/tmp/unknown.bin', { failClosed: true }))
+
+			expect(err.code).to.equal('SCAN_FAILED')
+		})
+	}
+})
+
+describe('initClamScan — clamdscan merged field by field', () => {
+	const DEFAULTS = { socket: '/var/run/clamav/clamd.ctl', timeout: 60000, multiscan: true, localFallback: false }
+
+	afterEach(() => {
+		sinon.restore()
+	})
+
+	const clamdscanFor = async (overrides: NonNullable<NodeClam.Options['clamdscan']>) => {
+		const init = sinon.stub(NodeClam.prototype, 'init').resolves({ scanFile: sinon.stub() } as unknown as NodeClam)
+		sinon.stub(console, 'info')
+		const { initClamScan } = await import('../../dist/files/scanVirus.mjs')
+		await initClamScan({ clamdscan: overrides })
+		return (init.firstCall.args[0] as NodeClam.Options).clamdscan
+	}
+
+	it('one field changes, the others keep their default', async () => {
+		expect(await clamdscanFor({ timeout: 5000 })).to.deep.equal({ ...DEFAULTS, timeout: 5000 })
+	})
+
+	it('an empty object keeps every default', async () => {
+		expect(await clamdscanFor({})).to.deep.equal(DEFAULTS)
+	})
+
+	for (const tcp of [{ host: '10.0.0.2', port: 3310 }, { host: '10.0.0.2' }, { port: 3310 }]) {
+		it(`TCP daemon ${JSON.stringify(tcp)} → default unix socket dropped, timeout and localFallback kept`, async () => {
+			expect(await clamdscanFor(tcp)).to.deep.equal({ ...DEFAULTS, ...tcp, socket: false })
+		})
+	}
+
+	it('a socket named beside host and port is kept', async () => {
+		const both = { socket: '/run/own.ctl', host: '10.0.0.2', port: 3310 }
+
+		expect(await clamdscanFor(both)).to.deep.equal({ ...DEFAULTS, ...both })
+	})
+
+	it('host and port set to false keep the default socket', async () => {
+		expect(await clamdscanFor({ host: false, port: false })).to.deep.equal({ ...DEFAULTS, host: false, port: false })
+	})
+
+	it('the options object of the caller is left untouched', async () => {
+		sinon.stub(NodeClam.prototype, 'init').resolves({ scanFile: sinon.stub() } as unknown as NodeClam)
+		sinon.stub(console, 'info')
+		const { initClamScan } = await import('../../dist/files/scanVirus.mjs')
+		const options = { clamdscan: { host: '10.0.0.2', port: 3310 } }
+
+		await initClamScan(options)
+
+		expect(options).to.deep.equal({ clamdscan: { host: '10.0.0.2', port: 3310 } })
 	})
 })

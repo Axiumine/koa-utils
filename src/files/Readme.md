@@ -8,12 +8,17 @@ environment) securely, here is a bullet list of best practices:
 - **File Extension Validation**: Double-check that the file has a valid extension (`.jpg`, `.png`, `.gif`, etc.).
 - **Magic Number Validation**: Examine the file's first few bytes (magic numbers) to ensure that the file content
   matches the claimed MIME type.
-- **Size Limits**: Limit the size of uploaded images to prevent denial-of-service attacks with large files.
+- **Size Limits**: Limit the size of uploaded images to prevent denial-of-service attacks with large files:
+  `maxFileSize` for the bytes and `maxPixels` for width × height, both options of `uploadTempImage`.
 
 ### 2. **Virus and Malware Scanning**
 
 - **Antivirus Scanning**: Use a service or library like [ClamAV](https://www.clamav.net/) or third-party services (e.g.,
   VirusTotal API) to scan the file for known viruses or malware.
+- **Fail Closed**: A scan that did not complete is not a clean file. `uploadTempImage` refuses it with `VirusScanError`,
+  as it refuses an infected one; elsewhere call `scanVirus(path, { failClosed: true })`. `uploadTempPdf` does not do
+  this by itself. A scan through a socket or TCP does not delete an infected file: delete a refused one. `clamd` must
+  be able to read the temp folder.
 - **Hash Blacklist Checking**: Compare the file's hash (e.g., MD5, SHA256) against a database of known malicious file
   hashes.
 
@@ -22,7 +27,8 @@ environment) securely, here is a bullet list of best practices:
 - **Image Re-encoding**: Re-encode the image after upload (e.g., using `Sharp`, `ImageMagick`, or similar) to ensure the
   file conforms to expected image formats and strips malicious payloads hidden in metadata or file structure.
 - **Metadata Removal**: Strip all metadata (EXIF data) from the image to avoid any harmful information, including
-  possible scripts embedded within the metadata.
+  possible scripts embedded within the metadata. The re-encoders here write no EXIF, XMP, IPTC or ICC profile, and turn
+  the pixels by the EXIF orientation first, so a phone photo stays upright.
 - **Content Moderation**: Optionally, integrate content moderation tools to detect inappropriate or harmful content (
   NSFW images, etc.).
 

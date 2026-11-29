@@ -8,7 +8,7 @@ A library, not a service. It has no process, port or scheduler of its own. A con
 
 ## Structure
 
-There is no barrel. Each public symbol lives in its own file and is reachable only through its own `exports` subpath (293 of them). That is a design decision with a consequence: a consumer that never imports a subpath never loads the optional peer behind it.
+There is no barrel. Each public symbol lives in its own file and is reachable only through its own `exports` subpath (301 of them). That is a design decision with a consequence: a consumer that never imports a subpath never loads the optional peer behind it.
 
 ```mermaid
 flowchart LR
@@ -22,10 +22,11 @@ flowchart LR
       DS["dataSources/ MongoDB, Redis, PostgreSQL, MariaDB connectors"]
       FILES["files/ upload pipeline"]
       MAIL["email/ SocketLabsLib, createSocketLabsSender"]
+      S3["s3/ object storage functions"]
     end
     PRIV["src/private/** (not exported)"]
   end
-  APP --> KOA & GQL & ACC & FILES & MAIL
+  APP --> KOA & GQL & ACC & FILES & MAIL & S3
   KOA --> CORE & DS
   GQL --> ACC & CORE & DS & MAIL
   ACC --> PRIV
@@ -34,6 +35,8 @@ flowchart LR
   DS --> MONGO[(MongoDB)] & REDIS[(Redis)] & SQL[(PostgreSQL / MariaDB)]
   FILES --> CLAM[ClamAV]
   MAIL --> SL[SocketLabs API]
+  S3 --> BUCKET[(S3-compatible storage)]
+  S3 --> PRIV
 ```
 
 | Area | Responsibility | Talks to |
@@ -45,6 +48,7 @@ flowchart LR
 | `dataSources/` | Connect and disconnect helpers for the four stores, and the module-level connection objects (`redisClient`, `sequelize`, `pgPool`). `REDIS_TLS` is read here (through `private/dataSources/`) | MongoDB, Redis, PostgreSQL, MariaDB |
 | `files/` | Upload pipeline: stream to a temp file, extension and MIME check, ClamAV scan, image re-encode, move; and the GLB sanitiser, which checks a 3D model against a policy and writes a clean copy | local disk, ClamAV |
 | `email/` | Transactional email through SocketLabs: `SocketLabsLib` (the library's own mails) and `createSocketLabsSender` (a sender for a mail you composed, which `SocketLabsLib` also sends through) | SocketLabs HTTPS API |
+| `s3/` | One function per operation on S3-compatible storage (Cloudflare R2): build a client, put, head, size-capped download, delete, presigned PUT URL. Separate from `files/`, which does not know about it | S3-compatible HTTPS API |
 | `private/` | Internals the public modules call into. Never exported, never to be imported by a consumer | whatever the caller needs |
 
 ## Key flows
@@ -59,7 +63,9 @@ flowchart LR
 
 **Password reset.** `resetPwd` stores a random `account.resetHash` and mails a link; `updatePassword` accepts it only within its window and only if the hash matches. It never reads or writes the email-verification hash.
 
-**Upload.** The stream is capped at 5 MB, written to a temp file, checked by extension and by magic number, scanned by ClamAV and, for images, re-encoded with sharp. A file that fails a step is rejected.
+**Upload.** The stream is capped (5 MB by default), written to a temp file, checked by extension and by magic number, scanned by ClamAV and, for images, re-encoded with sharp without metadata. `uploadTempImage` rejects a file that fails a step, one the scan could not check included, and deletes it. `uploadTempPdf` does not act on the scan result ([security.md](security.md) L13).
+
+**Direct upload to object storage.** The server signs a `PUT` URL with the content type and length (`presignPutUrl`), the browser uploads to the bucket, and a worker of the consumer downloads the object under a size limit (`getObjectToFile`), checks it and stores the result under another key (`putObject`).
 
 ## Configuration and state
 

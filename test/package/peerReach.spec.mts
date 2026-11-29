@@ -27,6 +27,9 @@ const GLB_SCOPE = /^\.\/files\/sanitiseGlb(File)?$/
 // peer → regex of subpaths allowed to load it AT IMPORT. Snapshot regen cannot widen reach past this.
 // Peer absent here = unscoped (purpose too broad for 1 regex). /^$/ = no subpath: only lazy, via private facade
 const PEER_SCOPE: Record<string, RegExp> = {
+	// S3 storage: s3/ subpaths only, presigner in the 1 that signs URLs
+	'@aws-sdk/client-s3': /^\.\/s3\//,
+	'@aws-sdk/s3-request-presigner': /^\.\/s3\/presignPutUrl$/,
 	'@gltf-transform/core': GLB_SCOPE,
 	'@gltf-transform/extensions': GLB_SCOPE,
 	'@gltf-transform/functions': GLB_SCOPE,
@@ -64,6 +67,15 @@ const GLB_SANITISER_PEERS = [
 ]
 
 const PEER_BUDGET: Record<string, string[]> = {
+	// s3/: 1 SDK client per fn, presigner for presignPutUrl only. Error class + VirusScanError: 0 peers
+	'./files/VirusScanError': [],
+	'./s3/S3ObjectTooLargeError': [],
+	'./s3/createS3Client': ['@aws-sdk/client-s3'],
+	'./s3/deleteObject': ['@aws-sdk/client-s3'],
+	'./s3/getObjectToFile': ['@aws-sdk/client-s3'],
+	'./s3/headObject': ['@aws-sdk/client-s3'],
+	'./s3/presignPutUrl': ['@aws-sdk/client-s3', '@aws-sdk/s3-request-presigner'],
+	'./s3/putObject': ['@aws-sdk/client-s3'],
 	'./lib/Constants': [],
 	'./lib/emailHash': [],
 	'./lib/tokens': [],
