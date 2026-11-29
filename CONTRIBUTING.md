@@ -19,6 +19,7 @@ yarn install
 yarn hooks:install    # maintainers only: points git at .githooks (Yarn 4 does not run the prepare script)
 yarn test             # build + tests, no coverage gate
 yarn test:coverage    # the gate a pull request must pass: 100% on every file
+yarn test:s3          # the S3 specs against a real server in Docker
 yarn lint:check       # ESLint (zero warnings allowed) + Prettier, no changes written
 yarn check:static     # every static gate: caps, lint, typecheck (src, scripts, specs), Knip, type-coverage, FTA
 ```
