@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 10.0.0 — 2026-11-29
 
 Hardens the upload pipelines (virus scan, metadata, limits) and adds S3-compatible storage. Nine new `exports` keys and three new optional peer dependencies. **Some behaviour of `uploadTempImage`, `uploadTempPdf`, `scanVirus`, `initClamScan` and the image re-encoders changes: read "Changed" before upgrading.**
 
@@ -42,6 +42,7 @@ Hardens the upload pipelines (virus scan, metadata, limits) and adds S3-compatib
 - `removeInfected` does not delete an infected file when the scan goes through a unix socket or TCP: it is a flag of the ClamAV command-line scanners. A direct caller of `scanVirus` deletes the file itself.
 - Without `reEncode`, the file `uploadTempPdf` returns holds the uploaded bytes. A re-encode does not turn pages into images and does not rebuild the pictures and fonts inside a PDF (`docs/security.md` L13).
 - The refusal of a `PUT` with another content type or length through a presigned URL was checked against SeaweedFS, not against Cloudflare R2. Check it on your own bucket.
+- **Version.** This is a major release (10.0.0): no exported symbol or `exports` key is removed or renamed and no existing peer range changes, but upload behaviour does, as listed under "Changed". Before you upgrade, check that `clamd` is running and can read the temp folder: `uploadTempImage` and `uploadTempPdf` now refuse every file it does not call clean. 9.x gets no further fixes.
 
 ## 9.3.0 — 2026-11-23
 
