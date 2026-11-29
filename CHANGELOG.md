@@ -5,7 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 11.0.0 — 2026-11-29
+
+Fixes a memory exhaustion in the GLB sanitiser, puts a deadline on ClamAV and S3 calls, and adds options to the PDF upload. **Some behaviour of `sanitiseGlb`, `scanVirus`, `initClamScan`, the upload functions, the PDF re-encode and the S3 functions changes: read "Changed" before upgrading.**
 
 ### Added
 
