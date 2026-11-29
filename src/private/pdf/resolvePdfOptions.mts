@@ -1,4 +1,5 @@
 import { assertWholeNumber } from '@private/files/assertWholeNumber.mjs'
+import { assertKnownKeys } from '@private/lib/assertKnownKeys.mjs'
 
 import type { IPdfStripOptions, IReEncodePdfOptions } from '../../files/reEncodePdf.mjs'
 
@@ -24,16 +25,6 @@ const DEFAULT_TIMEOUT = 30_000
 const MAX_TIMEOUT = 2_147_483_647
 
 // A misspelt key must not pass in silence: the caller would believe something is removed
-export function assertKnownKeys(value: unknown, known: string[], name: string) {
-	if (typeof value !== 'object' || value === null) {
-		throw new TypeError(`Invalid ${name}: expected an object`)
-	}
-	const unknownKey = Object.keys(value).find((key) => !known.includes(key))
-	if (unknownKey !== undefined) {
-		throw new TypeError(`Unknown key in ${name}: ${unknownKey}`)
-	}
-}
-
 function resolveStrip(strip: IPdfStripOptions): TPdfStrip {
 	assertKnownKeys(strip, Object.keys(DEFAULTS), 'strip')
 

@@ -237,6 +237,61 @@ describe('scanVirus — pinned defaults, logs, guard message and Sentry reports'
 		expect((err as Error).message).to.equal('ClamScan has not been initialized. Call initClamScan first.')
 	})
 
+	it('a never initialised scanner with failClosed → SCAN_FAILED that keeps the guard message as cause', async () => {
+		const fresh = (await import(`${modUrl.href}?fresh-closed=${Date.now()}`)) as typeof import('../../dist/files/scanVirus.mjs')
+		let err: unknown
+		try {
+			await fresh.scanVirus('/tmp/never.txt', { failClosed: true })
+		} catch (e) {
+			err = e
+		}
+		expect((err as Error).name).to.equal('VirusScanError')
+		expect((err as { code: string }).code).to.equal('SCAN_FAILED')
+		expect(((err as Error).cause as Error).message).to.equal('ClamScan has not been initialized. Call initClamScan first.')
+	})
+
+	it('a misspelt option → TypeError, no scan: failclosed must not pass as fail-open', async () => {
+		const scanFile = sinon.stub().resolves({ isInfected: false, viruses: [] })
+		sinon.stub(NodeClam.prototype, 'init').resolves({ scanFile } as unknown as NodeClam)
+		sinon.stub(console, 'info')
+		const mod = await import('../../dist/files/scanVirus.mjs')
+		await mod.initClamScan()
+		let err: unknown
+		try {
+			await mod.scanVirus('/tmp/a', { failclosed: true } as object)
+		} catch (e) {
+			err = e
+		}
+		expect(err).to.be.instanceOf(TypeError)
+		expect((err as Error).message).to.equal('Unknown key in options: failclosed')
+		expect(scanFile.called).to.equal(false)
+	})
+
+	// deadline = clamdscan.timeout, 0 or absent → 60 s. Fake clock → exact ms
+	for (const [given, waited] of [
+		[undefined, 60_000],
+		[0, 60_000],
+		[5000, 5000]
+	] as const) {
+		it(`clamdscan.timeout ${String(given)} → a scan with no answer fails after ${waited} ms, not before`, async () => {
+			const scanFile = sinon.stub().returns(new Promise(() => {}))
+			sinon.stub(NodeClam.prototype, 'init').resolves({ scanFile } as unknown as NodeClam)
+			sinon.stub(console, 'info')
+			const mod = await import('../../dist/files/scanVirus.mjs')
+			await mod.initClamScan(given === undefined ? {} : { clamdscan: { timeout: given } })
+			const clock = sinon.useFakeTimers()
+			let settled: unknown
+			const run = mod.scanVirus('/tmp/slow', { failClosed: true }).catch((e: unknown) => (settled = e))
+
+			await clock.tickAsync(waited - 1)
+			expect(settled).to.equal(undefined)
+			await clock.tickAsync(1)
+			await run
+
+			expect(((settled as Error).cause as Error).message).to.equal(`ClamAV did not answer in ${waited} ms`)
+		})
+	}
+
 	it('infected file → one Sentry warning carrying path, virus list and count', async () => {
 		const scanFile = sinon.stub().resolves({ isInfected: true, viruses: ['Trojan.test', 'Worm.other'] })
 		sinon.stub(NodeClam.prototype, 'init').resolves({ scanFile } as unknown as NodeClam)

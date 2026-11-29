@@ -10,10 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `sanitiseGlb` and `sanitiseGlbFile`: two limits, `maxAccessorBytes` (default: `maxBufferBytes`) and `maxImageBytes` (default: `maxBytes`).
+- `createS3Client`: options `connectionTimeout` (default 10 000 ms) and `socketTimeout` (default 60 000 ms).
 
 ### Changed
 
 - A GLB whose accessors take more than `maxAccessorBytes` together, or whose images take more than `maxImageBytes` together, is now refused with `LIMIT_EXCEEDED`.
+- `clamdscan.timeout` (default 60 000 ms) is now the longest `initClamScan` and each scan wait for ClamAV.
+- `scanVirus(filePath, { failClosed: true })` on a ClamAV that is not initialised rejects with a `VirusScanError` (`SCAN_FAILED`) instead of a plain `Error`. `uploadTempImage` and `uploadTempPdf` therefore throw `VirusScanError` there too.
+- A misspelt option of `scanVirus`, `storeUploadAsTemp` or `uploadTempImage` (`webp` included) throws a `TypeError` instead of being ignored. So does an empty `tempDir` or `dir`.
+- `uploadTempImage(img, { webp: { quality } })` without `lossless` now writes a lossy WebP. Before, the output stayed lossless. Pass `lossless: true` to keep that.
+- Requests of a client from `createS3Client` fail with `TimeoutError` after 60 000 ms of silence instead of waiting without end.
+- `putObject` refuses a stream that is not a file stream with a `TypeError`.
+
+### Fixed
+
+- A ClamAV daemon that stopped answering, or closed the connection without a reply, left the scan and `initClamScan` pending for ever, and the uploaded file stayed in the temp folder.
+- A stalled answer from the storage service left an S3 call pending for ever.
+- `putObject` sent a stream of unknown length in chunks, although the documentation said it was refused.
+- `tempDir: ''` and `dir: ''` wrote the upload to the working folder of the process.
 
 ### Security
 

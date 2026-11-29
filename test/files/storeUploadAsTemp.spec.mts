@@ -259,6 +259,32 @@ describe('storeUploadAsTemp — options object', () => {
 		})
 	}
 
+	for (const [options, message] of [
+		[{ dir: '' }, 'Invalid dir: expected the path of a folder'],
+		[{ tempDir: '/tmp' }, 'Unknown key in options: tempDir'],
+		[{ maxFilesize: 10 }, 'Unknown key in options: maxFilesize'],
+		[null, 'Invalid options: expected an object']
+	] as const) {
+		it(`${JSON.stringify(options)} → TypeError before the upload is read`, async () => {
+			let read = false
+			const upload = Promise.resolve({
+				createReadStream: () => {
+					read = true
+					return createReadStream('/dev/null')
+				},
+				filename: 'a.png',
+				mimetype: 'image/png',
+				encoding: '7bit'
+			})
+
+			const err = await failure(storeUploadAsTemp(upload, options as object))
+
+			expect(err).to.be.instanceOf(TypeError)
+			expect(err.message).to.equal(message)
+			expect(read).to.equal(false)
+		})
+	}
+
 	it('the number form is used as it is: 0 accepts an empty upload only', async () => {
 		const ok = await storeUploadAsTemp(makeUploadFromBuffer(Buffer.alloc(0), 'a.png'), 0)
 		createdFiles.push(ok.filePath)

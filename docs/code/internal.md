@@ -198,7 +198,18 @@ Swaps the last extension of the file name in a path (`ext` without the dot). A p
 export function assertWholeNumber(value: number, name: string, max: number = Number.MAX_SAFE_INTEGER)
 ```
 
-Throws `TypeError('Invalid <name>: expected a whole number from 1 to <max>')` unless `value` is an integer in that range. It guards the limits of `storeUploadAsTemp`, `uploadTempImage`, `getObjectToFile` and `presignPutUrl`: a `NaN` or a `0` would switch such a check off (`sharp` reads `limitInputPixels: 0` as no limit).
+Throws `TypeError('Invalid <name>: expected a whole number from 1 to <max>')` unless `value` is an integer in that range. It guards the limits of `storeUploadAsTemp`, `uploadTempImage`, `createS3Client`, `getObjectToFile` and `presignPutUrl`: a `NaN` or a `0` would switch such a check off (`sharp` reads `limitInputPixels: 0` as no limit).
+
+### `assertFolder`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export function assertFolder(value: unknown, name: string)
+```
+
+Throws `TypeError('Invalid <name>: expected the path of a folder')` for anything but a non-empty string. `storeUploadAsTemp` (`dir`) and `uploadTempImage` (`tempDir`) use it: `path.join('', name)` is relative to the working folder of the process.
 
 ### `_validateMimeType`
 
@@ -276,7 +287,7 @@ Internal modules behind `files/reEncodePdf` (public reference: `docs/code/files.
 
 | Module | What it does |
 |---|---|
-| `resolvePdfOptions` | `assertKnownKeys(value, known, name)` throws `TypeError` for a non-object or an unknown key. `resolvePdfOptions(options)` checks the options and answers `{ strip, timeout }`: the set of categories to remove (`TPdfStrip`) and the time limit in milliseconds, defaults applied. |
+| `resolvePdfOptions` | `resolvePdfOptions(options)` checks the options and answers `{ strip, timeout }`: the set of categories to remove (`TPdfStrip`) and the time limit in milliseconds, defaults applied. |
 | `pdfStripRules` | The tables: action type (`/S`) → category, annotation `/Subtype` → category (any other one but `Link` is `annotations`), keys removed from any dictionary, from the catalog, from its name trees and from the trailer. |
 | `pdfDictionary` | `clearDictionary` removes every entry. `visitDictionaries(root, visit)` walks the dictionaries written inside an object, without following references and without recursion. |
 | `stripPdf` | `stripPdf(document, strip)`: removed annotations are taken off the page and emptied (a structure tree can still reference them); removed actions are emptied wherever they are; keys go by the tables. Every entry of the cross-reference table is visited. |
@@ -829,6 +840,14 @@ export async function applyPasswordReset(
 ```
 
 The transaction body of `updatePassword`, moved out of the resolver file only to keep it inside the complexity budget. Reads the record through `deps.getResetPwd(session, uEmail)`, runs `assertResetAllowed`, writes the new password through `deps.updatePasswordDb` (a falsy result throws `throwInternalError()`, 500, and skips the cleanup), clears the request through `deps.removeResetReq`, and returns the account holder's name for the post-commit confirmation mail. `IApplyPasswordResetDeps` has the same three members as the public `IUpdatePasswordDeps`.
+
+## `lib/assertKnownKeys`
+
+`assertKnownKeys(value, known, name)` throws `TypeError('Invalid <name>: expected an object')` for a non-object and `TypeError('Unknown key in <name>: <key>')` for a key outside `known`. Used by `scanVirus`, `storeUploadAsTemp`, `uploadTempImage`, `uploadTempPdf` and `resolvePdfOptions`, so a misspelt option never passes in silence.
+
+## `lib/withDeadline`
+
+`withDeadline(work, milliseconds, message)` answers what the promise `work` answers, or rejects with `Error(message)` when it has not settled in time; the longest delay is the one a Node.js timer takes (2147483647 ms). It does not stop the work. `files/scanVirus` wraps every call to `clamscan` in it.
 
 ## `lib/createLimiter`
 

@@ -1,5 +1,6 @@
+import { assertKnownKeys } from '@private/lib/assertKnownKeys.mjs'
 import * as Sentry from '@private/lib/sentry.mjs'
-import { assertKnownKeys, resolvePdfOptions } from '@private/pdf/resolvePdfOptions.mjs'
+import { resolvePdfOptions } from '@private/pdf/resolvePdfOptions.mjs'
 import { promises as fs } from 'fs'
 
 import { IFileUpload } from '../koa/IFileUpload.mjs'

@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { createWriteStream, unlink } from 'node:fs'
 
+import { assertFolder } from '@private/files/assertFolder.mjs'
 import { assertWholeNumber } from '@private/files/assertWholeNumber.mjs'
+import { assertKnownKeys } from '@private/lib/assertKnownKeys.mjs'
 import path from 'path'
 
 import { IFileUpload } from '../koa/IFileUpload.mjs'
@@ -26,7 +28,9 @@ function resolveStoreOptions(options: number | IStoreUploadOptions) {
 		return { dir: UPLOAD_TEMP_DIRECTORY_URL, maxFileSize: options }
 	}
 
+	assertKnownKeys(options, ['dir', 'maxFileSize'], 'options')
 	const { dir = UPLOAD_TEMP_DIRECTORY_URL, maxFileSize = MAX_FILE_SIZE } = options
+	assertFolder(dir, 'dir')
 	assertWholeNumber(maxFileSize, 'maxFileSize')
 	return { dir, maxFileSize }
 }

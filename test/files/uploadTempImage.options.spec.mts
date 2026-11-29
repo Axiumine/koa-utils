@@ -105,11 +105,40 @@ describe('uploadTempImage — options and clean-up', () => {
 		expect(statSync(low.tempFile).size).to.be.lessThan(statSync(high.tempFile).size)
 	})
 
-	it('webp.quality alone keeps the output lossless', async () => {
-		const result = await uploadTempImage(upload(), { tempDir, webp: { quality: 10 } })
+	it('webp.quality alone makes the output lossy, and the quality counts', async () => {
+		const high = await uploadTempImage(upload(), { tempDir, webp: { quality: 95 } })
+		const low = await uploadTempImage(upload(), { tempDir, webp: { quality: 10 } })
 
-		expect(await rawPixels(result.tempFile)).to.equal(await rawPixels(source))
+		expect(await rawPixels(high.tempFile)).to.not.equal(await rawPixels(source))
+		expect(statSync(low.tempFile).size).to.be.lessThan(statSync(high.tempFile).size)
 	})
+
+	for (const webp of [{}, { quality: 10, lossless: true }, { lossless: true }]) {
+		it(`webp ${JSON.stringify(webp)} keeps the output lossless`, async () => {
+			const result = await uploadTempImage(upload(), { tempDir, webp })
+
+			expect(await rawPixels(result.tempFile)).to.equal(await rawPixels(source))
+		})
+	}
+
+	const misused = [
+		{ options: { tmpDir: '/x' }, message: 'Unknown key in options: tmpDir' },
+		{ options: { maxFilesize: 10 }, message: 'Unknown key in options: maxFilesize' },
+		{ options: { webp: { qualty: 10 } }, message: 'Unknown key in webp: qualty' },
+		{ options: { webp: null }, message: 'Invalid webp: expected an object' },
+		{ options: { tempDir: '' }, message: 'Invalid tempDir: expected the path of a folder' },
+		{ options: { tempDir: 5 }, message: 'Invalid tempDir: expected the path of a folder' }
+	]
+
+	for (const { options, message } of misused) {
+		it(`${JSON.stringify(options)} → TypeError before the upload is read`, async () => {
+			const err = await failure(uploadTempImage(upload(), options as object))
+
+			expect(err).to.be.instanceOf(TypeError)
+			expect(err.message).to.equal(message)
+			expect(read).to.equal(false)
+		})
+	}
 
 	it('maxFileSize: the exact size passes', async () => {
 		const size = readFileSync(source).length

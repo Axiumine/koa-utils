@@ -1,4 +1,5 @@
 // Min clamd for real NodeClam: PING, SCAN / MULTISCAN <path> (unix socket), zINSTREAM (TCP). Reply = fixed per server.
+// reply SILENT → PONG, scan never answered · HANG_UP → scan: conn closed w/o reply · FROZEN → nothing answered
 import { mkdtempSync, rmSync } from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
@@ -25,7 +26,13 @@ const isStreamComplete = (buf: Buffer) => {
 	return false
 }
 
+const finish = (socket: net.Socket, reply: string, wire: string) => {
+	if (reply === 'HANG_UP') socket.end()
+	else if (reply !== 'SILENT') socket.end(wire)
+}
+
 const answer = (socket: net.Socket, buf: Buffer, reply: string, commands: string[]) => {
+	if (reply === 'FROZEN') return
 	const text = buf.toString('latin1')
 	if (text === 'PING') {
 		commands.push('PING')
@@ -33,17 +40,19 @@ const answer = (socket: net.Socket, buf: Buffer, reply: string, commands: string
 	} else if (/^(MULTI)?SCAN /.test(text)) {
 		const [command, file] = text.split(' ')
 		commands.push(command ?? '')
-		socket.end(`${file}: ${reply}\n`)
+		finish(socket, reply, `${file}: ${reply}\n`)
 	} else if (text.startsWith(INSTREAM) && isStreamComplete(buf)) {
 		commands.push('INSTREAM')
-		socket.end(`stream: ${reply}\0`)
+		finish(socket, reply, `stream: ${reply}\0`)
 	}
 }
 
 export async function startFakeClamd(reply: string, transport: 'unix' | 'tcp' = 'unix'): Promise<IFakeClamd> {
 	const commands: string[] = []
 	const open = new Set<net.Socket>()
-	const server = net.createServer((socket) => {
+	// frozen daemon never closes its side, even after client half-close
+	const allowHalfOpen = reply === 'SILENT' || reply === 'FROZEN'
+	const server = net.createServer({ allowHalfOpen }, (socket) => {
 		const chunks: Buffer[] = []
 		open.add(socket)
 		socket.on('close', () => open.delete(socket))

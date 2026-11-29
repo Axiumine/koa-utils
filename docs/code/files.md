@@ -258,6 +258,8 @@ await initClamScan({ clamdscan: { host: 'clamav.internal', port: 3310 } })
 
 A `socket` you name beside `host` / `port` is kept. To run without any daemon address, pass `socket: false` yourself.
 
+`clamdscan.timeout` (60 000 ms by default, also used for `0`) is a deadline of this package too: this call and every later scan give up after that time. `clamscan` itself can stay pending for ever when the daemon stops answering or closes the connection without a reply. The connection of a call that was given up is left to `clamscan`. For large files, or a slow daemon, raise the value.
+
 **Parameters:**
 
 | Name | Type | Description |
@@ -266,7 +268,7 @@ A `socket` you name beside `host` / `port` is kept. To run without any daemon ad
 
 **Returns:** `Promise<NodeClam>` — the initialized ClamScan instance (also stored in the module-private `clamScanInstance`).
 
-**Throws:** rethrows whatever `NodeClam.init` throws, after reporting it to Sentry via `Sentry.captureException(e)`. With a socket or `host` / `port`, `clamscan` pings the daemon during init, so an unreachable daemon rejects here.
+**Throws:** `Error('ClamAV did not answer in <timeout> ms')` past the deadline, and otherwise rethrows whatever `NodeClam.init` throws, after reporting it to Sentry via `Sentry.captureException(e)`. With a socket or `host` / `port`, `clamscan` pings the daemon during init, so an unreachable daemon rejects here.
 
 **Notes:** Logs `[ClamScan] init...` / `[ClamScan] OK: ...` / `[ClamScan] Error` via `console.info`/`console.error`. `removeInfected` is a flag of the ClamAV command-line scanners: a scan through a socket or over TCP does **not** delete the infected file (checked against a running `clamd` with the default options). Delete a refused file yourself, or use `uploadTempImage`, which does.
 
@@ -291,7 +293,7 @@ export interface IScanVirusOptions {
 }
 ```
 
-Scans `filePath` with the singleton initialized by `initClamScan`. If the file is infected, it reports a Sentry warning (tag `file`, context `viruses: { list, count }`, message `Infected file detected: ${filePath}`) and sets `alerted: true`. It does not delete the file. A scan can also fail to give an answer: it errors (daemon unreachable, file the daemon cannot read), or ClamAV replies without a verdict (a timeout, an unreadable reply; reported to Sentry as `ClamAV returned no verdict`).
+Scans `filePath` with the singleton initialized by `initClamScan`. If the file is infected, it reports a Sentry warning (tag `file`, context `viruses: { list, count }`, message `Infected file detected: ${filePath}`) and sets `alerted: true`. It does not delete the file. A scan can also fail to give an answer: it errors (daemon unreachable, file the daemon cannot read), ClamAV replies without a verdict (a timeout, an unreadable reply; reported to Sentry as `ClamAV returned no verdict`), or gives no reply at all within `clamdscan.timeout` (see [`initClamScan`](#initclamscan); `ClamAV did not answer in <timeout> ms`).
 
 - Without `failClosed` (the default) `scanVirus` does not reject in either case. An infected file resolves with `isInfected: true`; a scan with no answer resolves with `{ isInfected: false, viruses: [], alerted: false, scanned: false }`. **The caller must check both fields**: `scanned: false` is unknown, not clean.
 - With `failClosed: true` it resolves only for a file ClamAV called clean, and rejects with a [`VirusScanError`](#virusscanerror) otherwise.
@@ -307,11 +309,15 @@ Through a unix socket `clamd` opens the file itself, so its user needs read acce
 | Name | Type | Description |
 |---|---|---|
 | filePath | string | Path of the file to scan. |
-| options | `IScanVirusOptions` (optional) | `failClosed: true` rejects unless the file is clean. |
+| options | `IScanVirusOptions` (optional) | `failClosed: true` rejects unless the file is clean. Any other key is refused. |
 
 **Returns:** `Promise<IScanVirusResult>` — on a completed scan, `isInfected`/`viruses` come from ClamAV, `alerted` is `true` only when the infected-file Sentry warning fired, and `scanned` is `true`.
 
-**Throws:** `Error('ClamScan has not been initialized. Call initClamScan first.')` if `initClamScan` was never called. With `failClosed: true`, `VirusScanError` with `code: 'VIRUS_FOUND'` or `code: 'SCAN_FAILED'`.
+**Throws:**
+
+- `Error('ClamScan has not been initialized. Call initClamScan first.')` if `initClamScan` was never called or has not succeeded yet, without `failClosed`.
+- With `failClosed: true`, `VirusScanError` with `code: 'VIRUS_FOUND'` or `code: 'SCAN_FAILED'`. A scanner that is not initialised is `SCAN_FAILED`, with that `Error` as `cause`.
+- `TypeError('Unknown key in options: <key>')` for a misspelt option, before any scan.
 
 ### `VirusScanError`
 
@@ -728,11 +734,11 @@ A number as the second argument is the byte limit, as in earlier releases: `stor
 | Name | Type | Description |
 |---|---|---|
 | upload | `Promise<IFileUpload>` | The GraphQL/Koa file-upload promise (`createReadStream`, `filename`, `mimetype`, `encoding`). |
-| options | `number \| IStoreUploadOptions` | `dir`: folder to write into, default `/tmp`; it must exist. `maxFileSize`: limit in bytes, default 5 MiB; a whole number of at least 1. A number alone is the limit and is used as given. |
+| options | `number \| IStoreUploadOptions` | `dir`: folder to write into, default `/tmp`; it must exist, and an empty string is refused. `maxFileSize`: limit in bytes, default 5 MiB; a whole number of at least 1. A number alone is the limit and is used as given. |
 
 **Returns:** `Promise<IStoreFile>` — `{ originalFilename, fileName, filePath }` for the stored temp file.
 
-**Throws:** `Error('File size exceeds the limit of ${maxFileSize} bytes')` — when the stream exceeds the limit. On a write/read-stream error (a `dir` that does not exist included), rejects with the underlying `Error` itself (not a generic message) — the 'error' handler records it and the 'close' handler rejects with the recorded error after unlinking the partial file. `TypeError('Invalid maxFileSize: expected a whole number from 1 to 9007199254740991')` for a wrong `maxFileSize` in the options object, before the upload is read. Covered by `test/files/storeUploadAsTemp.spec.mts`.
+**Throws:** `Error('File size exceeds the limit of ${maxFileSize} bytes')` — when the stream exceeds the limit. On a write/read-stream error (a `dir` that does not exist included), rejects with the underlying `Error` itself (not a generic message) — the 'error' handler records it and the 'close' handler rejects with the recorded error after unlinking the partial file. `TypeError('Invalid maxFileSize: expected a whole number from 1 to 9007199254740991')` for a wrong `maxFileSize` in the options object, `TypeError('Invalid dir: expected the path of a folder')` for an empty or non-string `dir`, and `TypeError('Unknown key in options: <key>')` for a misspelt option, all before the upload is read. Covered by `test/files/storeUploadAsTemp.spec.mts`.
 
 ### `uploadTempImage`
 
@@ -783,16 +789,16 @@ try {
 | options.tempDir | string | Folder of the temp files, default `/tmp`. It must exist, and `clamd` must be able to read it. |
 | options.maxFileSize | number | Limit of the upload in bytes, default 5 MiB. |
 | options.maxPixels | number | Limit of width × height, passed to `sharp` as `limitInputPixels`. Default: the limit of `sharp` (268 402 689). |
-| options.webp.lossless | boolean | Default `true`. |
-| options.webp.quality | number | 1 to 100, default 100. With `lossless: true` it only steers how hard the encoder works; set `lossless: false` for a smaller lossy file. |
+| options.webp.lossless | boolean | Default `true`, and `false` when `quality` is given without it. |
+| options.webp.quality | number | 1 to 100, default 100. Given alone it makes the output lossy. With `lossless: true` it only steers how hard the encoder works. |
 
 **Returns:** `Promise<IUploadTemp>` — `{ ext: 'webp', tempFile: <path to re-encoded .webp file> }`.
 
 **Throws:**
 
 - `VirusScanError` — `code: 'VIRUS_FOUND'` for an infected file, `code: 'SCAN_FAILED'` when the scan gave no verdict.
-- `Error('Error storing image')` — any other refusal (size, pixels, extension, MIME type, a broken image, ClamAV never initialized). The original error is not preserved on the thrown object, only logged.
-- `TypeError('Invalid <option>: expected a whole number from 1 to <max>')` — a wrong `maxFileSize`, `maxPixels` or `webp.quality`, before the upload is read and without the log line.
+- `Error('Error storing image')` — any other refusal (size, pixels, extension, MIME type, a broken image). The original error is not preserved on the thrown object, only logged. A ClamAV that is not initialised is a `VirusScanError` with `code: 'SCAN_FAILED'`.
+- `TypeError` — a wrong option, before the upload is read and without the log line: `Invalid <option>: expected a whole number from 1 to <max>` (`maxFileSize`, `maxPixels`, `webp.quality`), `Invalid tempDir: expected the path of a folder` (an empty string included), `Unknown key in options: <key>` or `Unknown key in webp: <key>` (a misspelt option), `Invalid webp: expected an object`.
 
 **Notes:** Does not call a mover — the caller is expected to pass `tempFile` to `moveImageFile` afterward, or to store it with [`putObject`](./s3.md#putobject). Rate limiting, upload logging (`logUpload`), and safe-filename steps are marked `@todo`/done-elsewhere in comments, not implemented in this function.
 
@@ -834,8 +840,8 @@ try {
 
 **Throws:**
 
-- `VirusScanError` — `code: 'VIRUS_FOUND'` for an infected file, `code: 'SCAN_FAILED'` when the scan gave no verdict.
-- `Error('Error storing pdf')` — any other refusal (size, extension, MIME type, ClamAV never initialized, a PDF that cannot be re-encoded such as a password protected one, a missing `mupdf`). The original error is not preserved on the thrown object, only logged.
+- `VirusScanError` — `code: 'VIRUS_FOUND'` for an infected file, `code: 'SCAN_FAILED'` when the scan gave no verdict, a ClamAV that is not initialised included.
+- `Error('Error storing pdf')` — any other refusal (size, extension, MIME type, a PDF that cannot be re-encoded such as a password protected one, a missing `mupdf`). The original error is not preserved on the thrown object, only logged.
 - `TypeError` — an invalid option, before the upload is read and without the log line: an unknown key (`Unknown key in options: <key>`) or what `reEncodePdf` refuses.
 
 **Notes:** The returned `tempFile` is the file `storeUploadAsTemp` wrote, rewritten in place when asked — the caller is expected to move it out of `/tmp` (e.g. via `moveFileStaticDomain`) promptly.

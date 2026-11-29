@@ -1,5 +1,6 @@
 // putObject, headObject, deleteObject: wire details + error paths a real server cannot be forced into.
 import { expect } from 'chai'
+import { PassThrough, Readable } from 'node:stream'
 
 import { createS3Client } from '../../dist/s3/createS3Client.mjs'
 import { deleteObject } from '../../dist/s3/deleteObject.mjs'
@@ -35,6 +36,26 @@ describe('s3 objects', () => {
 	const refuseAll = () => {
 		fake.override = (_req, res) => res.writeHead(403).end()
 	}
+
+	// unknown length → refused before any req
+	for (const [name, body] of [
+		['a PassThrough', () => new PassThrough()],
+		['Readable.from', () => Readable.from(['abc'])]
+	] as const) {
+		it(`putObject refuses ${name} as a body and sends nothing`, async () => {
+			const err = await failure(putObject(client, { bucket: 'media', key: 'a', body: body(), contentType: 'text/plain' }))
+
+			expect(err).to.be.instanceOf(TypeError)
+			expect(err.message).to.equal('Invalid body: expected bytes, a string or a file stream (fs.createReadStream)')
+			expect(fake.requests).to.deep.equal([])
+		})
+	}
+
+	it('putObject takes a string body', async () => {
+		await putObject(client, { bucket: 'media', key: 's.txt', body: 'text', contentType: 'text/plain' })
+
+		expect(fake.objects.get('media/s.txt')?.body.toString()).to.equal('text')
+	})
 
 	it('putObject sends bytes, content type and cache control to bucket/key', async () => {
 		await putObject(client, {

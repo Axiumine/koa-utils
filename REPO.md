@@ -86,7 +86,7 @@ src/
 └── private/          # Internal helpers — NOT exported via package.json
     ├── dataSources/isRedisTlsRequired.mts, redisNodeUrl.mts, resolveRedisUrl.mts  # REDIS_TLS scheme gate
     ├── email/accountMessages.mts, resetMessages.mts, noticeMessages.mts, htmlFrame.mts, messageParts.mts, escapeHtml.mts, orFalse.mts, IEmailContent.mts  # SocketLabsLib copy builders + HTML escaping
-    ├── files/_validateMimeType.mts, reEncode.mts, replaceExtension.mts, assertWholeNumber.mts, assertNoTraversal.mts
+    ├── files/_validateMimeType.mts, reEncode.mts, replaceExtension.mts, assertWholeNumber.mts, assertFolder.mts, assertNoTraversal.mts
     ├── glb/            # GLB sanitiser internals (22 modules + 1 type file): policy resolver, JSON checks, image header readers, validator, rewrite, texture re-encode
     ├── pdf/            # PDF re-encode internals (7 modules): option resolver, strip rules and walk, rewrite, worker entry and runner
     ├── graphQL/Consts.mts, schema/{context,mutations}/
@@ -94,6 +94,7 @@ src/
                    safeEqualSecret.mts, assertResetAllowed.mts, applyPasswordReset.mts}
         lib/importOptional.mts, loadEnv.mts, sentry.mts, createSentryClient.mts, ISentryClient.mts  # optional-peer loader, dotenv + Sentry facades
         lib/createLimiter.mts  # at most N tasks at once, the others wait (PDF worker threads)
+        lib/assertKnownKeys.mts, withDeadline.mts  # misspelt option → TypeError; deadline for a call that can stay pending
         lib/PostgreSQL/{civilCalendar, readField, errorCodeOf, poolUrlSecrets, scrubSecrets, assertPoolOptions, connectAndCheck, checkedClient, txSettings, txHandle, txFailure, runTxBody, runTxAttempt, runTxWithRetries, TX_BEGIN_STATEMENTS, internalFailure, mapViolation, mapTypedError, constraintDetails, constraintField, assertVersionGuardInput, versionText, POSTGRES_STATE_KEY, POSTGRES_STATE_LAYOUT, postgresState, clockSlot, clockInstant, clockStatement, lockOrderPlan, admitLock, rankCheckOption, ROLE_CATALOG_SQL, ROLE_ATTRIBUTES, ROLE_PRIVILEGES, rolePlan, roleCheckOf, roleFailureSubject, checkRoleOnClient, runRoleChecks, membershipOutsider, missingGrant, missingColumn, missingObject, catalogRows, catalogRow, catalogText, catalogFlag, isRoleName, isQualifiedName, isOneOf, isNameList}.mts + I*.mts  # internals of the PostgreSQL kit
 ```
 
