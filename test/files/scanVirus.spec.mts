@@ -247,6 +247,7 @@ describe('scanVirus — pinned defaults, logs, guard message and Sentry reports'
 		}
 		expect((err as Error).name).to.equal('VirusScanError')
 		expect((err as { code: string }).code).to.equal('SCAN_FAILED')
+		expect((err as { viruses: string[] }).viruses).to.deep.equal([])
 		expect(((err as Error).cause as Error).message).to.equal('ClamScan has not been initialized. Call initClamScan first.')
 	})
 

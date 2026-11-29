@@ -15,15 +15,14 @@ const COMPONENT_BYTES = new Map<unknown, number>([
 	[5126, 4]
 ])
 
-/** Components of one element, by accessor `type`. */
+/** Components of one element, by accessor `type`. `MAT4`, the biggest one with 16, is what any other value counts as. */
 const TYPE_COMPONENTS = new Map<unknown, number>([
 	['SCALAR', 1],
 	['VEC2', 2],
 	['VEC3', 3],
 	['VEC4', 4],
 	['MAT2', 4],
-	['MAT3', 9],
-	['MAT4', 16]
+	['MAT3', 9]
 ])
 
 /**
