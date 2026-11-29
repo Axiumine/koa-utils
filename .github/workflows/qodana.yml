@@ -91,11 +91,11 @@ jobs:
         run: yarn test:coverage
 
       - name: Qodana scan
-        uses: JetBrains/qodana-action@3e8d76ff0e0241618abd808682f426afe84bab3f # v2026.2.2
+        uses: JetBrains/qodana-action@aa698739cd4b8204ad53291bea7e16cd75da3c9f # v2026.3.1
         env:
           QODANA_TOKEN: ${{ secrets.QODANA_TOKEN }}
         with:
-          args: --linter jetbrains/qodana-js:2026.2
+          args: --linter jetbrains/qodana-js:2026.3
           pr-mode: ${{ github.event_name == 'pull_request' }}
           upload-result: true
           use-caches: false
