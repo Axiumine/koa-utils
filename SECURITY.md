@@ -10,12 +10,13 @@ Only the latest major line receives fixes. A fix ships as a new release; it is n
 
 | Version | Supported |
 | --- | --- |
-| 10.x | Yes. Upgrade to the newest 10.x release. 10.0.0 refuses uploads that ClamAV did not call clean; read "Changed" in [CHANGELOG.md](CHANGELOG.md) first. |
-| 9.x | No. Upgrade to 10.x: up to 9.3.0, `uploadTempImage` and `uploadTempPdf` return a file that ClamAV reported as infected, or never scanned, as a normal result. |
-| 8.x | No. Fixes ship only in 10.x, which is under AGPL-3.0-or-later; staying on 8.x keeps the GPL terms and gives up security fixes. |
-| 7.x | No. Upgrade to 10.x; the breaking changes in 8.0.0 are the optional peers and the move of `OBJECTID_0_OBJ`, and 9.0.0 changes the license (see [CHANGELOG.md](CHANGELOG.md)). |
-| 6.x | No. Upgrade to 10.x; the only breaking change in 7.0.0 is the `uploadTempImage` export rename, and 9.0.0 changes the license. |
-| 5.9.x and older | No. Known vulnerable and marked deprecated on npm. Upgrade to 10.x. |
+| 11.x | Yes. Upgrade to the newest 11.x release; read "Changed" under 11.0.0 in [CHANGELOG.md](CHANGELOG.md) first. |
+| 10.x | No. Upgrade to 11.x: in 10.0.0 a small GLB can make `sanitiseGlb` use all the memory of the process. |
+| 9.x | No. Upgrade to 11.x: up to 9.3.0, `uploadTempImage` and `uploadTempPdf` return a file that ClamAV reported as infected, or never scanned, as a normal result, and 9.2.0 and 9.3.0 have the `sanitiseGlb` memory defect too. |
+| 8.x | No. Fixes ship only in 11.x, which is under AGPL-3.0-or-later; staying on 8.x keeps the GPL terms and gives up security fixes. |
+| 7.x | No. Upgrade to 11.x; the breaking changes in 8.0.0 are the optional peers and the move of `OBJECTID_0_OBJ`, and 9.0.0 changes the license (see [CHANGELOG.md](CHANGELOG.md)). |
+| 6.x | No. Upgrade to 11.x; the only breaking change in 7.0.0 is the `uploadTempImage` export rename, and 9.0.0 changes the license. |
+| 5.9.x and older | No. Known vulnerable and marked deprecated on npm. Upgrade to 11.x. |
 
 Every published version that carried a real defect is marked deprecated on npm with a message that names the defect
 and the version that fixes it. [CHANGELOG.md](CHANGELOG.md) is the record: look for the `### Security` and `### Fixed`
