@@ -58,6 +58,51 @@ describe('createLimiter', () => {
 		expect(second.started).to.deep.equal([0, 1])
 	})
 
+	// line full → refused at once, task never run, line untouched
+	it('refuses a call that finds maxWaiting already waiting, and takes calls again once the line is shorter', async () => {
+		const inTurn = createLimiter(1)
+		const { started, runs, end } = start(inTurn, 2)
+		await tick()
+		let ran = false
+		const refused = await Promise.allSettled([
+			inTurn(() => {
+				ran = true
+				return Promise.resolve(0)
+			}, 1)
+		])
+
+		expect(refused[0]).to.have.nested.property('reason.message', 'Too many calls are waiting for a turn')
+		expect(ran).to.equal(false)
+
+		await end(0)
+		const accepted = inTurn(() => Promise.resolve('later'), 1)
+		await end(1)
+
+		expect(await accepted).to.equal('later')
+		expect(started).to.deep.equal([0, 1])
+		await Promise.all(runs)
+	})
+
+	it('maxWaiting 0 refuses with the given message only when no place is free', async () => {
+		const inTurn = createLimiter(1, 'busy')
+
+		const [first, second] = await Promise.allSettled([
+			inTurn(() => Promise.resolve('ran'), 0),
+			inTurn(() => Promise.resolve('never'), 0)
+		])
+
+		expect(first).to.have.property('value', 'ran')
+		expect(second).to.have.nested.property('reason.message', 'busy')
+	})
+
+	it('has no limit on the line without maxWaiting', async () => {
+		const inTurn = createLimiter(1)
+
+		const runs = Array.from({ length: 500 }, (_, at) => inTurn(() => Promise.resolve(at)))
+
+		expect((await Promise.all(runs)).at(-1)).to.equal(499)
+	})
+
 	it('frees the place of a task that fails and passes its error on', async () => {
 		const inTurn = createLimiter(1)
 		const failed = inTurn(() => Promise.reject(new Error('boom')))

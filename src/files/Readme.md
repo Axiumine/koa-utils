@@ -79,7 +79,8 @@ it and returns the uploaded bytes unless `reEncode` is given.
 - **Know the limit**: pages are not turned into images. Pictures and fonts inside the PDF are copied as they are. Serve
   uploads as downloads, and convert hostile files in a sandbox.
 - **Mind the load**: each re-encode runs in its own worker thread, four at most at once, each ended after `timeout`
-  (30 s by default). Further files wait in line: rate limit your uploads.
+  (30 s by default). Further files wait in line, `maxWaiting` of them at most (100 by default), and one more is
+  refused: rate limit your uploads.
 
 ## 3D models (GLB)
 

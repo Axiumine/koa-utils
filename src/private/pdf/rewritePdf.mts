@@ -6,7 +6,12 @@ import { stripPdf } from './stripPdf.mjs'
 // has more than one reference and whose dictionary holds a reference, and the copy loses its stream. `mupdf` 1.28.6 leaves
 // one reference too many on each object handed to JavaScript (see `rewritePdf`), so images left the file. `deduplicate`
 // renumbers too, and it, `clean` and `sanitize` each changed how pages of real files render
-const SAVE_OPTIONS = 'garbage=yes,compress,encrypt=none'
+const CLEAN_OPTIONS = 'garbage=yes,compress,encrypt=none'
+// `objstms` packs the objects that are not streams into compressed object streams (PDF 1.5) and renumbers nothing: without
+// it a file that came with object streams was written back up to twice as big. MuPDF 1.28.6 packs the unreferenced objects
+// too, whatever `garbage` says, so content that was just removed would stay in the file: it is only ever used on the output
+// of a save without it, which holds no such object
+const PACK_OPTIONS = `${CLEAN_OPTIONS},objstms`
 
 /**
  * Parse a PDF, remove what `strip` says and write it as a new file.
@@ -24,6 +29,7 @@ export async function rewritePdf(bytes: Uint8Array, strip: TPdfStrip): Promise<U
 	if (document.needsPassword()) throw new Error('The PDF is password protected')
 	if (document.countPages() < 1) throw new Error('The PDF has no pages')
 	stripPdf(document, strip)
+	const cleaned = new mupdf.PDFDocument(document.saveToBuffer(CLEAN_OPTIONS))
 	// copied out: the buffer is a view of the memory of the WebAssembly module
-	return document.saveToBuffer(SAVE_OPTIONS).asUint8Array().slice()
+	return cleaned.saveToBuffer(PACK_OPTIONS).asUint8Array().slice()
 }

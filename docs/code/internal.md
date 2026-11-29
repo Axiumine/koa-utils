@@ -287,11 +287,11 @@ Internal modules behind `files/reEncodePdf` (public reference: `docs/code/files.
 
 | Module | What it does |
 |---|---|
-| `resolvePdfOptions` | `resolvePdfOptions(options)` checks the options and answers `{ strip, timeout }`: the set of categories to remove (`TPdfStrip`) and the time limit in milliseconds, defaults applied. |
+| `resolvePdfOptions` | `resolvePdfOptions(options)` checks the options and answers `{ strip, timeout, maxWaiting }`: the set of categories to remove (`TPdfStrip`), the time limit in milliseconds and the number of calls that may wait for a turn, defaults applied. |
 | `pdfStripRules` | The tables: action type (`/S`) → category, annotation `/Subtype` → category (any other one but `Link` is `annotations`), keys removed from any dictionary, from the catalog, from its name trees and from the trailer. |
 | `pdfDictionary` | `clearDictionary` removes every entry. `visitDictionaries(root, visit)` walks the dictionaries written inside an object, without following references and without recursion. |
 | `stripPdf` | `stripPdf(document, strip)`: removed annotations are taken off the page and emptied (a structure tree can still reference them); removed actions are emptied wherever they are; keys go by the tables. Every entry of the cross-reference table is visited. |
-| `rewritePdf` | Opens the bytes, refuses a password protected file and one without pages, strips, saves with `garbage=yes,compress,encrypt=none` and answers the new bytes. Unreferenced objects leave the file and the other objects keep their numbers. `garbage=compact` is left out because its renumbering copies an object that has more than one reference and whose dictionary holds a reference, and the copy loses its stream: with the extra reference `mupdf` 1.28.6 leaves on every object handed to JavaScript, images (one with a soft mask, for example) left the file whenever none of `javaScript`, `embeddedFiles` and `metadata` was stripped. `deduplicate` renumbers too, and it, `clean` and `sanitize` each changed how pages of real files render. |
+| `rewritePdf` | Opens the bytes, refuses a password protected file and one without pages, strips, saves with `garbage=yes,compress,encrypt=none,objstms` (the last one packs the objects that are not streams into compressed object streams and renumbers nothing) and answers the new bytes. Unreferenced objects leave the file and the other objects keep their numbers. `garbage=compact` is left out because its renumbering copies an object that has more than one reference and whose dictionary holds a reference, and the copy loses its stream: with the extra reference `mupdf` 1.28.6 leaves on every object handed to JavaScript, images (one with a soft mask, for example) left the file whenever none of `javaScript`, `embeddedFiles` and `metadata` was stripped. `deduplicate` renumbers too, and it, `clean` and `sanitize` each changed how pages of real files render. |
 | `runInWorker` | `runInWorker(script, workerData, timeout)` runs a script once in a worker thread and answers its one message, then ends the thread; rejects with the error it throws, when it ends without a message or when it takes longer than `timeout` ms. It settles only once the thread is gone (a failing `terminate()` aside). |
 | `rewritePdfWorker` | The worker entry: `rewritePdf` on `workerData`, the result posted back. No logic of its own, so that every rule is tested in the test process. |
 
@@ -851,7 +851,7 @@ The transaction body of `updatePassword`, moved out of the resolver file only to
 
 ## `lib/createLimiter`
 
-`createLimiter(size)` answers `inTurn(task)`, which starts `task` when fewer than `size` are running and otherwise queues it, first come first served. The place is freed whether the task resolves or rejects. The queue has no bound. `files/reEncodePdf` uses one per process to cap its worker threads.
+`createLimiter(size, refusal)` answers `inTurn(task, maxWaiting)`, which starts `task` when fewer than `size` are running and otherwise queues it, first come first served. The place is freed whether the task resolves or rejects. With `maxWaiting`, a call that finds that many queued is rejected with `Error(refusal)` and its task never runs; without it the queue has no bound. `files/reEncodePdf` uses one per process to cap its worker threads and the line behind them.
 
 ## `lib/importOptional`
 

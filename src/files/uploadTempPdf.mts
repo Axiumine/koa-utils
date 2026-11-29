@@ -1,3 +1,5 @@
+import { assertFolder } from '@private/files/assertFolder.mjs'
+import { assertWholeNumber } from '@private/files/assertWholeNumber.mjs'
 import { assertKnownKeys } from '@private/lib/assertKnownKeys.mjs'
 import * as Sentry from '@private/lib/sentry.mjs'
 import { resolvePdfOptions } from '@private/pdf/resolvePdfOptions.mjs'
@@ -15,15 +17,22 @@ import { VirusScanError } from './VirusScanError.mjs'
 
 /* eslint-disable sonarjs/no-redundant-optional -- under exactOptionalPropertyTypes `?: T` rejects an explicit `undefined`, so `| undefined` is what lets a caller pass `{ reEncode: maybeValue }` */
 export interface IUploadTempPdfOptions {
+	/** folder of the temp file. It must exist and ClamAV must be able to read it. Default `/tmp` */
+	tempDir?: string | undefined
+	/** limit of the upload in bytes. Default 5 MiB */
+	maxFileSize?: number | undefined
 	/** write the PDF again without its active content: `true`, or the options of `reEncodePdf`. Default `false` */
 	reEncode?: boolean | IReEncodePdfOptions | undefined
 }
 /* eslint-enable sonarjs/no-redundant-optional -- end of the exactOptionalPropertyTypes block above */
 
-// The options of the re-encode, undefined when none is asked for. A wrong one is thrown before the upload is read
-function resolveReEncode(options: IUploadTempPdfOptions) {
-	assertKnownKeys(options, ['reEncode'], 'options')
-	const { reEncode = false } = options
+// A wrong option is a programming error: it is thrown as it is, before the upload is read. Answers the options of the
+// re-encode, undefined when none is asked for
+function checkOptions(options: IUploadTempPdfOptions) {
+	assertKnownKeys(options, ['tempDir', 'maxFileSize', 'reEncode'], 'options')
+	const { tempDir, maxFileSize, reEncode = false } = options
+	if (tempDir !== undefined) assertFolder(tempDir, 'tempDir')
+	if (maxFileSize !== undefined) assertWholeNumber(maxFileSize, 'maxFileSize')
 	if (reEncode === false) return undefined
 	const wanted = reEncode === true ? {} : reEncode
 	resolvePdfOptions(wanted)
@@ -71,11 +80,12 @@ async function checkStoredPdf({ fileName, filePath }: IStoreFile, reEncode: IReE
  * other refusal, `TypeError` for an invalid option
  */
 export async function uploadTempPdf(pdf: Promise<IFileUpload>, options: IUploadTempPdfOptions = {}): Promise<IUploadTemp> {
-	const reEncode = resolveReEncode(options)
+	const reEncode = checkOptions(options)
+	const { tempDir, maxFileSize } = options
 
 	try {
 		// Step 1 - Readme.md
-		const stored = await storeUploadAsTemp(pdf)
+		const stored = await storeUploadAsTemp(pdf, { dir: tempDir, maxFileSize })
 		const tempFile = await checkStoredPdf(stored, reEncode)
 		return { ext: 'pdf', tempFile }
 	} catch (e) {

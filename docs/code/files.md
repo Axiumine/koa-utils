@@ -435,7 +435,7 @@ Same pattern targeting WebP: `reEncode` reads the source into a `Buffer` first, 
 export async function reEncodePdf(filePath: string, options: IReEncodePdfOptions = {}): Promise<string>
 ```
 
-Writes a PDF again, in place, from the objects `mupdf` parsed out of it, after removing what `options.strip` asks for. The pages are not turned into images: text stays text. The new file holds no earlier version (the history of incremental updates is left behind), no object nothing refers to, no bytes outside the document and no encryption (a file that opens without a password comes out decrypted). Images, fonts and page content are copied as they are. The new file can be larger than the old one.
+Writes a PDF again, in place, from the objects `mupdf` parsed out of it, after removing what `options.strip` asks for. The pages are not turned into images: text stays text. The new file holds no earlier version (the history of incremental updates is left behind), no object nothing refers to, no bytes outside the document and no encryption (a file that opens without a password comes out decrypted). Images, fonts and page content are copied as they are. The objects that are not streams are packed into compressed object streams, so the file is written as PDF 1.5 or later; it can still be larger than the old one.
 
 Needs the optional peer `mupdf` (the WebAssembly build of MuPDF, AGPL-3.0-or-later).
 
@@ -462,7 +462,7 @@ The keys are independent: switching one off keeps its content, whatever the othe
 
 - `metadata` does not reach what is inside a picture (the EXIF data of an embedded JPEG), nor the author names stored in annotations (`annotations: true` removes those).
 - A rewritten file loses the validity of its digital signatures.
-- Each call runs in a worker thread of its own. The event loop is not blocked, and the memory MuPDF takes is released with the thread, which it would not be otherwise. A thread costs some tens of milliseconds and megabytes, so **at most four run at once** in a process (one per core on a smaller machine); further calls wait for their turn, and the line has no bound: rate limit your uploads. Under the Node permission model the process needs `--allow-worker`.
+- Each call runs in a worker thread of its own. The event loop is not blocked, and the memory MuPDF takes is released with the thread, which it would not be otherwise. A thread costs some tens of milliseconds and megabytes, so **at most four run at once** in a process (one per core on a smaller machine); further calls wait for their turn. At most `maxWaiting` of them wait (100 by default): a call that finds the line full is refused at once, and its file is left as it was. Rate limit your uploads. Under the Node permission model the process needs `--allow-worker`.
 - A thread that takes longer than `timeout` is ended. Four files that each run into it hold every other re-encode back for that long.
 - MuPDF repairs a damaged file when it can, and writes its warnings to standard error.
 
@@ -473,12 +473,14 @@ The keys are independent: switching one off keeps its content, whatever the othe
 | filePath | string | PDF file, rewritten in place. |
 | options.strip | `IPdfStripOptions` | What to remove, see the table. |
 | options.timeout | number (default `30000`) | Milliseconds the work on one file may take, from the start of its thread. Whole number from 1 to 2147483647. |
+| options.maxWaiting | number (default `100`) | Calls that may wait for a turn in this process: a call that finds this many waiting is refused. Whole number of at least 1. |
 
 **Returns:** `Promise<string>` — `filePath`.
 
 **Throws:**
 
-- `TypeError` — an unknown key or a value that is not a boolean, before the file is read: `Unknown key in strip: <key>`, `Unknown key in reEncode: <key>`, `Invalid strip.<key>: expected a boolean`, `Invalid <strip or reEncode>: expected an object`, `Invalid reEncode.timeout: expected a whole number from 1 to 2147483647`.
+- `TypeError` — an unknown key or a value that is not a boolean, before the file is read: `Unknown key in strip: <key>`, `Unknown key in reEncode: <key>`, `Invalid strip.<key>: expected a boolean`, `Invalid <strip or reEncode>: expected an object`, `Invalid reEncode.timeout: expected a whole number from 1 to 2147483647`, `Invalid reEncode.maxWaiting: expected a whole number from 1 to 9007199254740991`.
+- `Error('Too many PDF files are waiting to be re-encoded')` when `maxWaiting` calls already wait.
 - `Error('The PDF is password protected')`, `Error('The PDF has no pages')`, `Error('The worker gave no result in <timeout> ms')`, or the error of MuPDF for a file it cannot read, of `fs`, or of a missing `mupdf`. The file is left as it was when it is refused or the rewrite fails; only a write that fails part way (a full disk) can leave it partly written.
 
 ## GLB sanitiser
@@ -811,9 +813,9 @@ try {
 export async function uploadTempPdf(pdf: Promise<IFileUpload>, options: IUploadTempPdfOptions = {}): Promise<IUploadTemp>
 ```
 
-Full PDF-upload orchestrator: `storeUploadAsTemp(pdf)` → `validatePdfExtension(fileName, filePath)` → `validateMimeTypePdf(filePath)` → `scanVirus(filePath, { failClosed: true })`. Unlike the image pipeline the file is **re-encoded only on request**: without `reEncode` the returned file holds the bytes that were uploaded. With it, [`reEncodePdf`](#reencodepdf) writes the file again without its active content, and `scanVirus` runs a second time on the result, so that what the rewrite opened up (a decrypted file) is scanned too ([security.md](../security.md) L13).
+Full PDF-upload orchestrator: `storeUploadAsTemp(pdf, { dir: tempDir, maxFileSize })` → `validatePdfExtension(fileName, filePath)` → `validateMimeTypePdf(filePath)` → `scanVirus(filePath, { failClosed: true })`. Unlike the image pipeline the file is **re-encoded only on request**: without `reEncode` the returned file holds the bytes that were uploaded. With it, [`reEncodePdf`](#reencodepdf) writes the file again without its active content, and `scanVirus` runs a second time on the result, so that what the rewrite opened up (a decrypted file) is scanned too ([security.md](../security.md) L13).
 
-The pipeline **fails closed**: the upload is accepted only when ClamAV called it clean. A refused upload, whatever the reason, leaves no file in `/tmp` (a clean-up that itself fails is reported to Sentry and does not replace the refusal). Every failure is logged with `console.error('Error storing pdf:', e)`. `initClamScan` must have been called. When the scan goes through a unix socket, `clamd` opens the file itself, so it must be able to read `/tmp`; this function has no option for another folder.
+The pipeline **fails closed**: the upload is accepted only when ClamAV called it clean. A refused upload, whatever the reason, leaves no file in the temp folder (a clean-up that itself fails is reported to Sentry and does not replace the refusal). Every failure is logged with `console.error('Error storing pdf:', e)`. `initClamScan` must have been called. When the scan goes through a unix socket, `clamd` opens the file itself, so it must be able to read `tempDir`.
 
 ```ts
 import { uploadTempPdf } from '@axiumine/koa-utils/files/uploadTempPdf'
@@ -834,7 +836,9 @@ try {
 | Name | Type | Description |
 |---|---|---|
 | pdf | `Promise<IFileUpload>` | Incoming file upload promise, same shape consumed by `storeUploadAsTemp`. |
-| options.reEncode | `boolean \| IReEncodePdfOptions` | `true` or `{ strip, timeout }` to write the file again (needs `mupdf`). Default `false`. |
+| options.tempDir | string | Folder of the temp file, default `/tmp`. It must exist, and `clamd` must be able to read it. |
+| options.maxFileSize | number | Limit of the upload in bytes, default 5 MiB. |
+| options.reEncode | `boolean \| IReEncodePdfOptions` | `true` or `{ strip, timeout, maxWaiting }` to write the file again (needs `mupdf`). Default `false`. |
 
 **Returns:** `Promise<IUploadTemp>` — `{ ext: 'pdf', tempFile: <path to the validated temp file> }`, rewritten when `reEncode` asked for it.
 
@@ -842,6 +846,6 @@ try {
 
 - `VirusScanError` — `code: 'VIRUS_FOUND'` for an infected file, `code: 'SCAN_FAILED'` when the scan gave no verdict, a ClamAV that is not initialised included.
 - `Error('Error storing pdf')` — any other refusal (size, extension, MIME type, a PDF that cannot be re-encoded such as a password protected one, a missing `mupdf`). The original error is not preserved on the thrown object, only logged.
-- `TypeError` — an invalid option, before the upload is read and without the log line: an unknown key (`Unknown key in options: <key>`) or what `reEncodePdf` refuses.
+- `TypeError` — an invalid option, before the upload is read and without the log line: an unknown key (`Unknown key in options: <key>`), `Invalid tempDir: expected the path of a folder`, `Invalid maxFileSize: expected a whole number from 1 to 9007199254740991` or what `reEncodePdf` refuses.
 
 **Notes:** The returned `tempFile` is the file `storeUploadAsTemp` wrote, rewritten in place when asked — the caller is expected to move it out of `/tmp` (e.g. via `moveFileStaticDomain`) promptly.

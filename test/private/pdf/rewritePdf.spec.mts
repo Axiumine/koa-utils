@@ -197,6 +197,23 @@ describe('rewritePdf', () => {
 		expect(dumpPdf(out)).to.not.include('EARLIER-VERSION')
 	})
 
+	// objects w/o stream → packed + compressed → no bloat. Version ≥ 1.5, object streams need it.
+	// MuPDF `objstms` pack unreferenced objects too → removal specs above = guard for the 2nd save
+	it('packs objects into object streams, so the file does not grow', async () => {
+		const doc = newPlainPdf()
+		const root = doc.getTrailer().get('Root')
+		for (let at = 0; at < 200; at++) root.put(`Kept${at}`, doc.addObject({ Note: doc.newString(`value ${at}`) }))
+		const packed = saveCopy(doc, 'compress,objstms')
+
+		const out = await rewrite(packed, { strip: only() })
+
+		expect(out.toString('latin1')).to.include('/ObjStm')
+		expect(out.toString('latin1', 0, 8)).to.match(/^%PDF-1\.[5-7]$/)
+		expect(out.length).to.be.lessThan(packed.length * 1.1)
+		expect(dumpPdf(out)).to.include('value 199')
+		expect(pageText(out)).to.equal(VISIBLE_TEXT)
+	})
+
 	it('removes the encryption of a file that opens without a password', async () => {
 		const encrypted = saveCopy(newPlainPdf(), 'encrypt=aes-256,owner-password=owner')
 		expect(encrypted.toString('latin1')).to.include('/Encrypt')

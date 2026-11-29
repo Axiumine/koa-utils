@@ -24,7 +24,15 @@ describe('resolvePdfOptions', () => {
 		expect(resolvePdfOptions({ timeout: 2_147_483_647 }).timeout).to.equal(2_147_483_647)
 	})
 
+	it('lets 100 calls wait unless told otherwise', () => {
+		expect(resolvePdfOptions({}).maxWaiting).to.equal(100)
+		expect(resolvePdfOptions({ maxWaiting: undefined }).maxWaiting).to.equal(100)
+		expect(resolvePdfOptions({ maxWaiting: 1 }).maxWaiting).to.equal(1)
+		expect(resolvePdfOptions({ maxWaiting: Number.MAX_SAFE_INTEGER }).maxWaiting).to.equal(Number.MAX_SAFE_INTEGER)
+	})
+
 	const RANGE = 'Invalid reEncode.timeout: expected a whole number from 1 to 2147483647'
+	const LINE = `Invalid reEncode.maxWaiting: expected a whole number from 1 to ${Number.MAX_SAFE_INTEGER}`
 
 	const wrong: { options: unknown; message: string }[] = [
 		{ options: { timeout: 0 }, message: RANGE },
@@ -32,6 +40,11 @@ describe('resolvePdfOptions', () => {
 		{ options: { timeout: 2_147_483_648 }, message: RANGE },
 		{ options: { timeout: '5' }, message: RANGE },
 		{ options: { timeout: null }, message: RANGE },
+		{ options: { maxWaiting: 0 }, message: LINE },
+		{ options: { maxWaiting: 1.5 }, message: LINE },
+		{ options: { maxWaiting: Number.POSITIVE_INFINITY }, message: LINE },
+		{ options: { maxWaiting: '3' }, message: LINE },
+		{ options: { maxwaiting: 3 }, message: 'Unknown key in reEncode: maxwaiting' },
 		{ options: { links: true }, message: 'Unknown key in reEncode: links' },
 		{ options: { strip: { javascript: false } }, message: 'Unknown key in strip: javascript' },
 		{ options: { strip: { links: 'yes' } }, message: 'Invalid strip.links: expected a boolean' },

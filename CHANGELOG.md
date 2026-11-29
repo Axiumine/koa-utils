@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `sanitiseGlb` and `sanitiseGlbFile`: two limits, `maxAccessorBytes` (default: `maxBufferBytes`) and `maxImageBytes` (default: `maxBytes`).
 - `createS3Client`: options `connectionTimeout` (default 10 000 ms) and `socketTimeout` (default 60 000 ms).
+- `uploadTempPdf`: options `tempDir` (default `/tmp`) and `maxFileSize` (default 5 MiB).
+- `reEncodePdf` and `uploadTempPdf(pdf, { reEncode })`: option `maxWaiting` (default 100), the number of calls that may wait for a worker thread.
 
 ### Changed
 
@@ -21,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `uploadTempImage(img, { webp: { quality } })` without `lossless` now writes a lossy WebP. Before, the output stayed lossless. Pass `lossless: true` to keep that.
 - Requests of a client from `createS3Client` fail with `TimeoutError` after 60 000 ms of silence instead of waiting without end.
 - `putObject` refuses a stream that is not a file stream with a `TypeError`.
+- A PDF re-encode that finds `maxWaiting` calls already waiting is refused (`Too many PDF files are waiting to be re-encoded`). Before, the line had no bound.
+- A re-encoded PDF packs its objects into object streams and is written as PDF 1.5 or later. Files that came with object streams are no longer written back up to twice as big.
 
 ### Fixed
 
