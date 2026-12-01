@@ -34,8 +34,10 @@ export const logout = {
 			const refreshKey = `${prefix}${buildPrefixedRedisKey('refresh:', ctx.state.user.refreshToken)}`
 
 			// Deletes the refresh hash and reads the access token it names, in one MULTI. If the MULTI is refused (a Redis
-			// ACL user without MULTI, EXEC or HGET) it falls back to a plain DEL, so the refresh session is still revoked
-			// and only the paired access token is not
+			// ACL user without MULTI or EXEC, or without HGET behind a guard that does not call HGET: the refresh guard,
+			// authenticatedAuthorizationHandler) it falls back to a plain DEL, so the refresh session is still revoked and only
+			// the paired access token is not. Behind authenticatedLogoutHandler a user without HGET never gets here: the
+			// guard's own HGET is refused first, with NOPERM, and nothing is deleted
 			const pairedAccess = await deleteRefreshSession(refreshKey)
 
 			// the access tokens to revoke: the one used to make this call, if it still exists, and the one

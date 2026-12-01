@@ -48,7 +48,7 @@ export const authenticatedResourceHandler = () => async (ctx: IContextAuthentica
 		`${redisKeyPrefix()}${key}` // 'access:' present inside key
 	)
 	if (Object.keys(redSession).length !== 0) {
-		const redData = { ...redSession } // For safety, Redis return an object without the default Object.prototype  in its prototype chain.
+		const redData = { ...redSession } // A copy the guard owns. node-redis 6.3.1 answers a plain object with Object.prototype (RESP 3); nothing here relies on its prototype.
 		// is the user reported as blocked within the session ? (see isSessionBlocked)
 		if (isSessionBlocked(redData)) {
 			throw throwForbiddenError()

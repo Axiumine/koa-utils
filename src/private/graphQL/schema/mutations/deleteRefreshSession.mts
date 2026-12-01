@@ -9,6 +9,10 @@ import * as Sentry from '@private/lib/sentry.mjs'
  * ACL user without MULTI, EXEC or HGET, or a proxy that does not support transactions), the error goes to Sentry
  * and the hash is deleted with a plain DEL, as before the lookup existed. The returned value is then `undefined`,
  * so the access token it named stays valid until its own TTL. A failing plain DEL rejects: the caller decides.
+ * Which DEL ends the session depends on the refusal: without MULTI the commands behind it run un-queued, so the DEL of the
+ * chain already deleted the hash and the plain DEL answers 0; without EXEC or HGET the chain is discarded whole and the
+ * plain DEL answers 1. A missing HGET reaches this function only behind a guard that does not call HGET (the refresh
+ * guard, `authenticatedAuthorizationHandler`): `authenticatedLogoutHandler` runs an HGET of its own and is refused first.
  * The MULTI runs under the deadline of `REDIS_COMMAND_TIMEOUT` (`withRedisDeadline`): one that times out takes the same road as
  * a refused one, the plain DEL. A hung Redis can so make this wait up to the deadline plus the plain DEL, which has no bound on
  * its reply. The reply is Redis data, not a trusted value: the caller must validate it before using it as a key.
