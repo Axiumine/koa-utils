@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 12.0.0 — 2026-12-01
 
 Fixes the defects a security audit of 11.0.0 found in the session flow, the Koa auth middleware, the verify-email, email-change and password-reset flows, `signUp` and its mails, the core helpers, the GLB sanitiser, the PDF and image re-encode, the upload helpers, the S3 functions, the PostgreSQL kit and the legacy data sources. **Many behaviours change and several changes are breaking (marked "Breaking"): read "Changed" before upgrading.** In short: `refresh` needs a refresh session, a committed password reset now ends every session of the account and `revokeUserSessions` ends the sessions of any user (the Redis user needs new commands on a new key family, see "Upgrading from 11.x: session revocation" in `docs/security.md`), logins and refresh need a Redis user that may run `MULTI` and `EXEC`, images and PDFs get limits that refuse very large or very dense files, a GLB gets limits on nesting, on the depth of its node hierarchy and on the size of its output, and the GLB sanitiser runs in a worker thread (it throws a busy error when its line is full, and refuses a file that needs too much memory or time), `createS3Client` and the image re-encode functions refuse options they do not know, and the MariaDB data source reads `MARIADB_RETRY` and `MARIADB_TIMEOUT` differently.
 
