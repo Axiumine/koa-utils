@@ -66,7 +66,7 @@ The strict twin of `envInt`, used for `MARIADB_TIMEOUT`, `MARIADB_RETRY`, `REDIS
 export const errorMessage = (error: unknown): string
 ```
 
-The text the `error` listeners of `pgClient` and `redisClient` log next to their fixed line, never empty. A value that is not an `Error` is the fixed text `'not an Error'`. An `Error` is its `message`; when that is empty, the messages of the errors it holds (an `AggregateError`, joined with `'; '`), then its string `code`, then its string `name`. The fallbacks matter because since Node 20 a connect to a host with more than one address (`localhost`, any dual-stack name) fails with an `AggregateError` whose own `message` is `''` and whose `code` is `ECONNREFUSED`: the Redis listener then logs `connect ECONNREFUSED ::1:6379; connect ECONNREFUSED 127.0.0.1:6379` (node-redis reports that failure through its `error` event; `pg` rejects `connect()` with it and emits no `error` event, so the `pgClient` listener sees only the failures of an established connection). A `message`, `code` or `name` that is not a string counts as missing.
+The text the `error` listeners of `pgClient` and `redisClient` log next to their fixed line, and `initClamScan` logs next to `[ClamScan] Error`, never empty. A value that is not an `Error` is the fixed text `'not an Error'`. An `Error` is its `message`; when that is empty, the messages of the errors it holds (an `AggregateError`, joined with `'; '`), then its string `code`, then its string `name`. The fallbacks matter because since Node 20 a connect to a host with more than one address (`localhost`, any dual-stack name) fails with an `AggregateError` whose own `message` is `''` and whose `code` is `ECONNREFUSED`: the Redis listener then logs `connect ECONNREFUSED ::1:6379; connect ECONNREFUSED 127.0.0.1:6379` (node-redis reports that failure through its `error` event; `pg` rejects `connect()` with it and emits no `error` event, so the `pgClient` listener sees only the failures of an established connection). A `message`, `code` or `name` that is not a string counts as missing.
 
 An `Error` is recognised across realms: `value instanceof Error` or the internal Error brand (`Error.isError`, available from Node 24), so an `Error` created in a `vm` context or a Jest sandbox, which is not an `instanceof Error` here, still gives its message; an `AggregateError` is read through its `errors` array (`Array.isArray`), not `instanceof AggregateError`, for the same reason. An object that merely looks like an error (a `message` property and nothing more) is not one and gives `'not an Error'`.
 
@@ -301,6 +301,7 @@ type AvailableFormatInf = 'jpeg' | 'png' | 'webp' | 'avif'
 
 export interface IReEncodeOptions extends IReEncodeLimits {
 	webpLossless?: boolean | undefined
+	mode?: number | undefined
 }
 
 export async function reEncode(
@@ -311,7 +312,7 @@ export async function reEncode(
 )
 ```
 
-Re-encodes an image file to `ext` via `sharp` and returns the new file path. It swaps the extension in `filePath` (`replaceExtension`) to compute `finalFilepath`, then, in a turn of a module-level limiter (`createLimiter(Math.min(4, availableParallelism()), 'Too many images are waiting to be re-encoded')`, called with `maxWaiting`), reads the source into a `Buffer`, and runs `sharp(input, { limitInputPixels: maxPixels }).rotate().jpeg/png/webp/avif(...).toFile(finalFilepath)` depending on `ext`. `rotate()` without an angle applies the EXIF orientation (it is `autoOrient()`, and also exists in `sharp` releases older than 0.34, which the open-ended `sharp` peer range allows). No call asks `sharp` to keep metadata, so the output has no EXIF, XMP, IPTC or ICC profile and is in sRGB. `jpeg`/`png` use `{ quality, progressive: true }`; `webp` uses `{ quality, lossless: webpLossless }` (default `true`); `avif` uses `{ quality, lossless: true }`. `maxPixels` defaults to 50 331 648, that is 8192 × 6144, the full-resolution file of most 50 MP sensors (48 MP files of 8064 × 6048 pass too; a 51 MP medium-format file of 8256 × 6192 = 51 121 152 pixels is over it and needs a `maxPixels` of at least its pixel count). The limit of `sharp`, 268 402 689, let a 3.5 MB PNG take 2.6 GB; even at the default one image takes up to about 2.1 GB (see `docs/code/files.md`). `maxWaiting` defaults to 100. The limiter is one `createLimiter` per process for images, separate from the one of `files/reEncodePdf`: the two lines share no place and no waiting call. The image line has no time limit per image (`files/reEncodePdf` has `timeout`): a JPEG of 4.3 MB with 8192 × 6144 pixels of random noise held a place for about 27 s (lossless WebP, default options, one call), so a few such uploads can hold all places, and a full line of 100 then needs more than ten minutes to drain. Any `sharp` failure, a pixel count over `maxPixels` included, is captured via `Sentry.captureException` and re-thrown as a plain `Error('Error processing the image')`. A call that finds `maxWaiting` others waiting is refused with `Error('Too many images are waiting to be re-encoded')` before the file is read, and is not reported to Sentry. If the original file's extension differs from `ext`, the source file is `fs.unlink`ed afterward (failure there is captured and re-thrown as `throwInternalError()`).
+Re-encodes an image file to `ext` via `sharp` and returns the new file path. It swaps the extension in `filePath` (`replaceExtension`) to compute `finalFilepath`, then, in a turn of a module-level limiter (`createLimiter(Math.min(4, availableParallelism()), 'Too many images are waiting to be re-encoded')`, called with `maxWaiting`), reads the source into a `Buffer`, and runs `sharp(input, { limitInputPixels: maxPixels }).rotate().jpeg/png/webp/avif(...).toFile(finalFilepath)` depending on `ext`. `rotate()` without an angle applies the EXIF orientation (it is `autoOrient()`, and also exists in `sharp` releases older than 0.34, which the open-ended `sharp` peer range allows). No call asks `sharp` to keep metadata, so the output has no EXIF, XMP, IPTC or ICC profile and is in sRGB. `jpeg`/`png` use `{ quality, progressive: true }`; `webp` uses `{ quality, lossless: webpLossless }` (default `true`); `avif` uses `{ quality, lossless: true }`. `maxPixels` defaults to 50 331 648, that is 8192 × 6144, the full-resolution file of most 50 MP sensors (48 MP files of 8064 × 6048 pass too; a 51 MP medium-format file of 8256 × 6192 = 51 121 152 pixels is over it and needs a `maxPixels` of at least its pixel count). The limit of `sharp`, 268 402 689, let a 3.5 MB PNG take 2.6 GB; even at the default one image takes up to about 2.1 GB (see `docs/code/files.md`). `maxWaiting` defaults to 100. The limiter is one `createLimiter` per process for images, separate from the one of `files/reEncodePdf`: the two lines share no place and no waiting call. The WebP encode of one image is stopped after `timeout` milliseconds, default 120 000 (`DEFAULT_TIMEOUT`, above the 71.5 s of the slowest run measured: a JPEG of 4.3 MB with 8192 × 6144 pixels of random noise, lossless WebP, on a busy host): `limitTime` hands the pipeline to `sharp`'s own `timeout`, so the work really stops and the place goes to the next call, with no `Promise.race`. Measured, it stops the WebP encode and does not interrupt a JPEG or a PNG output. `maxOutputBytes` (no default) is checked after the write (`refuseOversizeOutput`: `fs.stat`, then `fs.rm` and a plain `Error` that the `catch` below turns into the one error; when the output is the source file, the `Buffer` that was read is written back into it instead of the `fs.rm`, so a refused in-place call leaves the caller's file with its bytes, mode and owner), and `mode` creates the output with that mode before `sharp` writes into it (`createOutput`, exclusively, so a file or a link already at the path refuses the call; a failed call can leave the empty file it created, and the caller removes it, as `uploadTempImage` does). Any `sharp` failure, a pixel count over `maxPixels` included, is captured via `Sentry.captureException` and re-thrown as a plain `Error('Error processing the image')`. A call that finds `maxWaiting` others waiting is refused with `Error('Too many images are waiting to be re-encoded')` before the file is read, and is not reported to Sentry. If the original file's extension differs from `ext`, the source file is `fs.unlink`ed afterward (failure there is captured and re-thrown as `throwInternalError()`).
 
 **Parameters:**
 
@@ -323,10 +324,13 @@ Re-encodes an image file to `ext` via `sharp` and returns the new file path. It 
 | options.webpLossless | boolean | WebP only, default `true` |
 | options.maxPixels | number | `sharp` `limitInputPixels`; default 50 331 648 |
 | options.maxWaiting | number | Calls that may wait for a turn of the limiter; default 100 |
+| options.timeout | number | Milliseconds the work on one image may take, the wait for a turn not counted; default 120 000, 1 to 3 600 000 |
+| options.maxOutputBytes | number | Largest result in bytes; no default. A larger result is removed and the call refused; when the output is the source file, the source is written back as it was |
+| options.mode | number | Mode of the output file, created before `sharp` writes into it, with `wx`: a file or link already at the path refuses the call (the source file itself, when it is the output, keeps its mode); no default. Private: not an option of `reEncodeTo*` |
 
 **Returns:** `Promise<string>` — the new file path (`finalFilepath`), with the original extension replaced by `ext`.
 
-**Throws:** Plain `Error('Error processing the image')` if `sharp` fails or the image is over `maxPixels`; `Error('Too many images are waiting to be re-encoded')` for a full line; `throwInternalError()` if the post-conversion `unlink` of the original file fails. The options are not validated here: `reEncodeToJpeg`, `reEncodeToPng`, `reEncodeToWebp` and `uploadTempImage` check them first.
+**Throws:** Plain `Error('Error processing the image')` if `sharp` fails, the image is over `maxPixels`, the work takes longer than `timeout` for a WebP output (a JPEG or a PNG output is not interrupted) or the result is over `maxOutputBytes`; `Error('Too many images are waiting to be re-encoded')` for a full line; `throwInternalError()` if the post-conversion `unlink` of the original file fails. The options are not validated here: `reEncodeToJpeg`, `reEncodeToPng`, `reEncodeToWebp` and `uploadTempImage` check them first.
 
 **Notes:** The type signature admits any `keyof FormatEnum`, but the if/else chain only encodes `jpeg`/`png`/`webp`/`avif` — passing any other format key silently writes nothing, yet the function still proceeds to unlink the original file (if extensions differ) and returns a path to a file that was never written. Callers must restrict `ext` to the four handled values.
 
@@ -350,11 +354,11 @@ Swaps the last extension of the file name in a path (`ext` without the dot). A p
 export function assertWholeNumber(value: number, name: string, max: number = Number.MAX_SAFE_INTEGER)
 ```
 
-Throws `TypeError('Invalid <name>: expected a whole number from 1 to <max>')` unless `value` is an integer in that range. It guards the limits of `storeUploadAsTemp`, `uploadTempImage` (through `assertImageLimits` for `maxPixels` and `maxWaiting`), `createS3Client`, `getObjectToFile` and `presignPutUrl`: a `NaN` or a `0` would switch such a check off (`sharp` reads `limitInputPixels: 0` as no limit).
+Throws `TypeError('Invalid <name>: expected a whole number from 1 to <max>')` unless `value` is an integer in that range. It guards the limits of `storeUploadAsTemp`, `uploadTempImage` (through `assertImageLimits` for `maxPixels`, `maxWaiting`, `timeout` and `maxOutputBytes`), `createS3Client`, `getObjectToFile` and `presignPutUrl`: a `NaN` or a `0` would switch such a check off (`sharp` reads `limitInputPixels: 0` as no limit).
 
 ### `IReEncodeLimits`
 
-Not private: the type-only interface `{ maxPixels?: number | undefined; maxWaiting?: number | undefined }` lives in `src/files/IReEncodeLimits.mts` and is exported as `@axiumine/koa-utils/files/IReEncodeLimits`, because `reEncodeToJpeg`, `reEncodeToPng` and `reEncodeToWebp` name it in their signatures (a public `.d.mts` must not reach into `dist/private`). It is documented in `docs/code/files.md`. The private `IReEncodeOptions` extends it, and `assertImageLimits` and `assertReEncodeOptions` take it, each through a relative `import type` from `../../files/IReEncodeLimits.mjs` (the way `private/pdf/resolvePdfOptions` imports `IReEncodePdfOptions`).
+Not private: the type-only interface `{ maxPixels?, maxWaiting?, timeout?, maxOutputBytes?: number | undefined }` lives in `src/files/IReEncodeLimits.mts` and is exported as `@axiumine/koa-utils/files/IReEncodeLimits`, because `reEncodeToJpeg`, `reEncodeToPng` and `reEncodeToWebp` name it in their signatures (a public `.d.mts` must not reach into `dist/private`). It is documented in `docs/code/files.md`. The private `IReEncodeOptions` extends it, and `assertImageLimits` and `assertReEncodeOptions` take it, each through a relative `import type` from `../../files/IReEncodeLimits.mjs` (the way `private/pdf/resolvePdfOptions` imports `IReEncodePdfOptions`).
 
 ### `assertImageLimits`
 
@@ -362,10 +366,10 @@ Not private: the type-only interface `{ maxPixels?: number | undefined; maxWaiti
 
 **Signature:**
 ```ts
-export function assertImageLimits({ maxPixels, maxWaiting }: IReEncodeLimits)
+export function assertImageLimits({ maxPixels, maxWaiting, timeout, maxOutputBytes }: IReEncodeLimits)
 ```
 
-Throws `TypeError('Invalid maxPixels: ...')` or `TypeError('Invalid maxWaiting: ...')` (`assertWholeNumber`, 1 to `Number.MAX_SAFE_INTEGER`) for a limit that is given and is not a whole number from 1; an `undefined` is skipped. Used by `uploadTempImage` and `assertReEncodeOptions`.
+Throws `TypeError('Invalid maxPixels: ...')`, `TypeError('Invalid maxWaiting: ...')`, `TypeError('Invalid timeout: ...')` or `TypeError('Invalid maxOutputBytes: ...')` (`assertWholeNumber`, 1 to `Number.MAX_SAFE_INTEGER`, except `timeout`: 1 to 3 600 000, the most `sharp` takes as whole seconds) for a limit that is given and is not a whole number in that range; an `undefined` is skipped. Zero and `NaN` are refused because they would switch a limit off (`sharp` reads `limitInputPixels: 0` and a time limit of 0 seconds as no limit). Used by `uploadTempImage` and `assertReEncodeOptions`.
 
 ### `assertReEncodeOptions`
 
@@ -376,7 +380,102 @@ Throws `TypeError('Invalid maxPixels: ...')` or `TypeError('Invalid maxWaiting: 
 export function assertReEncodeOptions(options: IReEncodeLimits)
 ```
 
-The check of the third argument of `reEncodeToJpeg`, `reEncodeToPng` and `reEncodeToWebp`, before the file is read: `assertKnownKeys(options, ['maxPixels', 'maxWaiting'], 'options')` (`TypeError('Unknown key in options: <key>')`, so a misspelt limit does not pass in silence and the default applies unnoticed), then `assertImageLimits`.
+The check of the third argument of `reEncodeToJpeg`, `reEncodeToPng` and `reEncodeToWebp`, before the file is read: `assertKnownKeys(options, ['maxPixels', 'maxWaiting', 'timeout', 'maxOutputBytes'], 'options')` (`TypeError('Unknown key in options: <key>')`, so a misspelt limit does not pass in silence and the default applies unnoticed), then `assertImageLimits`.
+
+### `limitTime`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export function createLimitTime(): (image: Sharp, timeout: number) => Sharp
+export const limitTime: (image: Sharp, timeout: number) => Sharp
+```
+
+Puts the time limit of an image re-encode on a `sharp` pipeline: `image.timeout({ seconds: Math.ceil(timeout / 1000) })`, which `sharp` takes as whole seconds from 1 to 3600 (zero is no limit, so the rounding is `ceil`: 1 to 999 ms must not become 0). `sharp` stops the work itself when the time is up, which a `Promise.race` against a timer would not do. Measured, it stops the WebP encode and does not interrupt a JPEG or a PNG output (see `docs/code/files.md`). `timeout` is in `sharp` from 0.29.2 and the peer range has no floor: where the method is missing the pipeline is returned as it is and one `console.warn` per function built says that the limit is not in force. The flag lives in the closure of `createLimitTime()`, so a spec builds its own; `limitTime` is the one `reEncode` uses, one per process. Covered by `test/private/files/limitTime.spec.mts` (a spy on the prototype of a pipeline sees the seconds) and, with the real encoder stopping, by `test/private/files/reEncode.options.spec.mts`.
+
+### `outputFile`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export async function createOutput(finalFilepath: string, mode: number, inPlace: boolean): Promise<void>
+export async function refuseOversizeOutput(finalFilepath: string, maxOutputBytes: number, original?: Buffer): Promise<void>
+```
+
+The two steps of `reEncode` that touch the output file.
+
+`createOutput` makes the output exist, with `mode` (the `umask` masks it), before `sharp` writes into it: `sharp` writes over a file that is there and keeps its mode (measured with `sharp` 0.35.5, libvips 8.18.7), while a file it creates itself gets `0666` minus the `umask`. A new output (`inPlace` false) is created with the flag `wx` (`fs.writeFile(path, '', { mode, flag: 'wx' })`), which fails with `EEXIST` when anything is at that path: a regular file, a symlink, a dangling symlink. So a file planted in the folder cannot keep its own mode and owner under the name of the output, and `sharp` is never aimed through a planted link at another file; the `EEXIST` goes through the `catch` of `reEncode` (`Error('Error processing the image')`, the cause to Sentry), and the planted file or link is left as it was. When the output is the source file (`inPlace` true, the file is the caller's and exists) the flag is `a`, which appends nothing: the file keeps its content and its mode. `mode` is passed only by `uploadTempImage`, so the public `reEncodeTo*` functions never reach this step.
+
+`refuseOversizeOutput` stats the written file and, when it is over `maxOutputBytes`, throws a plain `Error`, which `reEncode` turns into `Error('Error processing the image')`. A new output is removed first (`fs.rm`). When the output is the source file, `original` is the `Buffer` that `reEncode` read before `sharp` wrote over it, and it is written back (`fs.writeFile(path, original)`), so the caller's file ends with the bytes it had before the call, in the same file, with the same inode, mode and owner (writing into a file that exists changes its content only; the modification time changes). Writing back is the smaller of the two ways that were open: a sibling staging file renamed over the source would be a new file and would have to copy the mode and the owner. The write is not atomic: a crash between the `sharp` write and the end of the write-back leaves the re-encoded or a cut file, as the in-place call always could.
+
+### `assertFileMode`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export function assertFileMode(value: number, name: string)
+```
+
+`assertWholeNumber(value, name, 0o777)`: a file mode is a whole number from 1 to 511. Zero would make a file nobody can read, and a value above `0o777` sets the setuid, setgid or sticky bit. Used by `storeUploadAsTemp` (`mode`) and, through `assertTempMode`, by `uploadTempImage` and `uploadTempPdf` (`tempMode`).
+
+### `assertTempMode`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export function assertTempMode(value: number, name: string)
+```
+
+The check of `tempMode` in `uploadTempImage` and `uploadTempPdf`: `assertFileMode`, and then `TypeError('Invalid <name>: the owner needs read and write access, so the mode must include 0o600')` unless `(value & 0o600) === 0o600`. It is one rule for both uploaders, a decision and not a limit of every call: the process that stores the upload is its owner, `uploadTempImage` always writes (the WebP is created with the same mode) and `uploadTempPdf` writes the file in place when `reEncode` is asked, while a PDF stored without `reEncode` is only read and would work with fewer bits. One rule keeps the options of the two uploaders alike, and the refusal comes before the upload is read and names the option, instead of showing up half way through a call as an error that does not. Group and other bits are free. `storeUploadAsTemp` does not use it: its `mode` stays a plain `assertFileMode`.
+
+### `assertAllowedExtensions`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export const SAFE_EXTENSION: RegExp // /^\.[a-z0-9]{1,16}$/
+export function assertAllowedExtensions(value: unknown, name: string)
+```
+
+`SAFE_EXTENSION` is the shape of extension that `storeUploadAsTemp` keeps in the stored name (a dot and 1 to 16 lower-case letters or digits, tested after lower-casing). `assertAllowedExtensions` throws `TypeError('Invalid <name>: expected a non-empty array of lower-case extensions such as [\'.jpg\']')` unless `value` is an array with at least one entry and every entry is a string of that shape: an empty list would refuse every upload, and an entry such as `'.JPG'` could never match.
+
+### `scanSockets`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export function createScanSockets(): {
+	watch: (scanner: unknown) => void
+	closing: <T>(work: () => Promise<T>) => Promise<T>
+}
+export const scanSockets: ReturnType<typeof createScanSockets>
+```
+
+Makes a virus scan close the sockets it opened. `clamscan` hands the caller no handle to the connection it opens (`scanFile` returns only a result) and, when the daemon never answers, only half-closes it (`end()`, never `destroy()`), so a daemon that accepted the connection and stays silent kept one descriptor open per scan that was given up. The two functions:
+
+- `watch(scanner)` replaces the member `_initSocket` of the instance `NodeClam.init` resolved with (an own member that shadows the one of the prototype). `_initSocket` is the private method of `clamscan` that opens the connection and answers a promise of the connected socket; it is `private` in the types of `clamscan` and is read by name. The replacement calls the original, bound to the instance, with the same arguments, and when it is called inside a `closing` call the socket belongs to that call. The socket is taken when Node creates it: `watch` joins the `net.client.socket` channel of `node:diagnostics_channel` (once, at the first scanner it wraps, never at import, and it never leaves), on which Node announces every `net.createConnection` and `tls.connect` socket before it connects, and only what is announced during the synchronous run of the `_initSocket` call is taken (a `Promise` executor runs synchronously, and `clamscan` creates its socket in it), so a socket that anything else opens meanwhile is not touched. The socket the call answers with is taken too, for a scanner that opens it some other way. A call outside any scan (the `ping` of the init is made before `watch`) is answered as it was, and its socket is left alone. The call that owns a socket is found through `AsyncLocalStorage`, read before the first `await`, so two scans at once never touch each other's sockets. Where the scanner has no function `_initSocket` (a `clamscan` that renamed or dropped it, a stub in a spec, or an `init` that resolved with a value that is not an object), `watch` changes nothing and one `console.warn` per function built says that a scan which gives up cannot close its socket; the flag lives in the closure of `createScanSockets()`, so a spec builds its own, and `scanSockets` is the one `scanVirus` uses, one per process.
+- `closing(work)` runs `work` (one scan) with a record of the sockets it opens, and when `work` has settled, whether it answered, failed or hit the deadline of `withDeadline`, destroys every one of them, a socket that is still connecting included. A socket that is still connecting is destroyed with an error (`The virus scan is over`) and a connected one without: `clamscan` settles its `_initSocket` call only through the 'error' listener of the socket, and until it settles, `scanFile` keeps the read stream it opened for the file (TCP mode), and its file descriptor, open. A socket that has no 'error' listener of its own gets an empty one first, so that the error cannot crash the process. A socket that comes after that moment is destroyed too: one that a call makes after the scan ended is destroyed in a microtask after Node announced it (never inside the announcement: Node is still in `connect()`, a `net` socket destroyed there is revived by it and a `tls` one crashes the process), and one that is handed over after that moment (a scanner that opens it some other way) is destroyed as soon as it is handed over, and the scanner still receives it.
+
+What it does not reach: the `ping` that `NodeClam.init` makes, a `scanFile` that the caller runs on the instance outside `scanVirus`, and a `clamscan` with no `_initSocket`. Taking the socket only when `_initSocket` answers would miss one that is still connecting at the deadline, because the daemon does not accept: the answer never comes, `clamscan`'s own socket timeout (the same value as the deadline) rejects the call and only `end()`s the socket, and it would stay open. It adds no import of `clamscan` (`watch` takes the scanner as an `unknown` value), so `peer-reach.json` does not change.
+
+`test/private/files/scanSockets.spec.mts` covers it with a fake scanner (timing under control, two scans at once that open their sockets after an await, a socket that stays unanswered, one that connects to a server started after the scan ended, and a `net` and a `tls` socket made after the scan ended), and has two specs that fail when the installed `clamscan` no longer has `_initSocket` on its prototype or Node no longer announces a `net` and a `tls` client socket on `net.client.socket`. `test/files/uploadClamd.spec.mts` runs the real `clamscan` against `test/helpers/fakeClamd.mts` on a unix socket and on TCP and checks that the socket of a scan given up is destroyed, and against `test/helpers/blockedListener.mts` (a listener of a worker thread with a backlog of 1 whose thread is blocked, so that it never accepts and the queue fills) that a socket still connecting at the deadline is destroyed and that the read stream `clamscan` opened for the file is destroyed too.
+
+### `destroySocket`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export function destroySocket(socket: Socket): void
+```
+
+Destroys a socket of a virus scan that is over; `scanSockets` uses it for every socket it closes. A socket that is still connecting (`socket.connecting`) is destroyed with `Error('The virus scan is over')`, and a connected one without an error. The error matters because `clamscan` settles its `_initSocket` call only through the `'error'` listener of the socket: a socket destroyed without an error only emits `'close'`, the call stays pending, and in TCP mode `scanFile` keeps the read stream it opened for the file, and its file descriptor, open. An `'error'` that nothing listens to crashes the process, so a connecting socket that has no `'error'` listener (a scanner that opens its socket some other way) gets an empty one (`socket.once('error', …)`) before it is destroyed; the listener `clamscan` adds is enough, and nothing is added then. Covered by `test/private/files/scanSockets.spec.mts` (the error, the empty listener, no extra listener, a connected socket without an error, a handed-over and a late socket) and, with the real `clamscan` and a daemon that never accepts, by `test/files/uploadClamd.spec.mts`, which checks that the read stream of the file is destroyed.
 
 ### `assertFolder`
 

@@ -30,6 +30,7 @@ describe('uploadTempImage — options and clean-up', () => {
 	let source: string
 	let read: boolean
 	let probe: ISentryProbe
+	let scanned: number[]
 	let release = () => {}
 
 	const upload = () =>
@@ -58,9 +59,14 @@ describe('uploadTempImage — options and clean-up', () => {
 		probe = await startSentryProbe()
 		sinon.stub(console, 'info')
 		sinon.stub(console, 'error')
-		sinon
-			.stub(NodeClam.prototype, 'init')
-			.resolves({ scanFile: sinon.stub().resolves({ isInfected: false, viruses: [] }) } as unknown as NodeClam)
+		// mode of the stored upload read at scan time: upload is gone after the re-encode
+		scanned = []
+		sinon.stub(NodeClam.prototype, 'init').resolves({
+			scanFile: sinon.stub().callsFake((file: string) => {
+				scanned.push(statSync(file).mode & 0o777)
+				return Promise.resolve({ isInfected: false, viruses: [] })
+			})
+		} as unknown as NodeClam)
 		await initClamScan()
 		read = false
 		// dot in the dir name → only the last extension may be swapped when the output path is built
@@ -129,6 +135,10 @@ describe('uploadTempImage — options and clean-up', () => {
 		{ options: { tmpDir: '/x' }, message: 'Unknown key in options: tmpDir' },
 		{ options: { maxFilesize: 10 }, message: 'Unknown key in options: maxFilesize' },
 		{ options: { maxWaitng: 10 }, message: 'Unknown key in options: maxWaitng' },
+		{ options: { timeOut: 10 }, message: 'Unknown key in options: timeOut' },
+		{ options: { maxOutputByte: 10 }, message: 'Unknown key in options: maxOutputByte' },
+		{ options: { mode: 0o600 }, message: 'Unknown key in options: mode' },
+		{ options: { allowedExtensions: ['.png'] }, message: 'Unknown key in options: allowedExtensions' },
 		{ options: { webp: { qualty: 10 } }, message: 'Unknown key in webp: qualty' },
 		{ options: { webp: null }, message: 'Invalid webp: expected an object' },
 		{ options: { tempDir: '' }, message: 'Invalid tempDir: expected the path of a folder' },
@@ -284,6 +294,14 @@ describe('uploadTempImage — options and clean-up', () => {
 		{ name: 'maxPixels', max: Number.MAX_SAFE_INTEGER, options: { maxPixels: Number.NaN } },
 		{ name: 'maxWaiting', max: Number.MAX_SAFE_INTEGER, options: { maxWaiting: 0 } },
 		{ name: 'maxWaiting', max: Number.MAX_SAFE_INTEGER, options: { maxWaiting: Number.NaN } },
+		{ name: 'timeout', max: 3_600_000, options: { timeout: 0 } },
+		{ name: 'timeout', max: 3_600_000, options: { timeout: 3_600_001 } },
+		{ name: 'timeout', max: 3_600_000, options: { timeout: Number.NaN } },
+		{ name: 'maxOutputBytes', max: Number.MAX_SAFE_INTEGER, options: { maxOutputBytes: 0 } },
+		{ name: 'maxOutputBytes', max: Number.MAX_SAFE_INTEGER, options: { maxOutputBytes: Number.NaN } },
+		{ name: 'tempMode', max: 0o777, options: { tempMode: 0 } },
+		{ name: 'tempMode', max: 0o777, options: { tempMode: 0o1000 } },
+		{ name: 'tempMode', max: 0o777, options: { tempMode: Number.NaN } },
 		{ name: 'webp.quality', max: 100, options: { webp: { quality: 101 } } },
 		{ name: 'webp.quality', max: 100, options: { webp: { quality: 0 } } }
 	]
@@ -299,11 +317,102 @@ describe('uploadTempImage — options and clean-up', () => {
 		})
 	}
 
+	// owner = this process: it reads the stored file (type checks) + writes the WebP. Mode w/o 0o600 → every upload fails after the
+	// store, error w/o the option name. Refused before upload is read. 0o640 / 0o600 / 0o666 accepted (specs below).
+	for (const tempMode of [0o444, 0o400, 0o200, 0o440, 0o1] as const) {
+		it(`SECURITY: tempMode ${tempMode.toString(8)} (owner without read and write) → TypeError naming tempMode, before the upload is read`, async () => {
+			const err = await failure(uploadTempImage(upload(), { tempDir, tempMode }))
+
+			expect(err).to.be.instanceOf(TypeError)
+			expect(err.message).to.equal('Invalid tempMode: the owner needs read and write access, so the mode must include 0o600')
+			expect(read).to.equal(false)
+			expect(readdirSync(tempDir)).to.deep.equal([])
+		})
+	}
+
 	it('webp.quality 100 and 1 are accepted', async () => {
 		for (const quality of [1, 100]) {
 			const result = await uploadTempImage(upload(), { tempDir, webp: { lossless: false, quality } })
 
 			expect(result.ext).to.equal('webp')
 		}
+	})
+
+	describe('timeout', () => {
+		// spy on prototype of a pipeline: seconds that reach sharp, no clock involved
+		const spyTimeout = () => sinon.spy(Object.getPrototypeOf(sharp()) as { timeout: unknown }, 'timeout' as never)
+
+		it('SECURITY: no option → 120 s reach sharp', async () => {
+			const spy = spyTimeout()
+
+			await uploadTempImage(upload(), { tempDir })
+
+			expect(spy.args).to.deep.equal([[{ seconds: 120 }]])
+		})
+
+		it('an explicit timeout reaches sharp in whole seconds, rounded up', async () => {
+			const spy = spyTimeout()
+
+			await uploadTempImage(upload(), { tempDir, timeout: 2001 })
+
+			expect(spy.args).to.deep.equal([[{ seconds: 3 }]])
+		})
+	})
+
+	describe('maxOutputBytes', () => {
+		it('a WebP of exactly the cap passes', async () => {
+			const size = statSync((await uploadTempImage(upload(), { tempDir })).tempFile).size
+
+			const result = await uploadTempImage(upload(), { tempDir, maxOutputBytes: size })
+
+			expect(statSync(result.tempFile).size).to.equal(size)
+		})
+
+		it('SECURITY: a WebP over the cap is removed with the upload and the upload is refused', async () => {
+			// size of the WebP an upload gives, then the folder is empty again
+			const first = await uploadTempImage(upload(), { tempDir })
+			const size = statSync(first.tempFile).size
+			rmSync(first.tempFile)
+
+			const err = await failure(uploadTempImage(upload(), { tempDir, maxOutputBytes: size - 1 }))
+
+			expect(err.message).to.equal('Error storing image')
+			expect(readdirSync(tempDir)).to.deep.equal([])
+			const logged = (console.error as sinon.SinonStub).args.map(([, cause]) => (cause as Error).message)
+			expect(logged).to.deep.equal(['Error processing the image'])
+		})
+	})
+
+	describe('tempMode', () => {
+		let umask: number
+
+		beforeEach(() => {
+			umask = process.umask(0o002)
+		})
+
+		afterEach(() => {
+			process.umask(umask)
+		})
+
+		it('SECURITY: the stored upload and the WebP both get the mode', async () => {
+			const result = await uploadTempImage(upload(), { tempDir, tempMode: 0o600 })
+
+			expect(scanned.map((mode) => mode.toString(8))).to.deep.equal(['600'])
+			expect((statSync(result.tempFile).mode & 0o777).toString(8)).to.equal('600')
+			expect(readdirSync(tempDir)).to.deep.equal([path.basename(result.tempFile)])
+		})
+
+		it('no mode: the upload gets the default of Node.js, 0o666 minus the umask', async () => {
+			await uploadTempImage(upload(), { tempDir })
+
+			expect(scanned.map((mode) => mode.toString(8))).to.deep.equal(['664'])
+		})
+
+		it('a refused upload leaves nothing in tempDir, the empty WebP made for the mode included', async () => {
+			const err = await failure(uploadTempImage(upload(), { tempDir, tempMode: 0o600, maxPixels: 1 }))
+
+			expect(err.message).to.equal('Error storing image')
+			expect(readdirSync(tempDir)).to.deep.equal([])
+		})
 	})
 })

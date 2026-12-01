@@ -1,4 +1,5 @@
 import { assertFolder } from '@private/files/assertFolder.mjs'
+import { assertTempMode } from '@private/files/assertTempMode.mjs'
 import { assertWholeNumber } from '@private/files/assertWholeNumber.mjs'
 import { assertKnownKeys } from '@private/lib/assertKnownKeys.mjs'
 import * as Sentry from '@private/lib/sentry.mjs'
@@ -21,6 +22,14 @@ export interface IUploadTempPdfOptions {
 	tempDir?: string | undefined
 	/** limit of the upload in bytes. Default 5 MiB. With `reEncode`, a limit of 50 MB or more can let in files that the re-encode refuses for their memory */
 	maxFileSize?: number | undefined
+	/**
+	 * mode of the temp file, a whole number from 1 to 0o777 (511) that includes `0o600` (a `TypeError` otherwise: one rule for
+	 * both uploaders. `reEncode` writes the file in place, while a PDF stored without it is only read and would work with fewer
+	 * bits, but the mode is refused all the same), for example `0o640`. The `umask` of the process masks it. Default: the mode of Node.js,
+	 * 0o666 minus the `umask`. With `reEncode` the file is rewritten in place and keeps its mode. A mode that shuts `clamd` out
+	 * makes it refuse every upload when it reads the file by path
+	 */
+	tempMode?: number | undefined
 	/** write the PDF again without its scripts and actions (links stay by default, see `strip` of `reEncodePdf`): `true`, or the options of `reEncodePdf`. Default `false` */
 	reEncode?: boolean | IReEncodePdfOptions | undefined
 }
@@ -29,10 +38,11 @@ export interface IUploadTempPdfOptions {
 // A wrong option is a programming error: it is thrown as it is, before the upload is read. Answers the options of the
 // re-encode, undefined when none is asked for
 function checkOptions(options: IUploadTempPdfOptions) {
-	assertKnownKeys(options, ['tempDir', 'maxFileSize', 'reEncode'], 'options')
-	const { tempDir, maxFileSize, reEncode = false } = options
+	assertKnownKeys(options, ['tempDir', 'maxFileSize', 'tempMode', 'reEncode'], 'options')
+	const { tempDir, maxFileSize, tempMode, reEncode = false } = options
 	if (tempDir !== undefined) assertFolder(tempDir, 'tempDir')
 	if (maxFileSize !== undefined) assertWholeNumber(maxFileSize, 'maxFileSize')
+	if (tempMode !== undefined) assertTempMode(tempMode, 'tempMode')
 	if (reEncode === false) return undefined
 	const wanted = reEncode === true ? {} : reEncode
 	resolvePdfOptions(wanted)
@@ -81,11 +91,11 @@ async function checkStoredPdf({ fileName, filePath }: IStoreFile, reEncode: IReE
  */
 export async function uploadTempPdf(pdf: Promise<IFileUpload>, options: IUploadTempPdfOptions = {}): Promise<IUploadTemp> {
 	const reEncode = checkOptions(options)
-	const { tempDir, maxFileSize } = options
+	const { tempDir, maxFileSize, tempMode } = options
 
 	try {
 		// Step 1 - Readme.md
-		const stored = await storeUploadAsTemp(pdf, { dir: tempDir, maxFileSize })
+		const stored = await storeUploadAsTemp(pdf, { dir: tempDir, maxFileSize, mode: tempMode })
 		const tempFile = await checkStoredPdf(stored, reEncode)
 		return { ext: 'pdf', tempFile }
 	} catch (e) {

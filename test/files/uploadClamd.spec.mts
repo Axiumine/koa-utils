@@ -1,6 +1,7 @@
 // Real NodeClam + fake clamd on a socket → no stub between uploadTempImage and the wire.
 import { expect } from 'chai'
-import { createReadStream, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { createReadStream, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import sharp from 'sharp'
@@ -9,6 +10,7 @@ import sinon from 'sinon'
 import { initClamScan, scanVirus } from '../../dist/files/scanVirus.mjs'
 import { uploadTempImage } from '../../dist/files/uploadTempImage.mjs'
 import { VirusScanError } from '../../dist/files/VirusScanError.mjs'
+import { IBlockedListener, startBlockedListener } from '../helpers/blockedListener.mjs'
 import { IFakeClamd, startFakeClamd } from '../helpers/fakeClamd.mjs'
 
 // EICAR split in 2 → this source file itself not flagged by a scanner
@@ -20,6 +22,7 @@ describe('virus scan against a clamd socket', () => {
 	let tempDir: string
 	let source: string
 	let clamd: IFakeClamd | undefined
+	let blocked: IBlockedListener | undefined
 
 	const upload = () =>
 		Promise.resolve({
@@ -59,6 +62,8 @@ describe('virus scan against a clamd socket', () => {
 		sinon.restore()
 		await clamd?.stop()
 		clamd = undefined
+		await blocked?.stop()
+		blocked = undefined
 		rmSync(dir, { recursive: true, force: true })
 	})
 
@@ -128,6 +133,93 @@ describe('virus scan against a clamd socket', () => {
 			})
 		}
 	}
+
+	// Sockets of ONE scan: spy on `net.createConnection`, fn `clamscan` calls. Sockets of init (the ping) made before → not counted
+	describe('the socket of a scan', () => {
+		const scanSockets = async (transport: 'unix' | 'tcp', reply: string) => {
+			await connect(reply, transport, true, 300)
+			const created = sinon.spy(net, 'createConnection')
+			const result = await scanVirus(source)
+			// spy returned too: spec that scan twice read sockets after the 2nd scan
+			return { result, created, sockets: created.returnValues as net.Socket[] }
+		}
+
+		for (const transport of ['unix', 'tcp'] as const) {
+			// regression guard: before, `clamscan` only half-closed it (`end()`) → 1 descriptor per scan until daemon closed.
+			// Measured w/o the wrap: SILENT rows + unix OK row go red. HANG_UP rows + tcp OK row stay green: daemon close its side → Node destroy the client socket itself. → only SILENT carry SECURITY
+			it(`SECURITY: ${transport}: a scan given up at the deadline (SILENT daemon) destroys the socket it opened`, async () => {
+				const { result, sockets } = await scanSockets(transport, 'SILENT')
+
+				expect(result.scanned, 'no verdict').to.equal(false)
+				expect(sockets).to.have.length(1)
+				expect(sockets[0]?.destroyed).to.equal(true)
+			})
+
+			it(`${transport}: a scan whose daemon hangs up without a reply ends with its socket destroyed`, async () => {
+				const { result, sockets } = await scanSockets(transport, 'HANG_UP')
+
+				expect(result.scanned, 'no verdict').to.equal(false)
+				expect(sockets).to.have.length(1)
+				expect(sockets[0]?.destroyed).to.equal(true)
+			})
+
+			it(`${transport}: a scan that got its answer ends with its socket destroyed, and the verdict is the one of the daemon`, async () => {
+				const { result, sockets } = await scanSockets(transport, 'OK')
+
+				expect(result).to.deep.equal({ isInfected: false, viruses: [], alerted: false, scanned: true })
+				expect(sockets).to.have.length(1)
+				expect(sockets[0]?.destroyed).to.equal(true)
+			})
+
+			it(`${transport}: every scan opens a socket of its own and destroys it`, async () => {
+				const { created } = await scanSockets(transport, 'SILENT')
+				await scanVirus(source)
+
+				const sockets = created.returnValues as net.Socket[]
+				expect(sockets).to.have.length(2)
+				expect(sockets.map((socket) => socket.destroyed)).to.deep.equal([true, true])
+			})
+		}
+
+		// daemon that never accept() → connect never done at deadline. `clamscan` own socket timeout (same value) only `end()` it → before: stay open
+		it('SECURITY: tcp: a socket still connecting at the deadline (accept queue full) is destroyed, not only half-closed', async () => {
+			clamd = await startFakeClamd('OK', 'tcp')
+			const { port } = clamd.clamdscan as { port: number }
+			await initClamScan({ removeInfected: true, clamdscan: { ...clamd.clamdscan, timeout: 1000 } })
+			// same port, now a listener that never accepts
+			await clamd.stop()
+			blocked = await startBlockedListener(port)
+			expect(
+				blocked.fillers.filter((filler) => filler.connecting),
+				'queue is full: the last fillers never connect'
+			).to.not.have.length(0)
+			const created = sinon.spy(net, 'createConnection')
+			// tcp mode: `clamscan` open a read stream of the file BEFORE it has a socket, close it only when `_initSocket` reject / scan settle
+			const reading = sinon.spy(fs, 'createReadStream')
+
+			const result = await scanVirus(source)
+			// late reject of `clamscan` run after the deadline → let it run
+			await new Promise((resolve) => setTimeout(resolve, 100))
+
+			const sockets = created.returnValues as net.Socket[]
+			expect(result.scanned, 'no verdict').to.equal(false)
+			expect(sockets).to.have.length(1)
+			expect(sockets[0]?.destroyed).to.equal(true)
+			const streams = reading.returnValues as fs.ReadStream[]
+			expect(streams, 'one read stream, made by clamscan').to.have.length(1)
+			expect(streams[0]?.destroyed, 'its file descriptor is closed too, not left open until exit').to.equal(true)
+		})
+
+		it('initClamScan wraps the socket factory of the instance it returns, and does not warn', async () => {
+			const warn = sinon.stub(console, 'warn')
+			clamd = await startFakeClamd('OK')
+
+			const scanner = await initClamScan({ clamdscan: clamd.clamdscan })
+
+			expect(Object.hasOwn(scanner, '_initSocket'), 'own member that shadows the one of the prototype').to.equal(true)
+			expect(warn.called).to.equal(false)
+		})
+	})
 
 	it('the EICAR test file is refused by a fail-closed scan and stays in place', async () => {
 		await connect(FOUND, 'unix', false)

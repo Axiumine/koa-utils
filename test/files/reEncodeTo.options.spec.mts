@@ -1,12 +1,12 @@
 /**
- * reEncodeToJpeg / reEncodeToPng / reEncodeToWebp: third arg `{ maxPixels, maxWaiting }`.
+ * reEncodeToJpeg / reEncodeToPng / reEncodeToWebp: third arg `{ maxPixels, maxWaiting, timeout, maxOutputBytes }`.
  *
  * Audit A-36: public fns had no pixel option → sharp limit (268 M) applied. Now default 50 331 648 (8192 × 6144) + option,
  * same keys as `uploadTempImage`. Real `sharp`, same 40×20 fixture for the 3 fns. Default limit pinned per fn on 2 solid PNGs:
  * exactly at limit, 1 row over.
  */
 import { expect } from 'chai'
-import { copyFileSync, existsSync, mkdtempSync, promises as fsp, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, promises as fsp, rmSync, statSync } from 'node:fs'
 import os, { availableParallelism } from 'node:os'
 import path from 'node:path'
 import sharp from 'sharp'
@@ -137,6 +137,16 @@ describe('reEncodeTo* — options', () => {
 				{ options: { maxWaiting: 0 }, message: `Invalid maxWaiting: expected a whole number from 1 to ${Number.MAX_SAFE_INTEGER}` },
 				{ options: { maxPixel: 10 }, message: 'Unknown key in options: maxPixel' },
 				{ options: { webpLossless: false }, message: 'Unknown key in options: webpLossless' },
+				{ options: { mode: 0o600 }, message: 'Unknown key in options: mode' },
+				{ options: { timeOut: 5000 }, message: 'Unknown key in options: timeOut' },
+				{ options: { maxOutputByte: 5 }, message: 'Unknown key in options: maxOutputByte' },
+				{ options: { timeout: 0 }, message: 'Invalid timeout: expected a whole number from 1 to 3600000' },
+				{ options: { timeout: 3_600_001 }, message: 'Invalid timeout: expected a whole number from 1 to 3600000' },
+				{ options: { timeout: 1.5 }, message: 'Invalid timeout: expected a whole number from 1 to 3600000' },
+				{
+					options: { maxOutputBytes: 0 },
+					message: `Invalid maxOutputBytes: expected a whole number from 1 to ${Number.MAX_SAFE_INTEGER}`
+				},
 				{ options: null, message: 'Invalid options: expected an object' }
 			]
 
@@ -152,6 +162,38 @@ describe('reEncodeTo* — options', () => {
 					expect(existsSync(source)).to.equal(true)
 				})
 			}
+
+			// public fn hand options on to reEncode untouched: sharp sees the timeout in whole seconds, rounded up
+			it('timeout: handed to sharp in whole seconds, default 120 s', async () => {
+				const spy = sinon.spy(Object.getPrototypeOf(sharp()) as { timeout: unknown }, 'timeout' as never)
+				const second = path.join(dir, 'second.gif')
+				copyFileSync(source, second)
+
+				await run(source, 80, { timeout: 2500 })
+				await run(second)
+
+				expect(spy.args).to.deep.equal([[{ seconds: 3 }], [{ seconds: 120 }]])
+			})
+
+			it('maxOutputBytes: a result of exactly the cap passes, one byte under is refused, no output, source kept', async () => {
+				// source made again after each run: run removes it. 1st run = size of result
+				const makeSource = () =>
+					sharp({ create: { width: WIDTH, height: HEIGHT, channels: 3, background: { r: 10, g: 120, b: 200 } } })
+						.png()
+						.toFile(source)
+				await run(source, 100)
+				const size = statSync(output()).size
+				await makeSource()
+
+				expect(await run(source, 100, { maxOutputBytes: size })).to.equal(output())
+				await makeSource()
+
+				const err = await failure(run(source, 100, { maxOutputBytes: size - 1 }))
+
+				expect(err.message).to.equal('Error processing the image')
+				expect(existsSync(output())).to.equal(false)
+				expect(existsSync(source)).to.equal(true)
+			})
 
 			// breaking: `.map(fn)` pass (file, index, array) → array lands in 3rd arg. Before: index = quality, array ignored
 			it('array.map(fn) is refused: the array is the options argument, TypeError before the file is touched', async () => {

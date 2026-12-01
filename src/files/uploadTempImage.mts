@@ -1,5 +1,6 @@
 import { assertFolder } from '@private/files/assertFolder.mjs'
 import { assertImageLimits } from '@private/files/assertImageLimits.mjs'
+import { assertTempMode } from '@private/files/assertTempMode.mjs'
 import { assertWholeNumber } from '@private/files/assertWholeNumber.mjs'
 import { reEncode } from '@private/files/reEncode.mjs'
 import { replaceExtension } from '@private/files/replaceExtension.mjs'
@@ -35,6 +36,26 @@ export interface IUploadTempImageOptions {
 	 * ClamAV scans is not bounded by this option. Default 100
 	 */
 	maxWaiting?: number | undefined
+	/**
+	 * milliseconds the work on one image may take, waiting for a turn not counted. Default 120 000. A whole number from 1 to
+	 * 3 600 000, handed to `sharp` as whole seconds, rounded up. An image that takes longer is refused and the place is freed.
+	 * See `IReEncodeLimits.timeout`
+	 */
+	timeout?: number | undefined
+	/**
+	 * largest WebP in bytes. No default: a 4.3 MB upload of noise became a 63 MB lossless WebP. A larger result is removed and the
+	 * upload refused, after the WebP was written. A whole number from 1. The lossy recipe, `webp: { lossless: false, quality: 85 }`,
+	 * makes a smaller file
+	 */
+	maxOutputBytes?: number | undefined
+	/**
+	 * mode of the temp files, the upload and the WebP written from it, a whole number from 1 to 0o777 (511) that includes `0o600`
+	 * (the process needs to read and write its own files: a `TypeError` otherwise), for example `0o640`. The `umask` of the
+	 * process masks it. Default: the mode of Node.js (0o666 minus the `umask`) for the upload and of `sharp` for the WebP. A mode
+	 * that shuts `clamd` out makes it refuse every upload when it reads the file by path. A file already at the path of the WebP
+	 * (the stored name is a new UUID, so only a file planted in the folder) makes the call fail
+	 */
+	tempMode?: number | undefined
 	/** WebP encoder of the result. Default `{ lossless: true, quality: 100 }`. A `quality` given without `lossless` makes the output lossy */
 	webp?: { lossless?: boolean | undefined; quality?: number | undefined } | undefined
 }
@@ -42,11 +63,16 @@ export interface IUploadTempImageOptions {
 
 // A wrong option is a programming error: it is thrown as it is, before the upload is read
 function assertOptions(options: IUploadTempImageOptions) {
-	assertKnownKeys(options, ['tempDir', 'maxFileSize', 'maxPixels', 'maxWaiting', 'webp'], 'options')
-	const { tempDir, maxFileSize, webp = {} } = options
+	assertKnownKeys(
+		options,
+		['tempDir', 'maxFileSize', 'maxPixels', 'maxWaiting', 'timeout', 'maxOutputBytes', 'tempMode', 'webp'],
+		'options'
+	)
+	const { tempDir, maxFileSize, tempMode, webp = {} } = options
 	assertKnownKeys(webp, ['lossless', 'quality'], 'webp')
 	if (tempDir !== undefined) assertFolder(tempDir, 'tempDir')
 	if (maxFileSize !== undefined) assertWholeNumber(maxFileSize, 'maxFileSize')
+	if (tempMode !== undefined) assertTempMode(tempMode, 'tempMode')
 	assertImageLimits(options)
 	if (webp.quality !== undefined) assertWholeNumber(webp.quality, 'webp.quality', 100)
 }
@@ -67,7 +93,7 @@ async function removeTempFiles(filePath: string) {
 // Everything done to the stored upload (steps as in Readme.md). Whatever refuses it, no temp file stays behind
 async function checkAndReEncode(
 	{ fileName, filePath }: IStoreFile,
-	{ maxPixels, maxWaiting, webp = {} }: IUploadTempImageOptions
+	{ maxPixels, maxWaiting, timeout, maxOutputBytes, tempMode, webp = {} }: IUploadTempImageOptions
 ) {
 	try {
 		await validateJpgPngExtension(fileName, filePath)
@@ -77,7 +103,14 @@ async function checkAndReEncode(
 		// step 3
 
 		const { quality, webpLossless } = encoderOf(webp)
-		return await reEncode(filePath, 'webp', quality, { webpLossless, maxPixels, maxWaiting })
+		return await reEncode(filePath, 'webp', quality, {
+			webpLossless,
+			maxPixels,
+			maxWaiting,
+			timeout,
+			maxOutputBytes,
+			mode: tempMode
+		})
 		// await checkForNSFW(filePath)
 		// step 4 - safe file name (ok)
 		// step 5 - rate limit (ok)
@@ -101,7 +134,9 @@ async function checkAndReEncode(
  * let a small upload take gigabytes of memory. Even at the default one image can take up to about 2.1 GB, and at most four
  * images (one per core on a smaller machine) are decoded at once in a process, so a process can hold about 8.5 GB; a smaller
  * host passes a lower `maxPixels`. The other uploads wait, `maxWaiting` of them at most (default 100). An upload that finds the
- * line full is refused, and that happens after it was stored and scanned, not when it arrives.
+ * line full is refused, and that happens after it was stored and scanned, not when it arrives. The work on one image is
+ * stopped after `timeout` milliseconds (default 120 000), and a WebP over `maxOutputBytes` (no default) is removed and the
+ * upload refused. With `tempMode` the upload and the WebP are created with that mode.
  * @todo log uploaded file
  * @param img
  * @param options
@@ -110,11 +145,11 @@ async function checkAndReEncode(
  */
 export async function uploadTempImage(img: Promise<IFileUpload>, options: IUploadTempImageOptions = {}): Promise<IUploadTemp> {
 	assertOptions(options)
-	const { tempDir, maxFileSize } = options
+	const { tempDir, maxFileSize, tempMode } = options
 
 	try {
 		// Step 1 - Readme.md
-		const stored = await storeUploadAsTemp(img, { dir: tempDir, maxFileSize })
+		const stored = await storeUploadAsTemp(img, { dir: tempDir, maxFileSize, mode: tempMode })
 		const tempFile = await checkAndReEncode(stored, options)
 		return { ext: 'webp', tempFile }
 	} catch (e) {

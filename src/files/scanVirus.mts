@@ -1,3 +1,5 @@
+import { errorMessage } from '@private/dataSources/errorMessage.mjs'
+import { scanSockets } from '@private/files/scanSockets.mjs'
 import { assertKnownKeys } from '@private/lib/assertKnownKeys.mjs'
 import * as Sentry from '@private/lib/sentry.mjs'
 import { withDeadline } from '@private/lib/withDeadline.mjs'
@@ -48,12 +50,14 @@ export async function initClamScan(options?: Partial<NodeClam.Options>) {
 		const clamOptions = mergeClamOptions(options)
 		// read before `init`, which deletes keys from the object it is given
 		const timeout = clamOptions.clamdscan.timeout || DEFAULT_TIMEOUT
-		clamScanInstance = await inTime(new NodeClam().init(clamOptions), timeout)
+		const scanner = await inTime(new NodeClam().init(clamOptions), timeout)
+		scanSockets.watch(scanner)
+		clamScanInstance = scanner
 		clamTimeout = timeout
 		console.info('[ClamScan] OK: ClamScan has been initialized successfully')
 		return clamScanInstance
 	} catch (e) {
-		console.error('[ClamScan] Error')
+		console.error('[ClamScan] Error', errorMessage(e))
 		Sentry.captureException(e)
 		throw e
 	}
@@ -92,7 +96,7 @@ export interface IScanVirusOptions {
 
 // NodeClam resolves with `isInfected: null` after a timeout or an unreadable reply: that is not a verdict
 async function readVerdict(scanner: NodeClam, filePath: string) {
-	const { isInfected, viruses } = await inTime(scanner.scanFile(filePath), clamTimeout)
+	const { isInfected, viruses } = await scanSockets.closing(() => inTime(scanner.scanFile(filePath), clamTimeout))
 	if (typeof isInfected !== 'boolean') {
 		throw new Error('ClamAV returned no verdict')
 	}

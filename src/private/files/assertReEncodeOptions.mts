@@ -8,9 +8,10 @@ import type { IReEncodeLimits } from '../../files/IReEncodeLimits.mjs'
  * not pass in silence: the default limit would apply and the caller would believe its own is in force.
  *
  * @param options the caller-supplied options
- * @throws TypeError for an unknown key, a `maxPixels` or a `maxWaiting` that is not a whole number from 1
+ * @throws TypeError for an unknown key, a `maxPixels`, `maxWaiting` or `maxOutputBytes` that is not a whole number from 1,
+ * a `timeout` that is not a whole number from 1 to 3 600 000
  */
 export function assertReEncodeOptions(options: IReEncodeLimits) {
-	assertKnownKeys(options, ['maxPixels', 'maxWaiting'], 'options')
+	assertKnownKeys(options, ['maxPixels', 'maxWaiting', 'timeout', 'maxOutputBytes'], 'options')
 	assertImageLimits(options)
 }

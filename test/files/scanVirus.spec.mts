@@ -203,7 +203,7 @@ describe('scanVirus — pinned defaults, logs, guard message and Sentry reports'
 		expect(events, 'a good init raises no Sentry event').to.have.length(0)
 	})
 
-	it('initClamScan failure logs "[ClamScan] Error", reports the cause to Sentry and rethrows', async () => {
+	it('initClamScan failure logs "[ClamScan] Error" with the cause, reports the cause to Sentry and rethrows', async () => {
 		const initErr = new Error('clam init fail')
 		sinon.stub(NodeClam.prototype, 'init').rejects(initErr)
 		const info = sinon.stub(console, 'info')
@@ -219,9 +219,28 @@ describe('scanVirus — pinned defaults, logs, guard message and Sentry reports'
 
 		expect(err).to.equal(initErr)
 		expect(info.args).to.deep.equal([['[ClamScan] init...']])
-		expect(error.args).to.deep.equal([['[ClamScan] Error']])
+		expect(error.args).to.deep.equal([['[ClamScan] Error', 'clam init fail']])
 		expect(events).to.have.length(1)
 		expect(events[0]?.exception?.values?.[0]?.value).to.equal('clam init fail')
+	})
+
+	// errorMessage: only text of an Error ever logged. Value that is not an Error → fixed text, never the value (could carry settings)
+	it('initClamScan failure with an empty message logs the code, and with a value that is no Error logs a fixed text', async () => {
+		const init = sinon.stub(NodeClam.prototype, 'init')
+		const error = sinon.stub(console, 'error')
+		sinon.stub(console, 'info')
+		const { initClamScan } = await import('../../dist/files/scanVirus.mjs')
+		const refused = Object.assign(new Error(''), { code: 'ECONNREFUSED' })
+
+		init.onFirstCall().rejects(refused)
+		init.onSecondCall().callsFake(() => Promise.reject({ host: 'clamav.internal', secret: 'token' }))
+		await initClamScan().catch(() => undefined)
+		await initClamScan().catch(() => undefined)
+
+		expect(error.args).to.deep.equal([
+			['[ClamScan] Error', 'ECONNREFUSED'],
+			['[ClamScan] Error', 'not an Error']
+		])
 	})
 
 	it('scanVirus on a fresh module (never initialised) rejects with the exact guard message', async () => {

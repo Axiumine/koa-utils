@@ -6,6 +6,9 @@ environment) securely, here is a bullet list of best practices:
 - **MIME Type Validation**: Ensure that the file is an actual image (e.g., check for `image/jpeg`, `image/png`, etc.).
   Do not rely solely on the file extension, as it can be spoofed.
 - **File Extension Validation**: Double-check that the file has a valid extension (`.jpg`, `.png`, `.gif`, etc.).
+  `uploadTempImage` and `uploadTempPdf` check it on the stored file. `storeUploadAsTemp` keeps the client extension in
+  the stored name only when it is a dot and 1 to 16 lower-case letters or digits (`/^\.[a-z0-9]{1,16}$/`), and with
+  `allowedExtensions: ['.glb']` it refuses any other upload before it is opened: no byte is read, no file is written.
 - **Magic Number Validation**: Examine the file's first few bytes (magic numbers) to ensure that the file content
   matches the claimed MIME type.
 - **Size Limits**: Limit the size of uploaded images to prevent denial-of-service attacks with large files:
@@ -23,10 +26,23 @@ environment) securely, here is a bullet list of best practices:
   machine), so about 8.5 GB at the default `maxPixels`. The PDF re-encode has a line of its own. The others wait,
   `maxWaiting` of them at most (default 100). An upload that finds the line full is refused and deleted, but only
   after it was stored and scanned; until its turn a waiting upload keeps its temp file on disk. `reEncodeToJpeg`,
-  `reEncodeToPng` and `reEncodeToWebp` take the same `maxPixels` and `maxWaiting` as a third argument. The four places
+  `reEncodeToPng` and `reEncodeToWebp` take the same four limits (`maxPixels`, `maxWaiting`, `timeout`, `maxOutputBytes`) as a third argument. The four places
   are as many as the threads of the default libuv pool (`UV_THREADPOOL_SIZE`, 4), and each running re-encode holds one:
   while all four are busy, file system calls, `bcrypt` in the login mutations and DNS lookups wait behind them. Set
   `UV_THREADPOOL_SIZE` above four, with headroom, before the process first uses the pool.
+- **Time Limit**: The WebP encode of one image is stopped after `timeout` milliseconds (default 120 000, a whole number
+  from 1 to 3 600 000; `uploadTempImage` and the three `reEncodeTo*` functions take it, see the JPEG and PNG output below).
+  `sharp` itself stops the WebP encode and the place goes to the next call; the milliseconds reach `sharp` as whole seconds, rounded up. Measured: a 4.3 MB JPEG of
+  8192 × 6144 pixels of noise took 30 s to re-encode to lossless WebP on a busy host (71.5 s on a busier one), a natural
+  image of the same size 27 s. **A JPEG or a PNG output is not interrupted** by it (measured with `timeout: 1000` on
+  noise: the WebP encode was stopped after about a second at 12, 50 and 96 megapixels, a JPEG output took 0.4, 1.7 and
+  4.0 s, a PNG output 7.8, 18.4 and 33.7 s), so `reEncodeToJpeg` and `reEncodeToPng` are bounded by the content only.
+  The default bounds one call, not the drain of a full line: lower `timeout` to a little above your slowest legitimate
+  image, and rate limit.
+- **Output Cap**: `maxOutputBytes` (no default) removes a result over the cap and refuses the call: the lossless WebP
+  of the noise file above is 63 MB. The file is written first, so the cap bounds what is kept, not the disk used while
+  it is written. When the output is the source file (its extension already is the target one, as in
+  `reEncodeToJpeg('photo.jpeg')`) the source is written back as it was and nothing is removed. Lossy WebP (`webp: { lossless: false, quality: 85 }`) is the way to a smaller file.
 
 ### 2. **Virus and Malware Scanning**
 
@@ -41,9 +57,12 @@ environment) securely, here is a bullet list of best practices:
   cannot tell. With the setting `clamd` reports such a file as `Heuristics.Limits.Exceeded.*`: an infected file to this
   package, which the fail-closed calls above refuse as `VIRUS_FOUND`. A legitimate file over a limit is refused too, so
   raise the limits to what you accept.
-- **A frozen daemon costs a socket**: a scan that times out because the daemon accepted the connection and never
-  answers is refused in time, but `clamscan` only half-closes its socket, so one descriptor stays open per such scan
-  until the daemon closes it. Watch the descriptors of the process.
+- **A frozen daemon**: a scan that times out because the daemon accepted the connection and never answers is refused in
+  time, and `scanVirus` destroys the sockets it opened (`clamscan` itself only half-closes them), so no descriptor
+  stays open for it. That rests on `_initSocket`, a private method of `clamscan`: with a `clamscan` that has no such
+  method one descriptor stays open per such scan until the daemon closes it, and one warning per process says so.
+  The socket is taken when Node creates it, so one still connecting at the deadline (a daemon whose accept queue is full)
+  is destroyed with the scan too. A `scanFile` you call yourself is not covered.
 - **Hash Blacklist Checking**: Compare the file's hash (e.g., MD5, SHA256) against a database of known malicious file
   hashes.
 
@@ -70,6 +89,15 @@ environment) securely, here is a bullet list of best practices:
   your own (`dir`, `tempDir`) that only your service and the `clamd` user can enter, and run with a `umask` such as
   `027`. The file is then `0640`: `clamd` must be in the group that owns it, or the folder needs a default ACL that
   gives the `clamd` user read access (an ACL on the folder alone does not reach the files in it).
+- **The `mode` option, and the way it can break the scan**: `mode` of `storeUploadAsTemp` (`tempMode` of
+  `uploadTempImage` and `uploadTempPdf`, which also gives it to the WebP) creates the file with that mode, for example
+  `0o640`; the default does not change. `tempMode` must include `0o600`, one rule for both uploaders
+  (`uploadTempImage` always writes, `uploadTempPdf` writes only with `reEncode`, and a PDF stored without it is only read
+  and would work with fewer bits, but the mode is refused all the same): any other value is a `TypeError`. A file or link already at the path of the WebP refuses `uploadTempImage` when a
+  `tempMode` is set. A mode that `clamd` cannot read makes it refuse **every** upload when it reads
+  the file by path, as it does through a unix socket: `0o600` always, `0o640` when its user is not in the file's group.
+  `scanVirus` then ends as `VirusScanError` (`SCAN_FAILED`) for each upload. A `clamd` reached over TCP gets the bytes
+  over the connection and does not need to read the file. Try one upload after you set it.
 
 ### 5. **Content Delivery Considerations**
 

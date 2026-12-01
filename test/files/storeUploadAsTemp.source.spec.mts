@@ -61,6 +61,9 @@ describe('storeUploadAsTemp — source stream', () => {
 		rmSync(dir, { recursive: true, force: true })
 	})
 
+	// NUL byte in dir → createWriteStream refuses the path, sync (ERR_INVALID_ARG_VALUE). Client ext can no longer do it: stored name drops any ext that is not dot + [a-z0-9]{1,16}
+	const nulDir = () => `${dir}\0`
+
 	// no new bytes after the call settled → source released, not drained
 	const expectNoFurtherReads = async (state: { pulls: number }) => {
 		await wait(50)
@@ -192,11 +195,11 @@ describe('storeUploadAsTemp — source stream', () => {
 	})
 
 	describe('write stream that cannot be created', () => {
-		it('SECURITY: a NUL byte in the client extension rejects the call and destroys the source', async () => {
+		it('SECURITY: a path createWriteStream refuses (NUL byte in dir) rejects the call and destroys the source', async () => {
 			// createWriteStream throws sync (ERR_INVALID_ARG_VALUE) → before the fix source stayed paused + undestroyed
 			const source = new PassThrough()
 
-			const err = await failure(storeUploadAsTemp(upload(source, 'a.\0pdf'), { dir }))
+			const err = await failure(storeUploadAsTemp(upload(source), { dir: nulDir() }))
 
 			expect(err.code).to.equal('ERR_INVALID_ARG_VALUE')
 			expect(reads).to.equal(1)
@@ -204,12 +207,12 @@ describe('storeUploadAsTemp — source stream', () => {
 			expect(readdirSync(dir)).to.deep.equal([])
 		})
 
-		it('a NUL byte in the extension of a source that cannot be destroyed rejects the same way', async () => {
+		it('a path createWriteStream refuses, with a source that cannot be destroyed, rejects the same way', async () => {
 			const source = new PassThrough()
 			Object.defineProperty(source, 'destroy', { value: undefined, configurable: true })
 
 			try {
-				const err = await failure(storeUploadAsTemp(upload(source, 'a.\0pdf'), { dir }))
+				const err = await failure(storeUploadAsTemp(upload(source), { dir: nulDir() }))
 
 				expect(err.code).to.equal('ERR_INVALID_ARG_VALUE')
 				expect(source.readableFlowing, 'source never started').to.equal(null)
@@ -238,7 +241,7 @@ describe('storeUploadAsTemp — source stream', () => {
 				}
 			}
 
-			it('SECURITY: a source destroyed with an error raises no uncaught exception and the call rejects with the NUL error', async () => {
+			it('SECURITY: a source destroyed with an error raises no uncaught exception and the call rejects with the path error', async () => {
 				// destroy(err) in createReadStream → 'error' on nextTick, no listener yet at catch → before the fix: uncaught 'aborted-upstream'
 				const source = new Readable({ read() {} })
 				const opened = () => {
@@ -248,8 +251,8 @@ describe('storeUploadAsTemp — source stream', () => {
 
 				const { err, uncaught } = await collectUncaught(() =>
 					storeUploadAsTemp(
-						Promise.resolve({ createReadStream: opened, filename: 'a.\0pdf', mimetype: 'x', encoding: '7bit' }),
-						{ dir }
+						Promise.resolve({ createReadStream: opened, filename: 'a.pdf', mimetype: 'x', encoding: '7bit' }),
+						{ dir: nulDir() }
 					)
 				)
 
@@ -267,7 +270,7 @@ describe('storeUploadAsTemp — source stream', () => {
 					}
 				})
 
-				const { err, uncaught } = await collectUncaught(() => storeUploadAsTemp(upload(source, 'a.\0pdf'), { dir }))
+				const { err, uncaught } = await collectUncaught(() => storeUploadAsTemp(upload(source), { dir: nulDir() }))
 
 				expect(err.code).to.equal('ERR_INVALID_ARG_VALUE')
 				expect(source.destroyed).to.equal(true)
@@ -279,7 +282,7 @@ describe('storeUploadAsTemp — source stream', () => {
 				const source = new PassThrough()
 
 				const { err, uncaught } = await collectUncaught(
-					() => storeUploadAsTemp(upload(source, 'a.\0pdf'), { dir }),
+					() => storeUploadAsTemp(upload(source), { dir: nulDir() }),
 					() => source.emit('error', new Error('late'))
 				)
 

@@ -1,7 +1,7 @@
 // uploadTempPdf options tempDir + maxFileSize. Real fs, stubbed clamd verdict.
 import { expect } from 'chai'
 import NodeClam from 'clamscan'
-import { createReadStream, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createReadStream, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import sinon from 'sinon'
@@ -93,6 +93,16 @@ describe('uploadTempPdf — options', () => {
 		{ options: { maxFileSize: 1.5 }, message: `Invalid maxFileSize: ${range}` },
 		{ options: { tmpDir: '/x' }, message: 'Unknown key in options: tmpDir' },
 		{ options: { maxFilesize: 1 }, message: 'Unknown key in options: maxFilesize' },
+		{ options: { mode: 0o600 }, message: 'Unknown key in options: mode' },
+		{ options: { tempMode: 0 }, message: 'Invalid tempMode: expected a whole number from 1 to 511' },
+		{ options: { tempMode: 0o1000 }, message: 'Invalid tempMode: expected a whole number from 1 to 511' },
+		{ options: { tempMode: 1.5 }, message: 'Invalid tempMode: expected a whole number from 1 to 511' },
+		{ options: { tempMode: Number.NaN }, message: 'Invalid tempMode: expected a whole number from 1 to 511' },
+		// owner = this process: reads the stored file, and `reEncode` writes it again → needs 0o600. Same rule as `uploadTempImage`
+		...[0o444, 0o400, 0o200, 0o440, 0o1].map((tempMode) => ({
+			options: { tempMode },
+			message: 'Invalid tempMode: the owner needs read and write access, so the mode must include 0o600'
+		})),
 		{ options: { reEncode: { maxWaiting: 0 } }, message: `Invalid reEncode.maxWaiting: ${range}` }
 	]
 
@@ -106,4 +116,33 @@ describe('uploadTempPdf — options', () => {
 			expect(logged.called).to.equal(false)
 		})
 	}
+
+	describe('tempMode', () => {
+		let umask: number
+
+		beforeEach(() => {
+			umask = process.umask(0o002)
+		})
+
+		afterEach(() => {
+			process.umask(umask)
+		})
+
+		const modeOf = (file: string) => (statSync(file).mode & 0o777).toString(8)
+
+		// re-encode rewrites in place (writeFile on the stored path) → keeps the mode of the stored file
+		for (const reEncode of [false, true]) {
+			it(`SECURITY: tempMode 0o600 gives the file that mode, reEncode ${String(reEncode)}`, async () => {
+				const result = await uploadTempPdf(upload(), { tempDir, tempMode: 0o600, reEncode })
+
+				expect(modeOf(result.tempFile)).to.equal('600')
+			})
+		}
+
+		it('no tempMode: the default of Node.js, 0o666 minus the umask', async () => {
+			const result = await uploadTempPdf(upload(), { tempDir })
+
+			expect(modeOf(result.tempFile)).to.equal('664')
+		})
+	})
 })
