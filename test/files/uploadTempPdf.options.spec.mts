@@ -103,7 +103,11 @@ describe('uploadTempPdf — options', () => {
 			options: { tempMode },
 			message: 'Invalid tempMode: the owner needs read and write access, so the mode must include 0o600'
 		})),
-		{ options: { reEncode: { maxWaiting: 0 } }, message: `Invalid reEncode.maxWaiting: ${range}` }
+		{ options: { reEncode: { maxWaiting: 0 } }, message: `Invalid reEncode.maxWaiting: ${range}` },
+		{
+			options: { reEncode: { linkSchemes: ['HTTPS'] } },
+			message: 'Invalid reEncode.linkSchemes: expected a list of schemes in lower case, such as "https"'
+		}
 	]
 
 	for (const { options, message } of misused) {

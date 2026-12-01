@@ -1,31 +1,7 @@
-/** What a bracket does to the depth, outside a string. Every other character leaves it alone. */
-const DEPTH_STEP = new Map([
-	['[', 1],
-	['{', 1],
-	[']', -1],
-	['}', -1]
-])
+import { scanJsonBrackets } from './scanJsonBrackets.mjs'
 
-interface IScan {
-	depth: number
-	/** Inside a string, where a bracket is text. */
-	inString: boolean
-	/** The previous character was the backslash of an escape, so this one is part of the string whatever it is. */
-	escaped: boolean
-}
-
-function step(scan: IScan, char: string): void {
-	if (scan.escaped) {
-		scan.escaped = false
-	} else if (scan.inString) {
-		scan.escaped = char === '\\'
-		scan.inString = char !== '"'
-	} else if (char === '"') {
-		scan.inString = true
-	} else {
-		scan.depth += DEPTH_STEP.get(char) ?? 0
-	}
-}
+/** An opening bracket goes one level down, a closing one one level up. */
+const isOpening = (bracket: string): boolean => bracket === '[' || bracket === '{'
 
 /**
  * True when the JSON text nests arrays and objects deeper than `max` levels, the outermost one being level 1. A flat walk
@@ -34,12 +10,12 @@ function step(scan: IScan, char: string): void {
  * exact; for text that is not JSON it is only a bound, and `JSON.parse` refuses such text anyway.
  */
 export function exceedsJsonDepth(text: string, max: number): boolean {
-	const scan: IScan = { depth: 0, inString: false, escaped: false }
-	for (const char of text) {
-		step(scan, char)
-		if (scan.depth > max) {
-			return true
-		}
-	}
-	return false
+	let depth = 0
+	let exceeded = false
+	scanJsonBrackets(text, (bracket) => {
+		depth += isOpening(bracket) ? 1 : -1
+		exceeded = depth > max
+		return exceeded
+	})
+	return exceeded
 }

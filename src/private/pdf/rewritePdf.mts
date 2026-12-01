@@ -18,19 +18,19 @@ const PACK_OPTIONS = `${CLEAN_OPTIONS},objstms`
 
 const MEMORY_REFUSAL = 'The PDF needs too much memory'
 
-function rewrite(Document: typeof PDFDocument, bytes: Uint8Array, strip: TPdfStrip) {
+function rewrite(Document: typeof PDFDocument, bytes: Uint8Array, strip: TPdfStrip, linkSchemes: readonly string[]) {
 	const document = new Document(bytes)
 	if (document.needsPassword()) throw new Error('The PDF is password protected')
 	if (document.countPages() < 1) throw new Error('The PDF has no pages')
 	// bounds the objects it walks, each of which costs a wrapper, and so the two saves that write them all
-	stripPdf(document, strip, bytes.length)
+	stripPdf(document, strip, bytes.length, linkSchemes)
 	const cleaned = new Document(document.saveToBuffer(CLEAN_OPTIONS))
 	// copied out: the buffer is a view of the memory of the WebAssembly module
 	return cleaned.saveToBuffer(PACK_OPTIONS).asUint8Array().slice()
 }
 
 /**
- * Parse a PDF, remove what `strip` says and write it as a new file.
+ * Parse a PDF, remove what `strip` says and the addresses whose scheme is not in `linkSchemes`, and write it as a new file.
  *
  * Meant for a worker thread that ends afterwards (`rewritePdfWorker`), so nothing is released here. Releasing would not
  * be enough: `mupdf` 1.28.6 takes two references for every object it hands to JavaScript and gives back one, so each
@@ -45,14 +45,14 @@ function rewrite(Document: typeof PDFDocument, bytes: Uint8Array, strip: TPdfStr
  * again while its objects are walked a second time (`stripPdf`), a file that needs more memory than the limit gives, a
  * process in which the limit cannot be set (`--frozen-intrinsics`) or a file MuPDF cannot read
  */
-export async function rewritePdf(bytes: Uint8Array, strip: TPdfStrip): Promise<Uint8Array> {
+export async function rewritePdf(bytes: Uint8Array, strip: TPdfStrip, linkSchemes: readonly string[]): Promise<Uint8Array> {
 	// loaded at first use: only a caller that re-encodes a PDF needs the optional peer
 	const mupdf = await import('mupdf')
 	// Nothing is awaited from here to the end: the limit is on for this call only, and no other call can overlap it
 	const limit = limitWasmMemory(bytes.length)
 	let rewritten: Uint8Array
 	try {
-		rewritten = rewrite(mupdf.PDFDocument, bytes, strip)
+		rewritten = rewrite(mupdf.PDFDocument, bytes, strip, linkSchemes)
 	} catch (error) {
 		limit.release()
 		// MuPDF answers a refused growth with the error of a failed allocation: say what it was

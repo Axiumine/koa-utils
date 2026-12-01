@@ -4,7 +4,7 @@ import validator from 'gltf-validator'
 import sinon from 'sinon'
 
 import type { IGlbReason, IGlbSanitiseResult } from '../../dist/files/IGlbSanitiseResult.mjs'
-import { sanitiseGlb } from '../../dist/files/sanitiseGlb.mjs'
+import { sanitiseGlb } from '../helpers/sanitiseInProcess.mjs'
 import { buildGlb, packGlb, patchGlbJson, skinnedGlb } from '../helpers/glbFixtures.mjs'
 
 const MIB = 1024 * 1024

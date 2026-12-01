@@ -66,6 +66,37 @@ describe('reEncodePdf', () => {
 		expect(dump).to.not.include('secret-link.example')
 	})
 
+	// list reach the worker through its data: real thread, no stand-in
+	it('SECURITY: removes an address whose scheme is not on linkSchemes, in the thread', async () => {
+		writeFileSync(file, saveCopy(newLoadedPdf()))
+
+		await reEncodePdf(file, { linkSchemes: ['mailto'] })
+
+		const dump = dumpPdf(readFileSync(file))
+		expect(dump).to.not.include('secret-link.example')
+		expect(dump).to.not.include('SECRET-JS-URI')
+	})
+
+	it('keeps the address of a scheme that linkSchemes names, in the thread', async () => {
+		writeFileSync(file, saveCopy(newLoadedPdf()))
+
+		await reEncodePdf(file, { linkSchemes: ['https'] })
+
+		expect(dumpPdf(readFileSync(file))).to.include('secret-link.example')
+	})
+
+	it('refuses linkSchemes that is not a list of schemes before the file is read, and leaves the file', async () => {
+		writeFileSync(file, saveCopy(newLoadedPdf()))
+		const before = readFileSync(file)
+
+		const err = await failure(reEncodePdf(file, { linkSchemes: 'https' as never }))
+
+		expect(err).to.be.instanceOf(TypeError)
+		expect(err.message).to.equal('Invalid reEncode.linkSchemes: expected a list of schemes in lower case, such as "https"')
+		expect(readFileSync(file).equals(before)).to.equal(true)
+		expect(workers).to.equal(0)
+	})
+
 	// own thread per call → event loop free + WASM memory gone with the thread
 	it('does each file in a worker thread of its own', async () => {
 		for (let call = 0; call < 2; call++) {

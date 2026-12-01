@@ -28,7 +28,9 @@ describe('files/GLB_REJECT_CODES', () => {
 			'MESHOPT_DECODE_FAILED',
 			'READ_FAILED',
 			'REWRITE_FAILED',
-			'OUTPUT_INVALID'
+			'OUTPUT_INVALID',
+			'OUT_OF_MEMORY',
+			'TIMEOUT'
 		])
 	})
 })
@@ -38,7 +40,10 @@ describe('files/GLB_POLICY_DEFAULTS', () => {
 		const MIB = 1024 * 1024
 		expect(GLB_POLICY_DEFAULTS).to.deep.equal({
 			maxBytes: 32 * MIB,
+			maxOutputBytes: 64 * MIB,
 			maxJsonBytes: 4 * MIB,
+			// 1.39M empty items fit in 4 MiB JSON → Node 24 thread abort (exit 134). Raise only after rerun on 24 + 26
+			maxJsonObjects: 100_000,
 			maxBufferBytes: 128 * MIB,
 			maxTriangles: 500_000,
 			maxVertices: 1_000_000,
@@ -49,6 +54,8 @@ describe('files/GLB_POLICY_DEFAULTS', () => {
 			maxMeshes: 1000,
 			maxNodes: 10_000,
 			maxNodeDepth: 256,
+			// 500 scenes over 1 root of 10 000 nodes → Node 24 thread abort. 32 = 50 MB of 256 MB heap
+			maxScenes: 32,
 			maxMaterials: 500,
 			maxTextures: 100,
 			maxAnimations: 100,

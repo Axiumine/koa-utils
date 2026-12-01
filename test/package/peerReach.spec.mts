@@ -252,7 +252,7 @@ const PEER_BUDGET: Record<string, string[]> = {
 // Same specifier set as ts.preProcessFile on every dist file (cross-checked by hand, 0 diff)
 const FROM = /^\s*(?:import|export)\b[^'"`;]*?\bfrom\s*['"]([^'"]+)['"]|^\s*import\s*['"]([^'"]+)['"]/gm
 const CALL = /\bimport\(\s*['"]([^'"]+)['"]\s*\)/g
-// worker script, `new URL('./x.mjs', import.meta.url)`: runs on call → followed like a relative import. Gap before
+// worker script, `new URL('./x.mjs', import.meta.url)`: thread start at each call, never at import → counted lazy, like import('./x.mjs'). Gap before
 // literal + `)` after it: Stryker wrap literal in mutation dry run → walk must still see script
 const WORKER = /\bnew URL\([^;]*?['"](\.[^'"]+\.mjs)['"]\)?,\s*import\.meta\.url/g
 
@@ -271,7 +271,7 @@ const isName = (name: string | undefined): name is string => name !== undefined
 
 // 1 dist file → bare pkgs, lazy pkgs, relative files to follow. types=true → .d.mts graph, import('x') type refs count
 // as static. types=false → import('x') in .mjs = lazy (loaded on call, not at import)
-// lazyRel: relative targets of import('./x.mjs') calls in .mjs. Walk follow them with the lazy flag set, so a peer that
+// lazyRel: relative targets of import('./x.mjs') calls in .mjs, and worker scripts (WORKER). Walk follow them with the lazy flag set, so a peer that
 // only that file reach land in `lazy`, never `bare`. Without it updatePassword → defaultRevokeSessions → revokeUserSessions → redis
 // stay invisible and the lazy rule (no redis at import) is unguarded. Types graph: calls already static above, lazyRel empty
 const scan = (file: string, types: boolean): { bare: string[]; lazy: string[]; rel: string[]; lazyRel: string[] } => {
@@ -282,14 +282,13 @@ const scan = (file: string, types: boolean): { bare: string[]; lazy: string[]; r
 	return {
 		bare: specs.map(pkgOf).filter(isName),
 		lazy: (types ? [] : calls).map(pkgOf).filter(isName),
-		rel: [...specs, ...(types ? [] : specsOf(WORKER, text))]
-			.filter((s) => s.startsWith('.'))
-			.map((s) => resolve(dirname(file), types ? s.replace(/\.mjs$/, '.d.mts') : s)),
-		lazyRel: (types ? [] : calls).filter((s) => s.startsWith('.')).map((s) => resolve(dirname(file), s))
+		rel: specs.filter((s) => s.startsWith('.')).map((s) => resolve(dirname(file), types ? s.replace(/\.mjs$/, '.d.mts') : s)),
+		// worker script → loaded in thread at each call, never at import → lazy, like import('./x.mjs')
+		lazyRel: (types ? [] : [...calls, ...specsOf(WORKER, text)]).filter((s) => s.startsWith('.')).map((s) => resolve(dirname(file), s))
 	}
 }
 
-// BFS over relative imports from 1 dist entry. Queue entry carry a lazy flag: set once the path crossed an import('./x.mjs'),
+// BFS over relative imports from 1 dist entry. Queue entry carry a lazy flag: set once the path crossed an import('./x.mjs') or a worker script,
 // then every bare package found below is lazy. `seen` keyed by file AND flag: same file reached both ways is walked twice
 const walk = (entry: string, types: boolean): IReach => {
 	const reach: IReach = { bare: new Set(), lazy: new Set() }
@@ -310,7 +309,7 @@ const walk = (entry: string, types: boolean): IReach => {
 	return reach
 }
 
-// per peer: subpaths loading it at import (runtime), via import() on call (lazy), only in .d.mts (typesOnly)
+// per peer: subpaths loading it at import (runtime), via import() on call or a worker script that imports it (lazy), only in .d.mts (typesOnly)
 const collect = (): { byPeer: TPeerReach; undeclared: string[] } => {
 	const byPeer: TPeerReach = Object.fromEntries(peers.map((p) => [p, { runtime: [], lazy: [], typesOnly: [] }]))
 	const undeclared = new Set<string>()

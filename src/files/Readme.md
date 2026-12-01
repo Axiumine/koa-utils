@@ -133,9 +133,10 @@ it and returns the uploaded bytes unless `reEncode` is given.
 - **Re-encode what you serve**: `uploadTempPdf(pdf, { reEncode: true })`, or `reEncodePdf(path, { strip })`, writes the
   file again with MuPDF (optional peer `mupdf`). The new file holds no earlier version and no encryption.
 - **Choose what to remove**: `javaScript`, `actions`, `embeddedFiles`, `multimedia` and `metadata` are removed by
-  default; `links`, `forms` and `annotations` on request. `forms` takes the filled-in values off the page. A
-  `javascript:` address goes with `javaScript`, but the default keeps every other address, `file:` and network shares
-  included: for a file you do not trust pass `strip: { links: true }`.
+  default; `links`, `forms` and `annotations` on request. `forms` takes the filled-in values off the page. An
+  address stays only when its scheme is in `linkSchemes` (default `http`, `https` and `mailto`): `file:`, `smb:`,
+  `tel:`, `javascript:`, a network share, and a relative address in a file with no `/Base` go, and `javascript:` goes
+  even when listed while `javaScript` is on. `strip: { links: true }` removes every address.
 - **Know the limit**: pages are not turned into images. Pictures and fonts inside the PDF are copied as they are. Serve
   uploads as downloads, and convert hostile files in a sandbox.
 - **Mind the load**: each re-encode runs in its own worker thread, four at most at once, each ended after `timeout`
@@ -185,9 +186,9 @@ and `extras` and unknown extensions carry data nobody checked.
 - **Refuse every `uri`**: only the embedded GLB buffer is allowed. A relative path, an absolute path, `file:`, `http:`
   and `data:` are all rejected.
 - **Allowlist the extensions**: reject the rest, `KHR_interactivity` always. No Draco, because nothing here can decode it.
-- **Limit what the file declares**: triangles, vertices, accessors (sparse counts too), meshes, nodes, the depth of the
-  node hierarchy (`maxNodeDepth`, 256 by default, a loop always refused, as `VALIDATOR_ERROR`: the validator recurses once per level and a
-  chain of 7000 nodes overflows its stack, so keep a raised `maxNodeDepth` in the low thousands at most; a
+- **Limit what the file declares**: triangles and vertices (counted once for every node that instances a mesh, and once for a mesh that no node uses), accessors (sparse counts too), meshes, nodes, the depth of the
+  node hierarchy (`maxNodeDepth`, 256 by default, a loop always refused, as `VALIDATOR_ERROR`: the validator recurses once per level and its time grows
+  with the depth (5000 levels took about 3 s in the worker thread, 9000 about 10 s), so keep a raised `maxNodeDepth` in the low thousands at most; a
   breaking change for deeper files, which were accepted through 11.0.0), materials, textures, animations, buffer bytes, and the width and height of
   each texture read from its image header, before any decode. A KTX2 header must be a plain 2D image (no depth, at most
   one layer, one face), its byte ranges and levels must end inside the image, and no level may declare more inflated
@@ -202,32 +203,42 @@ and `extras` and unknown extensions carry data nobody checked.
   with the kinds of message that filled it ignored, and refused if it is still cut short, so warnings cannot hide an
   error), rewrite the model through glTF Transform (drop `extras`, `asset.extras` included, and any morph target name that is not a string, since the writer builds `extras.targetNames` from those names; unknown extensions and
   unused data, decode-test and re-encode meshopt data), re-encode PNG, JPEG and WebP textures with `sharp`, and write a
-  fresh GLB. Check the new file again. `asset.copyright` is kept.
+  fresh GLB, no bigger than `maxOutputBytes`. Check the new file again. `asset.copyright` is kept.
 - **Return a verdict, do not throw**: `sanitiseGlb` gives `accepted` or `rejected` with reasons that carry a machine
-  code; only misuse throws. A failed write is `REWRITE_FAILED`. `sanitiseGlbFile` deletes the file on a rejection, and
-  also when `sanitiseGlb` throws or the write of the clean copy fails (it then throws the original error).
-- **Bound the output and the load yourself**: the sanitised file is not bounded by `maxBytes` (that limits the file that
-  comes in), and a small file can give a result many times its size, up to what `maxAccessorBytes` and the image limits
-  allow: check `result.glb.length` yourself (`sanitiseGlbFile` replaces the file without a check) and lower
-  `maxAccessorBytes` for your files. `sanitiseGlb` runs on the main thread with no limit on concurrent calls and no
-  deadline, and several calls at once hold gigabytes and stall the event loop: bound the concurrency with a queue or a
-  limiter, as `reEncodePdf` does inside. One call can hold far more memory than the file has bytes: a 4 MiB JSON chunk of 1 390 000 empty texture `samplers` is
-  accepted and holds about 1.7 GiB. Nor is the number of scenes, skins, cameras, texture samplers, primitives or animation samplers limited, and the work grows with
-  products of such counts: scenes that name the same node (the validator walks the subtree below it for every scene: 500
-  scenes over one root of 10 000 nodes, 86 KB of JSON, cost about 2.4 s and 1.9 GiB in one call, and about 3000 of them,
-  130 KB, use up the default V8 heap and abort the process, which nothing in the process can catch; glTF Transform takes
-  time that grows with the square of the number of scenes that share a node, 10 000 scenes that all name one node, 140 KB,
-  about 2 s, 40 000, 560 KB, 46 to 69 s; scenes that each have a node of their own are cheap), scene roots that have the
-  same child (the validator walks the subtree below it once per root before it refuses the second parent: 5000 roots over
-  one node with 4900 leaves, 163 KB, 1.2 to 1.6 s, the same roots in 20 scenes, 617 KB, 23 to 29 s), objects that share the data of a big accessor (the
-  validator reads it once per primitive, animation sampler or skin that uses it, and the triangle and vertex limits count
-  a mesh no node uses as nothing: 2000 such primitives over one index accessor of 1 000 000 elements, 102 KB, about
-  5.3 s, 400 samplers over one input accessor of 1 000 000 elements, 10 KB of JSON, about 3.4 s, 2000 skins over one
-  inverse bind matrix accessor of 100 000 matrices, 78 KB, about 5.9 s, each in step with the number of objects), and the validator's work
-  for the joints of a skin grows with the depth of the hierarchy (1000 skins of 255 joints over a chain of 256 nodes, 930
-  KB, cost about 3.9 s against 0.16 s over flat nodes). `maxNodes` bounds none of them, and only the upload size and your
-  concurrency bound can stop them. Run the call in a worker thread or another process if an out-of-memory abort of the
-  host is not acceptable.
+  code, also for a node chain so deep that the validator runs out of stack (`VALIDATOR_FAILED`); misuse and a full line
+  throw (`Error('Too many GLB files are waiting to be sanitised')` when `maxWaiting` calls already wait; the caller
+  answers busy), and so does an error of the worker thread that is no limit. A failed write is `REWRITE_FAILED`.
+  `sanitiseGlbFile` deletes the file on a rejection, on a full line, and also when the sanitiser throws or the write of
+  the clean copy fails (it then throws the original error); a result over `maxOutputBytes` is a rejection, so it never
+  replaces the stored file. The peers of the sanitiser load in the worker thread at each call: a missing one is an
+  `ERR_MODULE_NOT_FOUND` error at the first call, not at import, and the file is deleted then.
+- **Bound the output and the load**: the file that comes in is bounded by `maxBytes` and the sanitised one by
+  `maxOutputBytes` (twice `maxBytes` by default): a small file can give a result many times its size (27 KB gave
+  750 KB in the audit), and over the limit it is refused as `LIMIT_EXCEEDED`. The sanitiser runs in a worker thread with
+  256 MB of heap and a `timeout` (30 000 ms by default), at most four threads at once, and at most `maxWaiting` (100)
+  calls waiting. A file that needs more heap is refused as `OUT_OF_MEMORY` and one that takes longer than `timeout` as
+  `TIMEOUT`. **The heap limit of the thread is not a guarantee, and on Node 24 it missed two shapes that 11.0.0
+  accepted on the main thread**: a 4 MiB JSON chunk of 1 390 000 empty texture `samplers`, and 500 scenes over one
+  root of 10 000 nodes, ended the whole process (V8's fatal out-of-memory error, exit code 134) on Node 24.14.0 and
+  24.22.1 with the limit at 256 MB, while Node 26.13.1 refused them as `OUT_OF_MEMORY`. No other value of the limit was a
+  guarantee: with the two counts raised, five runs for each value (64, 128, 192, 256 and 384 MB), the samplers ended the
+  process in 5, 0, 3, 5 and 5 runs on 24.14.0 and in 4, 0, 3, 5 and 5 runs on 24.22.1, and the 500 scenes in 0, 0, 0, 4 and
+  0 runs on 24.14.0 and in 0, 0, 0, 5 and 0 runs on 24.22.1 (refused as `OUT_OF_MEMORY` in the others); 26.13.1 refused
+  both in every run.
+  Two counts now refuse such files before the heap is used: `maxJsonObjects` (100 000 arrays and objects in the JSON)
+  and `maxScenes` (32), both `LIMIT_EXCEEDED`, in 0.07 to 0.2 s on a quiet host (one run each on Node 24.14.0, 24.22.1 and
+  26.13.1; 0.2 to 0.9 s at a load average of 80, five runs each of two shapes on four Node versions). They are
+  breaking for a file that 11.0.0 accepted over them. A host on Node 24 that takes uploads from a source it does not
+  trust keeps them, and `maxJsonBytes`, at their defaults or lower, and bounds the memory of the process from outside:
+  no Node version is safe from a single allocation that is large enough (a worker with the same limit that parses a text
+  of 6 million `{}` ended the process on Node 22.22.1, 24.14.0, 24.22.1 and 26.13.1), and a shape that allocates much
+  with fewer items was not looked for. The thread costs about 70 to 80 ms for every file, and about 21 MB of memory per
+  running thread. The number of skins, cameras, texture samplers, primitives and animation samplers is not limited by
+  the policy except through `maxJsonObjects`, and the work grows with products of such counts (shared scene roots,
+  shared accessor data, skins over a deep hierarchy, from a second to a minute in the validator and glTF Transform, each
+  shape with its figures under Mind the load in `docs/code/files.md`): `timeout` is what bounds the time, and a call
+  holds its place for up to that long. Pass a lower `timeout` for a source you do not trust, and rate limit your
+  uploads: a full line throws the busy error for everybody behind it.
 - **Still scan it**: the sanitiser looks at structure, not at signatures. Run `scanVirus` on the stored file.
 - **Raise the upload cap on purpose**: `storeUploadAsTemp` stops at 5 MB unless you pass a bigger `maxFileSize`.
 

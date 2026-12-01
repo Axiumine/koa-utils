@@ -19,27 +19,27 @@
 		"typesOnly": []
 	},
 	"@gltf-transform/core": {
-		"runtime": [
+		"runtime": [],
+		"lazy": [
 			"./files/sanitiseGlb",
 			"./files/sanitiseGlbFile"
 		],
-		"lazy": [],
 		"typesOnly": []
 	},
 	"@gltf-transform/extensions": {
-		"runtime": [
+		"runtime": [],
+		"lazy": [
 			"./files/sanitiseGlb",
 			"./files/sanitiseGlbFile"
 		],
-		"lazy": [],
 		"typesOnly": []
 	},
 	"@gltf-transform/functions": {
-		"runtime": [
+		"runtime": [],
+		"lazy": [
 			"./files/sanitiseGlb",
 			"./files/sanitiseGlbFile"
 		],
-		"lazy": [],
 		"typesOnly": []
 	},
 	"@node-rs/bcrypt": {
@@ -170,11 +170,11 @@
 		"typesOnly": []
 	},
 	"gltf-validator": {
-		"runtime": [
+		"runtime": [],
+		"lazy": [
 			"./files/sanitiseGlb",
 			"./files/sanitiseGlbFile"
 		],
-		"lazy": [],
 		"typesOnly": []
 	},
 	"graphql": {
@@ -282,11 +282,11 @@
 		"typesOnly": []
 	},
 	"meshoptimizer": {
-		"runtime": [
+		"runtime": [],
+		"lazy": [
 			"./files/sanitiseGlb",
 			"./files/sanitiseGlbFile"
 		],
-		"lazy": [],
 		"typesOnly": []
 	},
 	"mongoose": {
@@ -390,11 +390,12 @@
 			"./files/reEncodeToJpeg",
 			"./files/reEncodeToPng",
 			"./files/reEncodeToWebp",
-			"./files/sanitiseGlb",
-			"./files/sanitiseGlbFile",
 			"./files/uploadTempImage"
 		],
-		"lazy": [],
+		"lazy": [
+			"./files/sanitiseGlb",
+			"./files/sanitiseGlbFile"
+		],
 		"typesOnly": []
 	}
 }

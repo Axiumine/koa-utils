@@ -1,5 +1,5 @@
 // runInWorker: real worker threads, scripts written per test.
-import { runInWorker } from '@private/pdf/runInWorker.mjs'
+import { runInWorker, WorkerLimitError } from '@private/pdf/runInWorker.mjs'
 import { expect } from 'chai'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
@@ -49,12 +49,15 @@ describe('runInWorker', () => {
 		const err = await failure(runInWorker(script("throw new Error('broken input')"), null, LIMIT, HEAP))
 
 		expect(err.message).to.equal('broken input')
+		// bug of script, not limit → caller must not read it as answer about input
+		expect(err).to.not.be.instanceOf(WorkerLimitError)
 	})
 
 	it('rejects when the script ends without a result', async () => {
 		const err = await failure(runInWorker(script('process.exitCode = 3'), null, LIMIT, HEAP))
 
 		expect(err.message).to.equal('The worker stopped without a result (exit code 3)')
+		expect(err).to.not.be.instanceOf(WorkerLimitError)
 	})
 
 	// not ended → limit end it later, same answer → clock tell the 2 apart
@@ -81,6 +84,8 @@ describe('runInWorker', () => {
 		const err = await failure(runInWorker(script('for (;;) {}'), null, 100, HEAP))
 
 		expect(err.message).to.equal('The worker gave no result in 100 ms')
+		expect(err).to.be.instanceOf(WorkerLimitError)
+		expect((err as WorkerLimitError).limit).to.equal('time')
 	})
 
 	// limits read back from inside the thread → no stub can fake them
@@ -103,6 +108,8 @@ describe('runInWorker', () => {
 			const err = await failure(runInWorker(hungry(), null, 60_000, { maxOldGenerationSizeMb: 24 }))
 
 			expect(err.message).to.equal('The worker needs more memory than it may take')
+			expect(err).to.be.instanceOf(WorkerLimitError)
+			expect((err as WorkerLimitError).limit).to.equal('memory')
 			expect(err.cause).to.be.instanceOf(Error)
 			expect((err.cause as Error & { code: string }).code).to.equal('ERR_WORKER_OUT_OF_MEMORY')
 		})

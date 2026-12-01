@@ -30,7 +30,7 @@ export interface IUploadTempPdfOptions {
 	 * makes it refuse every upload when it reads the file by path
 	 */
 	tempMode?: number | undefined
-	/** write the PDF again without its scripts and actions (links stay by default, see `strip` of `reEncodePdf`): `true`, or the options of `reEncodePdf`. Default `false` */
+	/** write the PDF again without its scripts and actions (addresses of the web and mail stay by default, see `strip` and `linkSchemes` of `reEncodePdf`): `true`, or the options of `reEncodePdf`. Default `false` */
 	reEncode?: boolean | IReEncodePdfOptions | undefined
 }
 /* eslint-enable sonarjs/no-redundant-optional -- end of the exactOptionalPropertyTypes block above */

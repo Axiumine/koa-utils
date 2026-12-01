@@ -6,7 +6,7 @@ import { availableParallelism } from 'os'
 
 /* eslint-disable sonarjs/no-redundant-optional -- under exactOptionalPropertyTypes `?: T` rejects an explicit `undefined`, so `| undefined` is what lets a caller pass `{ links: maybeValue }` */
 export interface IPdfStripOptions {
-	/** JavaScript actions, document scripts, XFA forms and `javascript:` addresses. Default `true` */
+	/** JavaScript actions, document scripts, XFA forms and `javascript:` addresses (which `linkSchemes` removes as well, unless it names `javascript`). Default `true` */
 	javaScript?: boolean | undefined
 	/** the other actions: launch a program, send or import form data, open another file, play media. Default `true` */
 	actions?: boolean | undefined
@@ -16,7 +16,7 @@ export interface IPdfStripOptions {
 	multimedia?: boolean | undefined
 	/** document information, XMP, private application data, thumbnails. Default `true` */
 	metadata?: boolean | undefined
-	/** actions that open an address, of any scheme (`file:` too): set it for a file you do not trust. Default `false` */
+	/** every action that opens an address, whatever its scheme: the strictest choice, for a file you do not trust. Default `false`, and then `linkSchemes` decides which addresses stay */
 	links?: boolean | undefined
 	/** form fields, with the values they show. Default `false` */
 	forms?: boolean | undefined
@@ -31,6 +31,11 @@ export interface IReEncodePdfOptions {
 	timeout?: number | undefined
 	/** calls that may wait for a turn: a call that finds this many waiting is refused at once. Default 100 */
 	maxWaiting?: number | undefined
+	/**
+	 * the schemes an address may have to stay in the file, in lower case and without the colon. An action that opens an address
+	 * of another scheme, or of none, loses its action, whatever `strip.links` says. Default `['http', 'https', 'mailto']`
+	 */
+	linkSchemes?: readonly string[] | undefined
 }
 /* eslint-enable sonarjs/no-redundant-optional -- end of the exactOptionalPropertyTypes block above */
 
@@ -58,7 +63,9 @@ const THREAD_LIMITS = { maxOldGenerationSizeMb: 256 }
  *
  * @param filePath
  * @param options without `strip`, scripts, actions, embedded files, multimedia and metadata are removed; `timeout` is
- * 30 000 ms and `maxWaiting` 100
+ * 30 000 ms, `maxWaiting` 100 and `linkSchemes` `['http', 'https', 'mailto']`: an address of another scheme, or of none (judged
+ * after the `/Base` of the file is put in front of it, so none without a base), loses its action, `javascript:` ones too
+ * unless `linkSchemes` names `javascript` and `strip.javaScript` is off
  * @returns `filePath`
  * @throws TypeError for an invalid option, before the file is read. `Error` for a password protected file, a file without
  * pages, one that declares more objects than its size allows (10 000 plus one for each 4 bytes, 500 000 at most), one
@@ -73,12 +80,12 @@ const THREAD_LIMITS = { maxOldGenerationSizeMb: 256 }
  * a wrong offset) is walked again once
  */
 export async function reEncodePdf(filePath: string, options: IReEncodePdfOptions = {}): Promise<string> {
-	const { strip, timeout, maxWaiting } = resolvePdfOptions(options)
+	const { strip, timeout, maxWaiting, linkSchemes } = resolvePdfOptions(options)
 	return await inTurn(async () => {
 		// eslint-disable-next-line security/detect-non-literal-fs-filename -- the path is the caller's own, nothing here builds it from request data
 		const bytes = await fs.readFile(filePath)
 		const script = new URL('../private/pdf/rewritePdfWorker.mjs', import.meta.url)
-		const rewritten = (await runInWorker(script, { bytes, strip }, timeout, THREAD_LIMITS)) as Uint8Array
+		const rewritten = (await runInWorker(script, { bytes, strip, linkSchemes }, timeout, THREAD_LIMITS)) as Uint8Array
 		// eslint-disable-next-line security/detect-non-literal-fs-filename -- same path as the read above
 		await fs.writeFile(filePath, rewritten)
 		return filePath

@@ -22,13 +22,13 @@ npm install @axiumine/koa-utils
 
 All runtime dependencies are declared as **peer dependencies** — the package ships zero `dependencies`, so the consuming project owns every installed version.
 
-**Every peer is optional** (`peerDependenciesMeta`, since 8.0.0). npm 7+ and Yarn no longer install any of them for you, and they do not warn about a missing one. There is no barrel export: each peer is reachable only through the subpaths that need it, so install the rows for the subpaths you import. A subpath whose peer is missing fails at import with `ERR_MODULE_NOT_FOUND`, except `@sentry/node` and `dotenv` (see below). The auth core (sign-up, the login variants, refresh, logout, the middleware, the models and the error helpers) reaches `@node-rs/bcrypt`, `graphql`, `mongoose` and `redis`:
+**Every peer is optional** (`peerDependenciesMeta`, since 8.0.0). npm 7+ and Yarn no longer install any of them for you, and they do not warn about a missing one. There is no barrel export: each peer is reachable only through the subpaths that need it, so install the rows for the subpaths you import. A subpath whose peer is missing fails at import with `ERR_MODULE_NOT_FOUND`, except `@sentry/node` and `dotenv` (see below), and `mupdf` and the GLB sanitiser peers, which load in a worker thread at each call and so fail at the first call (see the table). The auth core (sign-up, the login variants, refresh, logout, the middleware, the models and the error helpers) reaches `@node-rs/bcrypt`, `graphql`, `mongoose` and `redis`:
 
 ```bash
 yarn add @node-rs/bcrypt graphql mongoose redis
 ```
 
-| Peer | Needed by (fails at import with `ERR_MODULE_NOT_FOUND` if missing) |
+| Peer | Needed by (fails at import with `ERR_MODULE_NOT_FOUND` if missing, unless the row says otherwise) |
 |---|---|
 | `@aws-sdk/client-s3` | `s3/createS3Client`, `s3/putObject`, `s3/headObject`, `s3/getObjectToFile`, `s3/deleteObject`, `s3/presignPutUrl` |
 | `@aws-sdk/s3-request-presigner` | `s3/presignPutUrl` only |
@@ -37,7 +37,7 @@ yarn add @node-rs/bcrypt graphql mongoose redis
 | `mongoose` | `dataSources/MongoDB`, the models (`graphQL/models/MongoDB/*`), the mutations other than `logout` and `refresh`, `lib/db/*`, `lib/OBJECTID_0_OBJ`, `lib/access/create*Flow`, `koa/router/verifyEmail`, `koa/middleware/authenticatedAuthorizationHandler`, `koa/middleware/authenticatedResourceHandler` (its types are also named by a few `.d.mts` files) |
 | `mupdf` | `files/reEncodePdf`, and `files/uploadTempPdf` when called with `reEncode` — loaded lazily, in a worker thread, at each re-encode |
 | `redis` | `dataSources/Redis`, the `login*` / `logout` / `refresh` mutations, `koa/middleware/authenticatedAuthorizationHandler`, `koa/middleware/authenticatedLogoutHandler`, `koa/middleware/authenticatedResourceHandler`, and the three session-revocation helpers `lib/Redis/revokeUserSessions`, `lib/Redis/ensureUserStamp` and `lib/Redis/readUserStamp` |
-| `@gltf-transform/core`, `@gltf-transform/extensions`, `@gltf-transform/functions`, `gltf-validator`, `meshoptimizer` | `files/sanitiseGlb`, `files/sanitiseGlbFile` only (the GLB sanitiser; `sharp` is needed there too). `gltf-validator` is published only as `2.0.0-dev.*` prereleases, so its peer range is `>=2.0.0-0 <3` |
+| `@gltf-transform/core`, `@gltf-transform/extensions`, `@gltf-transform/functions`, `gltf-validator`, `meshoptimizer` | `files/sanitiseGlb`, `files/sanitiseGlbFile` only (the GLB sanitiser; `sharp` is needed there too) — loaded in a worker thread at each call, so a missing one is an `ERR_MODULE_NOT_FOUND` error at the first call, not at import, and `sanitiseGlbFile` deletes the file then. `gltf-validator` is published only as `2.0.0-dev.*` prereleases, so its peer range is `>=2.0.0-0 <3` |
 | `clamscan` | `files/scanVirus`, `files/uploadTempImage`, `files/uploadTempPdf` |
 | `file-type` | `files/validateMimeType`, `files/validateMimeTypeImages`, `files/validateJpgPngMimeType`, `files/validateMimeTypeGlb`, `files/uploadTempImage`, `files/uploadTempPdf` — loaded lazily, at first call |
 | `fs-extra` | the `files/move*` and `files/validate*` helpers (the GLB ones included), `files/uploadTempImage`, `files/uploadTempPdf` |
@@ -48,9 +48,11 @@ yarn add @node-rs/bcrypt graphql mongoose redis
 | `reflect-metadata` | `dataSources/MariaDB` — required by `sequelize-typescript`, never imported by this package |
 | `sequelize` | `dataSources/MariaDB` — peer of `sequelize-typescript` |
 | `sequelize-typescript` | `dataSources/MariaDB` |
-| `sharp` | `files/reEncodeToJpeg`, `files/reEncodeToPng`, `files/reEncodeToWebp`, `files/uploadTempImage`, `files/sanitiseGlb`, `files/sanitiseGlbFile` |
+| `sharp` | `files/reEncodeToJpeg`, `files/reEncodeToPng`, `files/reEncodeToWebp`, `files/uploadTempImage`, and `files/sanitiseGlb` and `files/sanitiseGlbFile` (loaded in the worker thread, at each call) |
 
 `graphQL/schema/mutations/updatePassword` and `lib/access/createResetPwdFlow` load `redis` at call time, not at import: after a password reset they end the sessions of the account through `lib/Redis/revokeUserSessions`, which they load with a call-time `import()` (and which they skip, with a warning, when `redis` is not installed). So importing them does not need `redis`. A bundler follows that `import()`: mark `redis` external if it is not installed. `lib/access/isStampCurrent` reaches no peer at all.
+
+`reEncodePdf` (and `uploadTempPdf` with `reEncode`), `sanitiseGlb` and `sanitiseGlbFile` start a worker file that is resolved from the location of their own module at call time (`private/pdf/rewritePdfWorker.mjs`, `private/glb/sanitiseGlbWorker.mjs`). Keep `@axiumine/koa-utils` in `node_modules` and mark it external in esbuild, rollup or ncc: a single-file bundle has no such file, and the call throws `Error` with the code `MODULE_NOT_FOUND` (`reEncodePdf` leaves the file as it was, `uploadTempPdf` deletes it and throws `Error storing pdf`, `sanitiseGlbFile` deletes the upload, as it does for every error of the sanitiser).
 
 A subpath that reaches no peer needs nothing installed, not even `koa` (it appears there only as a type you pass in): `koa/createKoaErrorHandler`, a Koa error middleware you configure with `statusOf`, `bodyOf`, `report` and `noBodyStatuses`, and its two type files `koa/IKoaErrorHandlerOptions` and `koa/IKoaErrorHandlerContext`. `koa/tdwKoaErrorHandler` is the same middleware preconfigured for GraphQL errors, Sentry and dotenv, which is why it needs the peers above.
 
@@ -228,15 +230,16 @@ const photo = await uploadTempImage(filePromise, {
 })
 
 const pdf = await uploadTempPdf(filePromise)  // kept as uploaded
-const clean = await uploadTempPdf(filePromise, { reEncode: true })  // written again without scripts and actions (links stay: see `strip`)
+const clean = await uploadTempPdf(filePromise, { reEncode: true })  // written again without scripts and actions (web and mail links stay: see `linkSchemes`)
 await uploadTempPdf(filePromise, { reEncode: { strip: { links: true, forms: true } } })
+await uploadTempPdf(filePromise, { reEncode: { linkSchemes: ['https'] } })
 ```
 
 Pipeline: stream to `/tmp` (5 MB cap) → extension + magic-number MIME check → ClamAV → sharp re-encode. `tempDir`, `maxFileSize`, `maxPixels` (default 50 331 648, that is 8192 × 6144: a larger image is refused before it is decoded; one image can still take about 2.1 GB, and four are re-encoded at once, so plan for about 8.5 GB or lower it), `maxWaiting` (images that may wait for one of the four re-encode places, default 100; an upload is refused after it was stored and scanned), `timeout` (milliseconds one image may take, default 120 000; it stops the WebP encode, and does not interrupt the JPEG or PNG output of `reEncodeToJpeg` and `reEncodeToPng`), `maxOutputBytes` (largest WebP, no default), `tempMode` (mode of the temp files, which must include `0o600`; a mode `clamd` cannot read makes it refuse every upload) and the WebP encoder are options of `uploadTempImage`.
 
 - **Uploads fail closed.** For images and PDFs alike, an infected file, and a scan that gave no verdict, throw `VirusScanError` (`files/VirusScanError`); a refused upload leaves no temp file. `clamd` must be able to read the temp folder, and should run with `AlertExceedsMax yes`: by default it answers `OK` for a file that goes over its scan limits. The temp files are created with mode `0666` minus the `umask` in `/tmp` by default: on a shared host pass a folder of your own (`tempDir`).
 - **No metadata is kept.** The re-encoded image has no EXIF, XMP, IPTC or ICC profile, and is turned the way its EXIF orientation said.
-- **PDFs are re-encoded only on request.** Without `reEncode` the file holds the uploaded bytes, active content included. With it (optional peer `mupdf`), scripts, actions, embedded files, multimedia and metadata are removed by default; `strip` also takes `links`, `forms` and `annotations`. Links of any scheme (`file:` and network shares too) stay by default, apart from `javascript:` ones: pass `strip: { links: true }` for a file you do not trust. Images and fonts inside the PDF are not rebuilt.
+- **PDFs are re-encoded only on request.** Without `reEncode` the file holds the uploaded bytes, active content included. With it (optional peer `mupdf`), scripts, actions, embedded files, multimedia and metadata are removed by default; `strip` also takes `links`, `forms` and `annotations`. An address stays only when its scheme is in `linkSchemes` (default `http`, `https` and `mailto`; `file:`, `smb:`, `tel:`, `javascript:` and network shares go, and so does a relative address when the file has no `/Base`): pass `strip: { links: true }` to remove every link. Images and fonts inside the PDF are not rebuilt.
 
 ### S3-compatible storage
 

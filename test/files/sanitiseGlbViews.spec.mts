@@ -2,7 +2,7 @@ import { WebIO } from '@gltf-transform/core'
 import { expect } from 'chai'
 
 import type { IGlbAccepted, IGlbSanitiseResult } from '../../dist/files/IGlbSanitiseResult.mjs'
-import { sanitiseGlb } from '../../dist/files/sanitiseGlb.mjs'
+import { sanitiseGlb } from '../helpers/sanitiseInProcess.mjs'
 import { packGlb } from '../helpers/glbFixtures.mjs'
 
 const acceptedOf = (result: IGlbSanitiseResult): IGlbAccepted => {

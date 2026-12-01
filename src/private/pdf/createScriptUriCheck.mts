@@ -24,11 +24,16 @@ const MAX_ADDRESS_BYTES = 64 * 1024
 
 const normalize = (address: string) => address.replaceAll(SKIPPED, '').toLowerCase()
 
-// An address as the checks read it: without what a viewer skips, and whether it has a scheme of its own
-const reading = (written: string) => ({ address: normalize(written), hasScheme: OWN_SCHEME.test(written) })
+/** An address as the checks read it: without what a viewer skips, and whether it has a scheme of its own. */
+export interface IReading {
+	address: string
+	hasScheme: boolean
+}
 
-// what a string that is too long reads as: the script address itself
-const TOO_LONG = reading(SCRIPT)
+const reading = (written: string): IReading => ({ address: normalize(written), hasScheme: OWN_SCHEME.test(written) })
+
+/** What a string that is too long reads as: the script address itself. Compared by identity, never by its text. */
+export const TOO_LONG = reading(SCRIPT)
 
 // A value read as the checks need it: a pair of its readings, as bytes, which keep every control character as written, and as
 // text, which decodes a string written in UTF-16 or UTF-8. A name reads once, the same twice: it is read as well as a string,
@@ -56,68 +61,86 @@ function createReader(count: TCount) {
 	}
 }
 
-// Tells whether `uri` is a script address once it follows the (normalized) `base`, from the base alone: a base that starts
-// like the scheme decides for every address, a base that is the start of the scheme leaves the rest of it to the address,
-// any other base never gives one. Nothing of the base is copied for each address: a base of megabytes would cost the time of
-// the actions of the file multiplied by its size
-function createJoinCheck(base: string) {
-	if (base.startsWith(SCRIPT)) return () => true
-	if (!SCRIPT.startsWith(base)) return () => false
-	const rest = SCRIPT.slice(base.length)
+// Tells whether `uri` starts with `prefix` (a scheme and its colon, `javascript:`) once it follows the (normalized) `base`,
+// from the base alone: a base that starts like the prefix decides for every address, a base that is the start of the prefix
+// leaves the rest of it to the address, any other base never gives one. Nothing of the base is copied for each address: a
+// base of megabytes would cost the time of the actions of the file multiplied by its size
+export function createJoinCheck(base: string, prefix: string = SCRIPT) {
+	if (base.startsWith(prefix)) return () => true
+	if (!prefix.startsWith(base)) return () => false
+	const rest = prefix.slice(base.length)
 	return (uri: string) => uri.startsWith(rest)
+}
+
+/**
+ * Give the same answer for an address that is an indirect object each time it is asked for, and work it out once for each
+ * object number: a string of megabytes that thousands of actions share is read once. An address written inside its action is
+ * worked out each time.
+ */
+function answerOncePerObject(answer: (uri: PDFObject) => boolean) {
+	const answers = new Map<number, boolean>()
+	return (uri: PDFObject) => {
+		if (!uri.isIndirect()) return answer(uri)
+		const number = uri.asIndirect()
+		let known = answers.get(number)
+		if (known === undefined) {
+			known = answer(uri)
+			answers.set(number, known)
+		}
+		return known
+	}
 }
 
 // a script address by itself, or joined to the base when it has no scheme of its own
 const createScriptCheck = (base: string) => {
 	const joins = createJoinCheck(base)
-	return ({ address, hasScheme }: { address: string; hasScheme: boolean }) =>
-		address.startsWith(SCRIPT) || (!hasScheme && joins(address))
+	return ({ address, hasScheme }: IReading) => address.startsWith(SCRIPT) || (!hasScheme && joins(address))
 }
 
+/** The two readings of a value, as bytes and as text. */
+type TReadings = readonly [IReading, IReading]
+
+/** What a check of the addresses of a file decides from: given the readings of the `/Base`, a function of the readings of an address. */
+export type TDecision = (base: TReadings) => (uri: TReadings) => boolean
+
 /**
- * Build the check that tells whether the address of a URI action is a `javascript:` one, which runs a script. The scheme
- * is compared without its case, and after control characters and white space are taken out, the way a viewer skips them.
+ * The decision that tells whether the address of a URI action is a `javascript:` one, which runs a script. The scheme is
+ * compared without its case, and after control characters and white space are taken out, the way a viewer skips them.
  *
  * An address with no scheme of its own is read as the viewer builds it: the `/Base` of the catalog `/URI` dictionary in
  * front of it, so `/Base (javascript)` with `/URI (:alert(1))` is a script address. An address that starts with a scheme of
  * its own (`https://example.example/`) is not joined to the base, so a base that starts like a script address takes away
- * the addresses that have no scheme and leaves the ones that have. The base is read once, here.
- *
- * Each string is read as bytes and as text, a name once, and each read is counted: one unit of `count` for each 64 bytes. A
- * string of more than 64 KiB is copied out of MuPDF once, as bytes, and counted, and is not read as text: it is a script
- * address, and as a base it makes every address that has no scheme of its own a script address (fail closed; no link is that
- * long). The memory a hostile string can take is then its own size, once, and not a few times that. A name is the same, with
- * its one copy as text.
+ * the addresses that have no scheme and leaves the ones that have. The base is read once, by `createUriCheck`.
+ */
+export const scriptDecision: TDecision = ([rawBase, textBase]) => {
+	const rawCheck = createScriptCheck(rawBase.address)
+	const textCheck = createScriptCheck(textBase.address)
+	return ([raw, text]) => rawCheck(raw) || textCheck(text)
+}
+
+/**
+ * Build a check of the `/URI` entry of an action, from a decision on the readings of its address. Each string is read as
+ * bytes and as text, a name once, and each read is counted: one unit of `count` for each 64 bytes. A string of more than 64
+ * KiB is copied out of MuPDF once, as bytes, and counted, and is not read as text: it reads as a script address, and as a
+ * base it makes every address that has no scheme of its own a script address (fail closed; no link is that long). The
+ * memory a hostile string can take is then its own size, once, and not a few times that. A name is the same, with its one
+ * copy as text.
  *
  * An address that is an indirect object is read once for each object number, so a string of megabytes that thousands of
  * actions share is read once. An address written inside its action is read each time its action is visited, and an action
  * that thousands of objects of one reference each lead to is visited as often: it is the count that ends that, at the
  * first read over the limit of the file, as the bytes of one string are read again each time. Build a new check for each
- * walk of the document, with the counter of that walk.
+ * walk of the document, with the counter of that walk. One check for all the decisions about an address: the string is read
+ * once, not once for each decision.
  *
  * @param base the `/URI` `/Base` entry of the catalog, a string or a name; any other value is no base
  * @param count called for each read, with the number of units that read costs
- * @returns a function of the `/URI` entry of an action, a string or a name; any other value is not a script address
+ * @param decide the decision, built once from the readings of the base
+ * @returns a function of the `/URI` entry of an action, a string or a name; any other value reads as empty
  * @throws what `count` throws, when a read takes the file over its limit
  */
-export function createScriptUriCheck(base: PDFObject, count: TCount) {
+export function createUriCheck(base: PDFObject, count: TCount, decide: TDecision) {
 	const read = createReader(count)
-	const [rawBase, textBase] = read(base)
-	const rawCheck = createScriptCheck(rawBase.address)
-	const textCheck = createScriptCheck(textBase.address)
-	const isScript = (uri: PDFObject) => {
-		const [raw, text] = read(uri)
-		return rawCheck(raw) || textCheck(text)
-	}
-	const answers = new Map<number, boolean>()
-	return (uri: PDFObject) => {
-		if (!uri.isIndirect()) return isScript(uri)
-		const number = uri.asIndirect()
-		let answer = answers.get(number)
-		if (answer === undefined) {
-			answer = isScript(uri)
-			answers.set(number, answer)
-		}
-		return answer
-	}
+	const judge = decide(read(base))
+	return answerOncePerObject((uri) => judge(read(uri)))
 }

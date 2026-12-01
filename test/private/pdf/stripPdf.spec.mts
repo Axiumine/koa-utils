@@ -24,7 +24,7 @@ const OBJECTS = {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 describe('stripPdf', () => {
-	const strip = resolvePdfOptions({}).strip
+	const { strip, linkSchemes } = resolvePdfOptions({})
 
 	afterEach(() => {
 		sinon.restore()
@@ -52,7 +52,7 @@ describe('stripPdf', () => {
 	it('removes it from a file whose table is not rebuilt', () => {
 		const { document, size } = open()
 
-		stripPdf(document, strip, size)
+		stripPdf(document, strip, size, linkSchemes)
 
 		expect(document.wasRepaired()).to.equal(false)
 		expect(leftOver(document)).to.deep.equal(CLEAN)
@@ -76,7 +76,7 @@ describe('stripPdf', () => {
 		it('SECURITY: removes what the object holds', () => {
 			const { document, size } = damaged()
 
-			stripPdf(document, strip, size)
+			stripPdf(document, strip, size, linkSchemes)
 
 			expect(document.newIndirect(5).resolve().get('S').asName()).to.equal('')
 			expect(document.newIndirect(5).resolve().get('JS').asString()).to.equal('')
@@ -87,7 +87,7 @@ describe('stripPdf', () => {
 			const { document, size } = damaged()
 			const newIndirect = sinon.spy(mupdf.PDFDocument.prototype, 'newIndirect')
 
-			stripPdf(document, strip, size)
+			stripPdf(document, strip, size, linkSchemes)
 
 			expect(newIndirect.callCount).to.equal(16)
 		})
@@ -107,7 +107,8 @@ describe('stripPdf', () => {
 		const stripped = (regular: Record<number, string>, members: { number: number; text: string }[], options = {}) => {
 			const bytes = newMemberPdf(regular, members)
 			const document = new mupdf.PDFDocument(bytes)
-			stripPdf(document, resolvePdfOptions(options).strip, bytes.length)
+			const resolved = resolvePdfOptions(options)
+			stripPdf(document, resolved.strip, bytes.length, resolved.linkSchemes)
 			return document
 		}
 		const written = (document: PDFDocument, number: number) => object(document, number)
@@ -236,7 +237,7 @@ describe('stripPdf', () => {
 			const { document, size } = open([8])
 			expect(document.wasRepaired()).to.equal(false)
 
-			stripPdf(document, strip, size)
+			stripPdf(document, strip, size, linkSchemes)
 
 			expect(document.wasRepaired()).to.equal(true)
 			expect(leftOver(document)).to.deep.equal(CLEAN)
@@ -246,7 +247,7 @@ describe('stripPdf', () => {
 			const { document, size } = open([8])
 			const newIndirect = sinon.spy(mupdf.PDFDocument.prototype, 'newIndirect')
 
-			stripPdf(document, strip, size)
+			stripPdf(document, strip, size, linkSchemes)
 
 			// objects 1 to 8, load pass + visit pass, twice
 			expect(newIndirect.callCount).to.equal(32)
@@ -256,7 +257,7 @@ describe('stripPdf', () => {
 			const { document, size } = open()
 			const newIndirect = sinon.spy(mupdf.PDFDocument.prototype, 'newIndirect')
 
-			stripPdf(document, strip, size)
+			stripPdf(document, strip, size, linkSchemes)
 
 			// objects 1 to 8, load pass + visit pass
 			expect(newIndirect.callCount).to.equal(16)
@@ -269,7 +270,7 @@ describe('stripPdf', () => {
 			expect(document.wasRepaired()).to.equal(true)
 			const newIndirect = sinon.spy(mupdf.PDFDocument.prototype, 'newIndirect')
 
-			stripPdf(document, strip, size)
+			stripPdf(document, strip, size, linkSchemes)
 
 			expect(newIndirect.callCount).to.equal(16)
 			expect(leftOver(document)).to.deep.equal(CLEAN)
@@ -288,7 +289,7 @@ describe('stripPdf', () => {
 			)
 			const document = new mupdf.PDFDocument(bytes)
 
-			stripPdf(document, strip, bytes.length)
+			stripPdf(document, strip, bytes.length, linkSchemes)
 
 			expect(document.wasRepaired()).to.equal(true)
 			expect(object(document, 6).length).to.equal(0)
@@ -301,7 +302,7 @@ describe('stripPdf', () => {
 			const document = new mupdf.PDFDocument(bytes)
 
 			expect(() => {
-				stripPdf(document, strip, bytes.length)
+				stripPdf(document, strip, bytes.length, linkSchemes)
 			}).to.not.throw()
 
 			expect(document.wasRepaired()).to.equal(true)
@@ -310,7 +311,7 @@ describe('stripPdf', () => {
 		it('takes the mark of each walk off the catalog: only the keys the file had are left', () => {
 			const { document, size } = open([8])
 
-			stripPdf(document, strip, size)
+			stripPdf(document, strip, size, linkSchemes)
 
 			const keys: string[] = []
 			document
@@ -341,7 +342,7 @@ describe('stripPdf', () => {
 				simulateSecondRebuild()
 
 				expect(() => {
-					stripPdf(document, strip, size)
+					stripPdf(document, strip, size, linkSchemes)
 				}).to.throw(Error, 'The PDF was rebuilt again while it was cleaned')
 			})
 
@@ -351,7 +352,7 @@ describe('stripPdf', () => {
 				const newIndirect = mupdf.PDFDocument.prototype.newIndirect as sinon.SinonStub
 
 				expect(() => {
-					stripPdf(document, strip, size)
+					stripPdf(document, strip, size, linkSchemes)
 				}).to.throw(Error)
 
 				expect(newIndirect.callCount).to.equal(32)

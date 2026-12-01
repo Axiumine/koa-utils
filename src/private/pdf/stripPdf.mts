@@ -3,7 +3,7 @@ import type { PDFDocument, PDFObject } from 'mupdf'
 import { assertObjectCount } from './assertObjectCount.mjs'
 import { createAnnotationStripper } from './createAnnotationStripper.mjs'
 import { createRebuildProbe } from './createRebuildProbe.mjs'
-import { createScriptUriCheck } from './createScriptUriCheck.mjs'
+import { createUriRemovalCheck } from './createUriRemovalCheck.mjs'
 import { createValueCounter, type TCount } from './createValueCounter.mjs'
 import { clearDictionary, visitDictionaries } from './pdfDictionary.mjs'
 import { ACTION_CATEGORY, ANY_KEYS, CATALOG_KEYS, NAME_TREE_KEYS, TRAILER_KEYS } from './pdfStripRules.mjs'
@@ -18,21 +18,27 @@ function removeKeys(dictionary: PDFObject, rules: typeof ANY_KEYS, strip: TPdfSt
 	}
 }
 
-function isStrippedAction(action: PDFObject, strip: TPdfStrip, isScriptUri: (uri: PDFObject) => boolean, count: TCount) {
+function isStrippedAction(action: PDFObject, strip: TPdfStrip, isRemovedUri: (uri: PDFObject) => boolean, count: TCount) {
 	const type = readNameOrString(action.get('S'), count)
 	const category = ACTION_CATEGORY.get(type)
 	if (category !== undefined && strip.has(category)) return true
-	// an address that runs a script is JavaScript, whatever `links` says about the other addresses
-	return type === 'URI' && strip.has('javaScript') && isScriptUri(action.get('URI'))
+	return type === 'URI' && isRemovedUri(action.get('URI'))
 }
 
-function createCleaner(pdf: PDFDocument, strip: TPdfStrip, count: TCount) {
-	const isScriptUri = createScriptUriCheck(pdf.getTrailer().get('Root', 'URI', 'Base'), count)
+function createCleaner(pdf: PDFDocument, strip: TPdfStrip, count: TCount, linkSchemes: readonly string[]) {
+	// An address goes when its scheme is not on the list, `links` or not. One that runs a script goes too when `javaScript` is
+	// removed: it is JavaScript, whatever the list says
+	const isRemovedUri = createUriRemovalCheck(
+		pdf.getTrailer().get('Root', 'URI', 'Base'),
+		count,
+		linkSchemes,
+		strip.has('javaScript')
+	)
 	// Every dictionary, not the pages the root `/Count` reaches: a page listed in `/Kids` only, or in no tree at all, is
 	// written out with its annotations
 	const stripAnnotations = createAnnotationStripper(strip, count)
 	return (dictionary: PDFObject) => {
-		if (isStrippedAction(dictionary, strip, isScriptUri, count)) {
+		if (isStrippedAction(dictionary, strip, isRemovedUri, count)) {
 			clearDictionary(dictionary, count)
 			return
 		}
@@ -72,13 +78,13 @@ function loadObjects(pdf: PDFDocument, size: number) {
 	for (let number = 1; number < boundedObjectCount(pdf, size); number++) resolveObject(pdf, number)
 }
 
-function walk(pdf: PDFDocument, strip: TPdfStrip, size: number) {
+function walk(pdf: PDFDocument, strip: TPdfStrip, size: number, linkSchemes: readonly string[]) {
 	loadObjects(pdf, size)
 	stripCatalog(pdf, strip)
 	removeKeys(pdf.getTrailer(), TRAILER_KEYS, strip)
 
 	const count = createValueCounter(size)
-	const clean = createCleaner(pdf, strip, count)
+	const clean = createCleaner(pdf, strip, count, linkSchemes)
 	visitDictionaries(pdf.getTrailer(), clean, count)
 	for (let number = 1; number < boundedObjectCount(pdf, size); number++) {
 		visitDictionaries(pdf.newIndirect(number).resolve(), clean, count)
@@ -89,9 +95,9 @@ function walk(pdf: PDFDocument, strip: TPdfStrip, size: number) {
 // again, with new caches and a new counter. The load pass takes the rebuild an object with a wrong offset causes (34 shapes of
 // damaged files were tried: every one rebuilt inside it), before any rule removes anything. The mark is planted before it all
 // the same: it is what tells a rebuild at any other time
-function walkOnce(pdf: PDFDocument, strip: TPdfStrip, size: number) {
+function walkOnce(pdf: PDFDocument, strip: TPdfStrip, size: number, linkSchemes: readonly string[]) {
 	const wasRebuilt = createRebuildProbe(pdf)
-	walk(pdf, strip, size)
+	walk(pdf, strip, size, linkSchemes)
 	return wasRebuilt()
 }
 
@@ -114,10 +120,11 @@ function walkOnce(pdf: PDFDocument, strip: TPdfStrip, size: number) {
  * @param strip what to remove, as resolved from the options of the caller
  * @param size bytes of the file: the number of objects is checked against it at every object (`assertObjectCount`), and
  * the number of values read against it as well (`createValueCounter`, a counter for each walk)
+ * @param linkSchemes the schemes an address of a URI action may have to stay (`https`); any other address loses its action
  * @throws `Error` when the document declares more objects than `size` allows, at any time during a walk, holds more values
  * than it allows in a walk, or is rebuilt during both walks
  */
-export function stripPdf(pdf: PDFDocument, strip: TPdfStrip, size: number) {
-	if (!walkOnce(pdf, strip, size)) return
-	if (walkOnce(pdf, strip, size)) throw new Error('The PDF was rebuilt again while it was cleaned')
+export function stripPdf(pdf: PDFDocument, strip: TPdfStrip, size: number, linkSchemes: readonly string[]) {
+	if (!walkOnce(pdf, strip, size, linkSchemes)) return
+	if (walkOnce(pdf, strip, size, linkSchemes)) throw new Error('The PDF was rebuilt again while it was cleaned')
 }

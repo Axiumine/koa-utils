@@ -4,7 +4,7 @@ import validator from 'gltf-validator'
 import sinon from 'sinon'
 
 import type { IGlbReason, IGlbSanitiseResult } from '../../dist/files/IGlbSanitiseResult.mjs'
-import { sanitiseGlb } from '../../dist/files/sanitiseGlb.mjs'
+import { sanitiseGlb } from '../helpers/sanitiseInProcess.mjs'
 import {
 	buildGlb,
 	glbWithImage,
@@ -134,9 +134,15 @@ describe('files/sanitiseGlb: nesting and hierarchy depth, write failures, asset 
 			})
 		}
 
-		it('a chain of 100000 nodes with maxNodes raised: refused as too deep, no stack overflow', async () => {
-			const result = await sanitiseGlb(nodeChainGlb(100_000), { maxNodes: 200_000 })
+		it('a chain of 100000 nodes with maxNodes and maxJsonObjects raised: refused as too deep, no stack overflow', async () => {
+			// 100 000 nodes + 100 000 `children` lists = 200 000 arrays and objects, over the default count of 100 000
+			const result = await sanitiseGlb(nodeChainGlb(100_000), { maxNodes: 200_000, maxJsonObjects: 1_000_000 })
 			expect(rejectedOf(result).map((reason) => reason.limit)).to.deep.equal(['maxNodeDepth'])
+		})
+
+		it('the same chain with only maxNodes raised is refused by the count of arrays and objects, before any depth is measured', async () => {
+			const result = await sanitiseGlb(nodeChainGlb(100_000), { maxNodes: 200_000 })
+			expect(rejectedOf(result).map((reason) => reason.limit)).to.deep.equal(['maxJsonObjects'])
 		})
 
 		it('maxNodeDepth is the caller\'s to change: raised it takes a deeper file, lowered it refuses a shallower one', async () => {

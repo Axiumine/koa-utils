@@ -1,5 +1,7 @@
 import type { IGlbReason } from '../../files/IGlbSanitiseResult.mjs'
+import { countJsonObjects } from './countJsonObjects.mjs'
 import { exceedsJsonDepth } from './exceedsJsonDepth.mjs'
+import { limitReasons } from './glbReason.mjs'
 import { hasNonFiniteNumber } from './hasNonFiniteNumber.mjs'
 import { type IJsonObject, isObject } from './jsonAccess.mjs'
 
@@ -38,17 +40,25 @@ function parse(text: string): { value: unknown } | null {
 
 /**
  * Decode the JSON chunk as strict UTF-8 and parse it. The result must be one JSON object, nested no deeper than 64
- * levels: the depth is measured on the text first, so a hostile chunk never becomes a deep structure in memory. No number
- * in it may be outside the range of a double (`1e400` parses as `Infinity`, which the Khronos validator cannot read and
- * which ends the host process), so every later stage sees finite numbers only.
+ * levels and holding no more than `maxObjects` objects and arrays in all: both are measured on the text first, so a hostile
+ * chunk never becomes a deep or a huge structure in memory (the count is `LIMIT_EXCEEDED` with `limit: 'maxJsonObjects'`).
+ * No number in it may be outside the range of a double (`1e400` parses as `Infinity`, which the Khronos validator cannot
+ * read and which ends the host process), so every later stage sees finite numbers only.
+ *
+ * @param chunk the bytes of the JSON chunk
+ * @param maxObjects the most objects and arrays the text may hold, from `IGlbPolicy.maxJsonObjects`
  */
-export function parseGlbJson(chunk: Uint8Array): IGlbJsonResult {
+export function parseGlbJson(chunk: Uint8Array, maxObjects: number): IGlbJsonResult {
 	const text = decode(chunk)
 	if (text === null) {
 		return invalid(NOT_JSON)
 	}
 	if (exceedsJsonDepth(text, MAX_JSON_DEPTH)) {
 		return invalid(`the JSON chunk is nested deeper than ${MAX_JSON_DEPTH} levels`)
+	}
+	const objects = countJsonObjects(text)
+	if (objects > maxObjects) {
+		return { json: null, reasons: limitReasons('maxJsonObjects', 'objects and arrays in the JSON chunk', objects, maxObjects) }
 	}
 	const parsed = parse(text)
 	if (parsed === null) {

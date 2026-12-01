@@ -43,6 +43,9 @@ const DEFAULT_ON: TPdfCategory[] = ['javaScript', 'actions', 'embeddedFiles', 'm
 
 const only = (...on: TPdfCategory[]) => Object.fromEntries(CATEGORIES.map((name) => [name, on.includes(name)]))
 
+// schemes of the addresses in the loaded fixture: keeps `javascript:` addr too → category tests see only what `strip` removes
+const FIXTURE_SCHEMES = ['http', 'https', 'mailto', 'javascript']
+
 const survivors = (dump: string, markers = PDF_MARKERS) => Object.keys(markers).filter((marker) => dump.includes(marker))
 
 const expected = (stripped: TPdfCategory[], markers = PDF_MARKERS) =>
@@ -51,8 +54,10 @@ const expected = (stripped: TPdfCategory[], markers = PDF_MARKERS) =>
 		.map(([marker]) => marker)
 
 describe('rewritePdf', () => {
-	const rewrite = async (bytes: Uint8Array, options: IReEncodePdfOptions = {}) =>
-		Buffer.from(await rewritePdf(bytes, resolvePdfOptions(options).strip))
+	const rewrite = async (bytes: Uint8Array, options: IReEncodePdfOptions = {}) => {
+		const { strip, linkSchemes } = resolvePdfOptions(options)
+		return Buffer.from(await rewritePdf(bytes, strip, linkSchemes))
+	}
 
 	const failure = async (run: Promise<unknown>) => {
 		try {
@@ -74,14 +79,14 @@ describe('rewritePdf', () => {
 	})
 
 	it('with every category off removes no marker', async () => {
-		const out = await rewrite(saveCopy(newLoadedPdf()), { strip: only() })
+		const out = await rewrite(saveCopy(newLoadedPdf()), { strip: only(), linkSchemes: FIXTURE_SCHEMES })
 
 		expect(survivors(dumpPdf(out))).to.deep.equal(Object.keys(PDF_MARKERS))
 	})
 
 	for (const category of CATEGORIES) {
 		it(`strip.${category} alone removes its own content and nothing else`, async () => {
-			const out = await rewrite(saveCopy(newLoadedPdf()), { strip: only(category) })
+			const out = await rewrite(saveCopy(newLoadedPdf()), { strip: only(category), linkSchemes: FIXTURE_SCHEMES })
 
 			expect(survivors(dumpPdf(out))).to.deep.equal(expected([category]))
 		})
@@ -248,10 +253,20 @@ describe('rewritePdf', () => {
 		expect(dumpPdf(chained)).to.include('/S/GoTo')
 	})
 
-	it('keeps a script address while strip.javaScript is off, as it keeps every link', async () => {
-		const dump = await rewriteAction(uriAction('javascript:SECRET-SCRIPT-URI'), { strip: { javaScript: false } })
+	// `javascript` not in default list → addr go even w/ javaScript off. Listed + javaScript off → stays
+	it('removes a script address while strip.javaScript is off, unless linkSchemes names javascript', async () => {
+		const off = { javaScript: false }
 
-		expect(dump).to.include('SECRET-SCRIPT-URI')
+		expect(await rewriteAction(uriAction('javascript:SECRET-SCRIPT-URI'), { strip: off })).to.not.include('SECRET-SCRIPT-URI')
+		expect(await rewriteAction(uriAction('javascript:SECRET-SCRIPT-URI'), { strip: off, linkSchemes: ['javascript'] })).to.include(
+			'SECRET-SCRIPT-URI'
+		)
+	})
+
+	it('SECURITY: removes a script address that linkSchemes names while strip.javaScript is on', async () => {
+		const dump = await rewriteAction(uriAction('javascript:SECRET-SCRIPT-URI'), { linkSchemes: ['javascript', 'https'] })
+
+		expect(dump).to.not.include('SECRET-SCRIPT-URI')
 	})
 
 	it('strip.links removes a script address with strip.javaScript off', async () => {
@@ -260,20 +275,14 @@ describe('rewritePdf', () => {
 		expect(dump).to.not.include('SECRET-SCRIPT-URI')
 	})
 
-	// other schemes stay on purpose for now (owner decision pending). Docs say so, spec pin it
-	const otherAddresses = [
+	// default list = web + mail. Other schemes: test/private/pdf/rewritePdf.linkSchemes.spec.mts
+	const webAddresses = [
 		'https://example.example/SECRET-ADDRESS',
+		'http://example.example/SECRET-ADDRESS',
 		'mailto:SECRET-ADDRESS@example.example',
-		'tel:SECRET-ADDRESS',
-		'file:///etc/SECRET-ADDRESS',
-		'file://attacker/share/SECRET-ADDRESS',
-		'\\\\attacker\\share\\SECRET-ADDRESS',
-		'smb://attacker/SECRET-ADDRESS',
-		'https://example.example/?u=javascript:SECRET-ADDRESS',
-		'javascript.example/SECRET-ADDRESS',
-		'xjavascript:SECRET-ADDRESS'
+		'https://example.example/?u=javascript:SECRET-ADDRESS'
 	]
-	for (const address of otherAddresses) {
+	for (const address of webAddresses) {
 		it(`keeps the address ${address} by default and removes it with strip.links`, async () => {
 			expect(await rewriteAction(uriAction(address))).to.include('SECRET-ADDRESS')
 			expect(await rewriteAction(uriAction(address), { strip: { links: true } })).to.not.include('SECRET-ADDRESS')
@@ -291,9 +300,10 @@ describe('rewritePdf', () => {
 		expect(dump).to.include('/S/GoTo')
 	})
 
-	it('keeps a URI action with no address, or one that is neither a string nor a name', async () => {
-		expect(await rewriteAction(() => ({ S: 'URI' }))).to.include('/S/URI')
-		expect(await rewriteAction(() => ({ S: 'URI', URI: 5 }))).to.include('/S/URI')
+	// no address = no scheme on the list → action go (opens nothing, nothing lost)
+	it('removes a URI action with no address, or one that is neither a string nor a name', async () => {
+		expect(await rewriteAction(() => ({ S: 'URI' }))).to.not.include('/S/URI')
+		expect(await rewriteAction(() => ({ S: 'URI', URI: 5 }))).to.not.include('/S/URI')
 	})
 
 	// type or address read as name or as string (fail-closed hardening), MuPDF answer 1 kind only → rule that read 1 kind is bypassed by the other
@@ -354,13 +364,15 @@ describe('rewritePdf', () => {
 			['URI', 'links']
 		]
 		for (const [type, category] of stringTypes) {
+			// web address on every action → URI action stays when `links` off (no address = removed by the list)
+			const action = (doc: PDFDocument) => ({
+				S: doc.newString(type),
+				X: doc.newString('SECRET-STRING-TYPE'),
+				URI: doc.newString('https://example.example/')
+			})
 			it(`SECURITY: strip.${category} removes a ${type} action that has a string for its type`, async () => {
-				const stripped = await rewriteAction((doc) => ({ S: doc.newString(type), X: doc.newString('SECRET-STRING-TYPE') }), {
-					strip: only(category as TPdfCategory)
-				})
-				const kept = await rewriteAction((doc) => ({ S: doc.newString(type), X: doc.newString('SECRET-STRING-TYPE') }), {
-					strip: only()
-				})
+				const stripped = await rewriteAction(action, { strip: only(category as TPdfCategory) })
+				const kept = await rewriteAction(action, { strip: only() })
 
 				expect(stripped).to.not.include('SECRET-STRING-TYPE')
 				expect(kept).to.include('SECRET-STRING-TYPE')
@@ -417,9 +429,14 @@ describe('rewritePdf', () => {
 		})
 	}
 
-	it('keeps a base-joined script address while strip.javaScript is off, and strip.links removes it', async () => {
-		expect(await rewriteBase('javascript', ':alert(1)', { strip: { javaScript: false } })).to.include('/S/URI')
-		expect(await rewriteBase('javascript', ':alert(1)', { strip: { javaScript: false, links: true } })).to.not.include('/S/URI')
+	it('keeps a base-joined script address only with javaScript off and javascript listed, and strip.links removes it', async () => {
+		const off = { javaScript: false }
+
+		expect(await rewriteBase('javascript', ':alert(1)', { strip: off })).to.not.include('/S/URI')
+		expect(await rewriteBase('javascript', ':alert(1)', { strip: off, linkSchemes: ['javascript'] })).to.include('/S/URI')
+		expect(await rewriteBase('javascript', ':alert(1)', { strip: { ...off, links: true }, linkSchemes: ['javascript'] })).to.not.include(
+			'/S/URI'
+		)
 	})
 
 	it('keeps a relative address after a web base by default, and strip.links removes it', async () => {
@@ -462,8 +479,9 @@ describe('rewritePdf', () => {
 
 	// obj 5 = 1 action w/ its address written inside, objs 6.. = alias `5 0 R` → walk of the objs visit the action once per alias
 	describe('an action that many objects of one reference each lead to', () => {
+		// web address → stays in the action, so every visit reads it again (an address off the list is cleared at the 1st visit)
 		const aliased = (aliases: number, length: number) => {
-			const extra: Record<number, string> = { 5: `<< /S /URI /URI (${'a'.repeat(length)}) >>` }
+			const extra: Record<number, string> = { 5: `<< /S /URI /URI (https://${'a'.repeat(length)}) >>` }
 			for (let at = 0; at < aliases; at++) extra[6 + at] = '5 0 R'
 			return newClassicPdf(baseObjects(extra))
 		}
@@ -1177,7 +1195,8 @@ describe('rewritePdf', () => {
 
 	// view of WASM memory → whole heap cloned out of the worker
 	it('answers bytes of its own, not a view into the memory of mupdf', async () => {
-		const out = await rewritePdf(saveCopy(newPlainPdf()), resolvePdfOptions({}).strip)
+		const { strip, linkSchemes } = resolvePdfOptions({})
+		const out = await rewritePdf(saveCopy(newPlainPdf()), strip, linkSchemes)
 
 		expect(out.buffer.byteLength).to.equal(out.byteLength)
 	})

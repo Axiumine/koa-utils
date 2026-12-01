@@ -1,9 +1,12 @@
-// createScriptUriCheck: does address of URI action run a script. Strings built as bytes → control chars stay as written.
-import { createScriptUriCheck } from '@private/pdf/createScriptUriCheck.mjs'
+// createUriCheck + scriptDecision: does address of URI action run a script. Strings built as bytes → control chars stay as written.
+import { createUriCheck, scriptDecision } from '@private/pdf/createScriptUriCheck.mjs'
 import { createValueCounter, type TCount } from '@private/pdf/createValueCounter.mjs'
 import { expect } from 'chai'
 import * as mupdf from 'mupdf'
 import sinon from 'sinon'
+
+// script half alone: prod joins it w/ scheme list in createUriRemovalCheck (1 read for both)
+const createScriptUriCheck = (base: mupdf.PDFObject, count: TCount) => createUriCheck(base, count, scriptDecision)
 
 describe('createScriptUriCheck', () => {
 	const doc = new mupdf.PDFDocument()
