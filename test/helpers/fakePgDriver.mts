@@ -20,6 +20,10 @@ export interface IScript {
 	end: 'ok' | 'reject' | typeof HANG
 	// client.connection: real pg always have connection.stream. 'none' → no connection member, 'no stream' → connection w/o stream
 	connection: 'stream' | 'no stream' | 'none'
+	// new Client(options): 'ok' | { error } → ctor throw it (real pg: unreadable sslrootcert → ENOENT out of ctor)
+	construct: 'ok' | { error: unknown }
+	// pool.connect() queue: 'ok' | 'timeout' → driver queue timer ran out, plain Error, no client built
+	queue: 'ok' | 'timeout'
 }
 
 interface IFakeClientRecord {
@@ -39,20 +43,84 @@ export interface IFakeWorld {
 	poolOptions: Record<string, unknown>[]
 	// statements clients were asked to run
 	statements: string[]
+	// calls of FakePool._pulseQueue
+	pulses: number
 }
 
 export function newWorld(script: Partial<IScript> = {}): IFakeWorld {
-	return { script: { connect: 'ok', timeZone: 'UTC', end: 'ok', connection: 'stream', ...script }, clients: [], poolOptions: [], statements: [] }
+	return {
+		script: { connect: 'ok', timeZone: 'UTC', end: 'ok', connection: 'stream', construct: 'ok', queue: 'ok', ...script },
+		clients: [],
+		poolOptions: [],
+		statements: [],
+		pulses: 0
+	}
 }
 
+// text of the plain Error pg-pool gives a request whose queue timer ran out. Spec of real driver pin it vs installed pg-pool
+export const DRIVER_QUEUE_TIMEOUT = 'timeout exceeded when trying to connect'
+
 type TConnectCallback = (error?: Error | null) => void
+type TPoolCallback = (error?: Error | null, client?: unknown, done?: () => void) => void
 type TClientClass = new (config: Record<string, unknown>) => { connect: (callback?: TConnectCallback) => unknown }
 
 export class FakePool extends EventEmitter {
 	readonly options: Record<string, unknown>
-	constructor(options: Record<string, unknown>) {
+	readonly world: IFakeWorld
+	constructor(options: Record<string, unknown>, world: IFakeWorld) {
 		super()
 		this.options = options
+		this.world = world
+	}
+
+	// model of pg-pool connect(): queue timer first (plain Error, async), then new Client(options) INSIDE connect → a ctor throw
+	// leaves connect sync, as newClient does. Promise form w/o callback, callback form (error, client, done) as pool.query use it
+	connect(): Promise<unknown>
+	connect(callback: TPoolCallback): undefined
+	connect(callback?: TPoolCallback): Promise<unknown> | undefined {
+		if (this.world.script.queue === 'timeout') {
+			const timeout = new Error(DRIVER_QUEUE_TIMEOUT)
+			if (callback === undefined) return Promise.reject(timeout)
+			queueMicrotask(() => {
+				callback(timeout)
+			})
+			return undefined
+		}
+		// same as pg-pool: `cb ? callback : promise`, request = PendingItem, newClient called sync inside connect
+		if (callback) {
+			this.newClient({ callback })
+			return undefined
+		}
+		let resolve: (client: unknown) => void = () => undefined
+		let reject: (error: Error) => void = () => undefined
+		const result = new Promise<unknown>((res, rej) => {
+			resolve = res
+			reject = rej
+		})
+		this.newClient({
+			callback: (error, client) => {
+				if (error) reject(error)
+				else resolve(client)
+			}
+		})
+		return result
+	}
+
+	// model of pg-pool newClient: client built FIRST (ctor throw leave sync, nothing registered), then connect → answer item.
+	// Item answered with (error, client, release), release = noop on failure
+	newClient(pendingItem: { callback: TPoolCallback; timedOut?: boolean }): void {
+		const Client = this.options['Client'] as TClientClass
+		const client = new Client(this.options)
+		client.connect((error) => {
+			if (pendingItem.timedOut) return
+			if (error) pendingItem.callback(error, undefined, () => undefined)
+			else pendingItem.callback(undefined, client, () => undefined)
+		})
+	}
+
+	// pg-pool call it when it drop a client. Fake only count the calls
+	_pulseQueue(): void {
+		this.world.pulses += 1
 	}
 
 	// what pool.connect() do with Client option: make client, connect it (promise form)
@@ -74,7 +142,7 @@ export class FakePool extends EventEmitter {
 export function fakeDriver(world: IFakeWorld): IDbDriver<FakePool> {
 	class Pool extends FakePool {
 		constructor(options: Record<string, unknown>) {
-			super(options)
+			super(options, world)
 			world.poolOptions.push(options)
 		}
 	}
@@ -84,6 +152,8 @@ export function fakeDriver(world: IFakeWorld): IDbDriver<FakePool> {
 		readonly connection?: { readonly stream?: { destroy(): unknown } }
 		constructor(options: Record<string, unknown>) {
 			super()
+			// throw before the client is recorded: a client that cannot be built never exists
+			if (world.script.construct !== 'ok') throw world.script.construct.error
 			this.record = { ended: 0, destroyed: 0, emitter: this, options }
 			world.clients.push(this.record)
 			const stream = {

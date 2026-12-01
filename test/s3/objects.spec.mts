@@ -7,11 +7,13 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
+import sinon from 'sinon'
 
 import { createS3Client } from '../../dist/s3/createS3Client.mjs'
 import { deleteObject } from '../../dist/s3/deleteObject.mjs'
 import { headObject } from '../../dist/s3/headObject.mjs'
 import { putObject } from '../../dist/s3/putObject.mjs'
+import { captureUncaught } from '../helpers/captureUncaught.mjs'
 import { IFakeObject, IFakeS3, startFakeS3 } from '../helpers/fakeS3.mjs'
 
 type TReadArgs = [
@@ -24,6 +26,11 @@ type TReadArgs = [
 ]
 
 const untyped = (body: string): IFakeObject => ({ body: Buffer.from(body), contentType: undefined, cacheControl: undefined })
+
+// SDK own text, via console.warn, on every failed upload of a file stream. Spec pin it → drift check on SDK upgrade
+const STREAM_WARNING = 'An error was encountered in a non-retryable streaming request.'
+// 1 macrotask → every microtask of the SDK after our rejection has run
+const settled = () => new Promise<void>((resolve) => setImmediate(resolve))
 
 describe('s3 objects', () => {
 	let fake: IFakeS3
@@ -110,6 +117,7 @@ describe('s3 objects', () => {
 		let dir: string
 		let file: string
 		let small: string
+		let warn: sinon.SinonStub
 
 		// BIG > stream buffer (64 KiB) → stream not read to end on failure, fd stay open unless destroyed.
 		// BIG >= 2 MiB → SDK send Expect: 100-continue + own agent not kept alive → conn closed with answer.
@@ -120,11 +128,41 @@ describe('s3 objects', () => {
 			small = path.join(dir, 'small.bin')
 			writeFileSync(file, BIG)
 			writeFileSync(small, SMALL)
+			// SDK warn on failed stream upload → quiet output, assert where it matter
+			warn = sinon.stub(console, 'warn')
 		})
 
 		afterEach(() => {
+			sinon.restore()
 			rmSync(dir, { recursive: true, force: true })
 		})
+
+		// timers of 5000 ms only, others (SDK, server) pass through. Callback kept → run by hand, no 5 s wait
+		const graceTimers = () => {
+			const real = globalThis.setTimeout
+			const made: { run: () => void; timer: NodeJS.Timeout }[] = []
+			sinon.stub(globalThis, 'setTimeout').callsFake(((run: () => void, ms?: number) => {
+				const timer = real(run, ms)
+				if (ms === 5_000) made.push({ run, timer })
+				return timer
+			}) as typeof setTimeout)
+			return made
+		}
+
+		const listeners = (body: NodeJS.EventEmitter) => [body.listenerCount('error'), body.listenerCount('close')]
+		// stream the call destroyed: own listeners gone, ONE silent 'error' absorber stays on purpose (destroyQuietly).
+		// Was [0, 0] → destroyed stream still opening fail later (ENOENT), no listener → uncaught exception kill process
+		const ABSORBER_ONLY = [1, 0]
+
+		// destroyed stream still opening → fd closes later. Dir removed meanwhile → ENOENT, no listener → uncaught
+		const closed = async (body: ReturnType<typeof createReadStream>) => {
+			if (!body.closed) await once(body, 'close')
+		}
+
+		// service that take req, never answer, never read
+		const hang = () => {
+			fake.override = () => {}
+		}
 
 		// last read (0 bytes, EOF) held until release → fake answer comes before stream emit 'end'
 		const holdEof = () => {
@@ -155,6 +193,8 @@ describe('s3 objects', () => {
 
 			expect(err.$metadata?.httpStatusCode).to.equal(403)
 			expect(body.destroyed).to.equal(true)
+			await settled()
+			expect(warn.calledWith(STREAM_WARNING)).to.equal(true)
 		})
 
 		it('destroys the file stream when the connection is cut', async () => {
@@ -167,6 +207,8 @@ describe('s3 objects', () => {
 
 			expect(err).to.be.instanceOf(Error)
 			expect(body.destroyed).to.equal(true)
+			await settled()
+			expect(warn.calledWith(STREAM_WARNING)).to.equal(true)
 		})
 
 		it('SECURITY: closes the descriptor of the file after each failed upload', async () => {
@@ -180,6 +222,8 @@ describe('s3 objects', () => {
 			}
 
 			expect(bodies.map((body) => body.closed)).to.deep.equal([true, true, true, true, true])
+			await settled()
+			expect(warn.withArgs(STREAM_WARNING).callCount).to.equal(5)
 		})
 
 		it('SECURITY: does not destroy the stream of an upload that worked before it has ended', async () => {
@@ -238,9 +282,9 @@ describe('s3 objects', () => {
 			expect(body.readableEnded).to.equal(true)
 		})
 
-		it('leaves the stream of a worked upload to the caller when the connection closes with the answer', async () => {
-			// BIG → conn closed with answer, EOF read held → pipe broken → stream never end. Residual, documented → caller
-			// destroy it. Call must not: kept-alive conn need the stream end (test above)
+		it('does not destroy the stream of a worked upload at once when the connection closes with the answer', async () => {
+			// BIG → conn closed with answer, EOF read held → pipe broken → stream never end. Residual → call destroy it 5 s
+			// later (specs below). Not at once: kept-alive conn need the stream end (test above)
 			const { fs: heldFs, release } = holdEof()
 			const body = createReadStream(file, { fs: heldFs })
 
@@ -253,9 +297,9 @@ describe('s3 objects', () => {
 			expect(fake.objects.get('media/held-big')?.body.equals(BIG)).to.equal(true)
 		})
 
-		it('leaves the stream to the caller when a service answers 2xx before it read the body', async () => {
-			// BIG → Expect: 100-continue. 200 in place of 100 Continue → call succeed. Success → call must not destroy stream
-			// (caller own it). Read state of stream = SDK detail, never assert it
+		it('does not destroy the stream at once when a service answers 2xx before it read the body', async () => {
+			// BIG → Expect: 100-continue. 200 in place of 100 Continue → call succeed. Success → not destroyed at once, grace
+			// first (specs below). Read state of stream = SDK detail, never assert it
 			fake.override = (_req, res) => res.writeHead(200).end()
 			const body = createReadStream(file)
 
@@ -264,6 +308,314 @@ describe('s3 objects', () => {
 			expect(body.destroyed).to.equal(false)
 			body.destroy()
 			if (!body.closed) await once(body, 'close')
+		})
+
+		describe('a stream still open after the upload worked', () => {
+			it('is destroyed after 5 seconds, on a timer that does not keep the process alive', async () => {
+				// EOF read held → answer in, stream open. Timer callback run by hand, 5 s not waited
+				const made = graceTimers()
+				const { fs: heldFs, release } = holdEof()
+				const body = createReadStream(small, { fs: heldFs })
+
+				await putObject(client, { bucket: 'media', key: 'grace', body, contentType: 'application/octet-stream' })
+
+				expect(made).to.have.length(1)
+				expect(made[0]?.timer.hasRef()).to.equal(false)
+				expect(body.destroyed).to.equal(false)
+				made[0]?.run()
+				expect(body.destroyed).to.equal(true)
+				// timer destroy keep the silent absorber too: pending read of a destroyed stream can still fail later
+				expect(() => body.emit('error', new Error('late'))).to.not.throw()
+				clearTimeout(made[0]?.timer)
+				release()
+				if (!body.closed) await once(body, 'close')
+			})
+
+			it('has no listener of the call left on it', async () => {
+				const { fs: heldFs, release } = holdEof()
+				const body = createReadStream(small, { fs: heldFs })
+				const before = listeners(body)
+
+				await putObject(client, { bucket: 'media', key: 'quiet', body, contentType: 'application/octet-stream' })
+
+				expect(listeners(body)).to.deep.equal(before)
+				release()
+				if (!body.closed) await once(body, 'close')
+			})
+		})
+
+		it('sets no timer for a stream that has closed by the time the upload worked', async () => {
+			// answer 100 ms after the body ended → client stream ended + closed long before
+			const made = graceTimers()
+			fake.override = (req, res) => {
+				req.resume()
+				req.on('end', () => {
+					setTimeout(() => res.writeHead(200).end(), 100)
+				})
+			}
+			const body = createReadStream(small)
+
+			await putObject(client, { bucket: 'media', key: 'closed', body, contentType: 'application/octet-stream' })
+
+			expect(body.closed).to.equal(true)
+			expect(made).to.have.length(0)
+		})
+
+		it('sets no timer after a failed upload, the stream is destroyed at once', async () => {
+			const made = graceTimers()
+			refuseAll()
+			const body = createReadStream(file)
+
+			await failure(putObject(client, { bucket: 'media', key: 'refused', body, contentType: 'application/octet-stream' }))
+
+			expect(body.destroyed).to.equal(true)
+			expect(made).to.have.length(0)
+			await closed(body)
+		})
+
+		it('sets no timer for a string or bytes body', async () => {
+			const made = graceTimers()
+
+			await putObject(client, { bucket: 'media', key: 's', body: 'text', contentType: 'text/plain' })
+			await putObject(client, { bucket: 'media', key: 'b', body: new Uint8Array([1]), contentType: 'text/plain' })
+
+			expect(made).to.have.length(0)
+		})
+
+		describe('a stream that fails while the request runs', () => {
+			// err of stream itself, quick. Default socketTimeout 60 s → only the race can end it
+			const quick = async (body: ReturnType<typeof createReadStream>) => {
+				const started = Date.now()
+				const err = await failure(
+					putObject(client, { bucket: 'media', key: 'x', body, contentType: 'application/octet-stream' })
+				)
+				expect(Date.now() - started).to.be.lessThan(5_000)
+				expect(body.destroyed).to.equal(true)
+				expect(listeners(body)).to.deep.equal(ABSORBER_ONLY)
+				await closed(body)
+				return err as Error & { code?: string }
+			}
+
+			it('a file that does not exist: ENOENT of the stream, not a TimeoutError', async () => {
+				const err = await quick(createReadStream(path.join(dir, 'missing.bin')))
+
+				expect(err.code).to.equal('ENOENT')
+				expect(err.name).to.not.equal('TimeoutError')
+			})
+
+			it('a directory: EISDIR of the stream, and the SDK warns about the failed streaming request', async () => {
+				expect((await quick(createReadStream(dir))).code).to.equal('EISDIR')
+
+				// SDK warn when the stream fail during the call. Directory = deterministic. Missing file + abort specs leave it
+				// out: warn can land after the call rejected, timing not fixed
+				await settled()
+				expect(warn.calledWith(STREAM_WARNING)).to.equal(true)
+			})
+
+			it('a read error in the middle of the file: the very error the stream raised', async () => {
+				hang()
+				const injected = Object.assign(new Error('EIO: injected read error'), { code: 'EIO' })
+				let reads = 0
+				const brokenFs = {
+					open: fs.open,
+					close: fs.close,
+					read: (...[fd, buffer, offset, length, position, callback]: TReadArgs) => {
+						if (++reads === 2) callback(injected, 0, buffer)
+						else fs.read(fd, buffer, offset, length, position, callback)
+					}
+				}
+
+				// SMALL → 5 reads of 64 KiB, the 2nd one fails. BIG → Expect: 100-continue, no read for ~1 s
+				const err = await quick(createReadStream(small, { fs: brokenFs }))
+
+				expect(err).to.equal(injected)
+			})
+
+			it('a stream destroyed in the middle of the upload without an error: an Error that says so', async () => {
+				hang()
+				// 2nd read of SMALL held 300 ms → stream mid-file at 50 ms. BIG fit the socket buffers → stream ended already, race
+				// has nothing to catch. destroy during a pending read → 'close' only when the read is back
+				let reads = 0
+				const slowFs = {
+					open: fs.open,
+					close: fs.close,
+					read: (...[fd, buffer, offset, length, position, callback]: TReadArgs) => {
+						if (++reads === 2) setTimeout(() => fs.read(fd, buffer, offset, length, position, callback), 300)
+						else fs.read(fd, buffer, offset, length, position, callback)
+					}
+				}
+				const body = createReadStream(small, { fs: slowFs })
+				setTimeout(() => body.destroy(), 50)
+
+				const err = await quick(body)
+
+				expect(err.message).to.equal('The file stream was closed before it was read to its end')
+			})
+
+			it('no rejection is left unhandled when the request is aborted behind the call', async () => {
+				const unhandled: unknown[] = []
+				const record = (reason: unknown) => unhandled.push(reason)
+				process.on('unhandledRejection', record)
+
+				try {
+					await quick(createReadStream(path.join(dir, 'missing.bin')))
+					await settled()
+					await settled()
+				} finally {
+					process.off('unhandledRejection', record)
+				}
+
+				expect(unhandled).to.deep.equal([])
+			})
+		})
+
+		describe('a stream that cannot be used', () => {
+			it('a stream destroyed before the call: refused at once with nothing sent', async () => {
+				const body = createReadStream(file)
+				body.destroy()
+
+				const err = await failure(
+					putObject(client, { bucket: 'media', key: 'x', body, contentType: 'application/octet-stream' })
+				)
+
+				expect(err.message).to.equal('The file stream was destroyed or read to its end before the call')
+				expect(fake.requests).to.deep.equal([])
+				await closed(body)
+			})
+
+			it('the stream of a failed upload given again: refused at once, only the first call sent a request', async () => {
+				refuseAll()
+				const body = createReadStream(file)
+				await failure(putObject(client, { bucket: 'media', key: 'x', body, contentType: 'application/octet-stream' }))
+
+				const started = Date.now()
+				const err = await failure(
+					putObject(client, { bucket: 'media', key: 'x', body, contentType: 'application/octet-stream' })
+				)
+
+				expect(err.message).to.equal('The file stream was destroyed or read to its end before the call')
+				expect(Date.now() - started).to.be.lessThan(1_000)
+				expect(fake.requests).to.have.length(1)
+				await closed(body)
+			})
+		})
+
+		describe('a file stream that is still opening when the call fails', () => {
+			// open of the file held 100 ms, then ENOENT. Call fail first (abort / bad timeoutMs) → destroy hit a stream that is
+			// still opening → ENOENT come AFTER the call rejected, own listeners long off. No listener = uncaught exception.
+			// Without the delay the open race the 1 ms deadline → which one win is timing
+			const lateMissing = () => {
+				const slowFs = {
+					open: ((target, flags, mode, callback) => {
+						setTimeout(() => fs.open(target, flags, mode, callback), 100)
+					}) as typeof fs.open,
+					close: fs.close,
+					read: fs.read
+				}
+				return createReadStream(path.join(dir, 'missing.bin'), { fs: slowFs })
+			}
+
+			// plain listener, not events.once: once() reject on 'error' and would add a listener itself
+			const closedPlain = (body: ReturnType<typeof createReadStream>) =>
+				new Promise<void>((resolve) => {
+					if (body.closed) resolve()
+					else body.once('close', () => resolve())
+				})
+
+			const cases: [string, { signal?: AbortSignal; timeoutMs?: number }, string][] = [
+				['a signal that is aborted already', { signal: AbortSignal.abort() }, 'AbortError'],
+				['timeoutMs of 1 ms', { timeoutMs: 1 }, 'AbortError'],
+				['a timeoutMs of 0', { timeoutMs: 0 }, 'TypeError'],
+				['a timeoutMs of NaN', { timeoutMs: Number.NaN }, 'TypeError']
+			]
+			for (const [name, limits, errorName] of cases) {
+				it(`${name}: the call rejects, and the ENOENT the stream raises afterwards is dropped, not an uncaught exception`, async () => {
+					hang()
+					const body = lateMissing()
+					const probe = captureUncaught()
+
+					try {
+						const err = await failure(
+							putObject(client, { bucket: 'media', key: 'x', body, contentType: 'application/octet-stream', ...limits })
+						)
+						expect(err.name).to.equal(errorName)
+						// call is over, stream not failed yet → the late error is what is tested
+						expect(body.errored).to.equal(null)
+						await closedPlain(body)
+						await settled()
+					} finally {
+						probe.restore()
+					}
+
+					expect((body.errored as NodeJS.ErrnoException).code).to.equal('ENOENT')
+					expect(probe.errors).to.deep.equal([])
+					expect(body.destroyed).to.equal(true)
+				})
+			}
+		})
+
+		describe('signal and timeoutMs with a file stream', () => {
+			const failedUpload = async (limits: { signal?: AbortSignal; timeoutMs?: number }, body = createReadStream(file)) => {
+				const err = await failure(
+					putObject(client, { bucket: 'media', key: 'x', body, contentType: 'application/octet-stream', ...limits })
+				)
+				expect(body.destroyed).to.equal(true)
+				expect(listeners(body)).to.deep.equal(ABSORBER_ONLY)
+				await closed(body)
+				return err as Error & { cause?: unknown }
+			}
+
+			it('timeoutMs ends an upload that gets no answer: AbortError, and the stream is destroyed', async () => {
+				hang()
+
+				const err = await failedUpload({ timeoutMs: 150 })
+
+				expect(err.name).to.equal('AbortError')
+				expect((err.cause as Error).name).to.equal('TimeoutError')
+			})
+
+			it('signal ends an upload that gets no answer: AbortError with the reason, and the stream is destroyed', async () => {
+				hang()
+				const reason = new Error('caller gave up')
+				const caller = new AbortController()
+				setTimeout(() => caller.abort(reason), 50)
+
+				const err = await failedUpload({ signal: caller.signal })
+
+				expect(err.name).to.equal('AbortError')
+				expect(err.cause).to.equal(reason)
+			})
+
+			it('a signal that is aborted already: AbortError, nothing sent, the stream is destroyed', async () => {
+				const err = await failedUpload({ signal: AbortSignal.abort() })
+
+				expect(err.name).to.equal('AbortError')
+				expect(fake.requests).to.deep.equal([])
+			})
+
+			it('a timeoutMs that is not valid: TypeError, nothing sent, the stream is destroyed', async () => {
+				const err = await failedUpload({ timeoutMs: 0 })
+
+				expect(err).to.be.instanceOf(TypeError)
+				expect(err.message).to.equal('Invalid timeoutMs: expected a whole number from 1 to 2147483647')
+				expect(fake.requests).to.deep.equal([])
+			})
+
+			it('a worked upload inside the deadline stores the whole file', async () => {
+				const body = createReadStream(small)
+
+				await putObject(client, {
+					bucket: 'media',
+					key: 'in-time',
+					body,
+					contentType: 'application/octet-stream',
+					signal: new AbortController().signal,
+					timeoutMs: 10_000
+				})
+
+				expect(fake.objects.get('media/in-time')?.body.equals(SMALL)).to.equal(true)
+				if (!body.closed) await once(body, 'close')
+			})
 		})
 	})
 

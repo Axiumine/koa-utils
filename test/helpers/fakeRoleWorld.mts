@@ -102,6 +102,9 @@ function heldAnswer(
 	return answerOf((catalog.held ?? new Map<string, THeldAnswer>()).get(heldKey(kind, object, privilege)))
 }
 
+// assertRole bind schema + table as quoted identifiers ("Sales"."Orders"). Model key = plain spelling, case kept → strip the quotes once
+const unquoted = (value: unknown): string => String(value).replaceAll('"', '')
+
 // answer per kind of statement. values = what the call bound
 const ANSWERS: Record<TRoleStatementKind, (catalog: IFakeCatalog, values: readonly unknown[]) => TAnswer> = {
 	identity: (catalog) => ({ rows: [identityRow(catalog)] }),
@@ -110,9 +113,9 @@ const ANSWERS: Record<TRoleStatementKind, (catalog: IFakeCatalog, values: readon
 	columns: (catalog, values) => ({
 		rows: catalog.columnsHeld ? catalog.columnsHeld(values) : (values[2] as string[]).map((name) => ({ name, held: true }))
 	}),
-	schema: (catalog, values) => heldAnswer(catalog, 'schema', String(values[0]), String(values[1])),
-	function: (catalog, values) => heldAnswer(catalog, 'function', `${String(values[0])}.${String(values[1])}`, 'EXECUTE'),
-	relation: (catalog, values) => heldAnswer(catalog, 'relation', String(values[0]), String(values[1]))
+	schema: (catalog, values) => heldAnswer(catalog, 'schema', unquoted(values[0]), String(values[1])),
+	function: (catalog, values) => heldAnswer(catalog, 'function', `${unquoted(values[0])}.${String(values[1])}`, 'EXECUTE'),
+	relation: (catalog, values) => heldAnswer(catalog, 'relation', unquoted(values[0]), String(values[1]))
 }
 
 function respondFrom(catalog: IFakeCatalog, call: ITxCall): TAnswer {

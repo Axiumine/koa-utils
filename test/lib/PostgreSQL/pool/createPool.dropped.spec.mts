@@ -138,17 +138,36 @@ describe('createPool: a driver Client that is no EventEmitter', () => {
 		})
 	}
 
-	it('gives the TypeError to the callback of pg-pool in the callback form too', async () => {
+	it('throws the TypeError out of the construction of the client in the callback form, as pg-pool newClient does, before any connect', () => {
+		// ctor guard → Client never exists → pg-pool never register it, never call on on it. Throw leave connect sync; checked pool turn it to rejection
 		const { calls, driver } = handWritten()
 		const { pool } = setup({}, { driver })
-		const error = await new Promise<unknown>((resolve) => {
-			pool.checkoutWithCallback((failure) => {
-				resolve(failure)
-			})
-		})
-		expect(error).to.be.instanceOf(TypeError)
-		expect(calls.connect).to.equal(0)
+		expect(() => {
+			pool.checkoutWithCallback(() => undefined)
+		}).to.throw(TypeError, MESSAGE)
+		expect(calls).to.deep.equal({ connect: 0, end: 0, on: 0 })
 	})
+
+	for (const [name, membersOf] of partials) {
+		it(`rejects pool.connect() with the TypeError, and with it in the callback form, for a Client with ${name}`, async () => {
+			const { calls, driver } = handWritten(membersOf)
+			const { pool, counts, log } = setup({}, { driver })
+			const caught = await settled(pool.connect())
+			expect(caught).to.be.instanceOf(TypeError)
+			expect((caught as TypeError).message).to.equal(MESSAGE)
+			const viaCallback = await new Promise<unknown>((resolve) => {
+				pool.connect((error) => {
+					resolve(error)
+				})
+			})
+			expect(viaCallback).to.be.instanceOf(TypeError)
+			expect((viaCallback as TypeError).message).to.equal(MESSAGE)
+			// fault of a hand-written driver, not of the DB → no count, no log, no connect
+			expect(calls).to.deep.equal({ connect: 0, end: 0, on: 0 })
+			expect(counts).to.deep.equal([])
+			expect(log.calls).to.deep.equal([])
+		})
+	}
 
 	it('control: a Client with on and removeListener connects, and its listener is taken off afterwards', async () => {
 		const added: unknown[] = []

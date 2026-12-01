@@ -18,7 +18,8 @@ export interface IS3ClientOptions {
 	connectionTimeout?: number | undefined
 	/**
 	 * milliseconds a connection may stay silent, while sending, waiting or receiving. Default 60 000. It counts silence, not
-	 * the whole transfer: a peer that trickles the bytes it sends, the body of a download most of all, keeps the call open
+	 * the whole transfer: a peer that trickles the bytes it sends, the body of a download most of all, keeps the call open.
+	 * `timeoutMs` of a call bounds the whole call
 	 */
 	socketTimeout?: number | undefined
 }
@@ -47,10 +48,10 @@ const KNOWN_OPTIONS: Record<keyof IS3ClientOptions, true> = {
  * silent service fails it after one `socketTimeout`.
  *
  * Nothing here limits the time of a whole call: a service that trickles the bytes it sends (the body of a download,
- * `getObjectToFile`: the size of the object bounds it, not the time) is never silent for `socketTimeout`, and the
- * functions of this package take no `AbortSignal`. An upload is bounded by the size of its body: a service that reads it
- * slowly leaves the sender silent and the call times out. docs/code/s3.md shows how to give the requests of a client an
- * `AbortSignal`.
+ * `getObjectToFile`: the size of the object bounds it, not the time) is never silent for `socketTimeout`. The deadline of a
+ * whole call is a field of its input: `putObject`, `headObject`, `deleteObject` and `getObjectToFile` take `timeoutMs` and
+ * `signal`. An upload is bounded by the size of its body: a service that reads it slowly leaves the sender silent and the
+ * call times out.
  *
  * The options are a closed set: no other setting of the SDK passes through, and a key that is not listed above (a
  * misspelt `forcePathstyle` or `socketTimout`, say) is refused instead of leaving the default in force without a word.

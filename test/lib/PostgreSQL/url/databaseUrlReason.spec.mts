@@ -64,6 +64,15 @@ describe('databaseUrlReason', () => {
 			[`postgres://${ROLE}@db.internal:5432/app_dev?${FULL}\u007f`, 'url_syntax'],
 			[`postgres://${ROLE}@db.internal\\@evil.example:5432/app_dev?${FULL}`, 'url_syntax'],
 			[` postgres://${ROLE}@db.internal:5432/app_dev?${FULL}`, 'url_syntax'],
+			// every shape poolUrlSecrets refuses as control char or edge space → already url_syntax here (hasForbiddenChar, code <= 0x20)
+			[`postgres://${ROLE}@db.internal:5432/app_dev?${FULL} `, 'url_syntax'],
+			[`\tpostgres://${ROLE}@db.internal:5432/app_dev?${FULL}`, 'url_syntax'],
+			[`postgres://${ROLE}@db.internal:5432/app_dev?${FULL}\r`, 'url_syntax'],
+			[`postgres://${ROLE}@db.internal:5432/app_dev?ssl\tmode=verify-full`, 'url_syntax'],
+			[`postgres://${ROLE}@db.internal:5432/app_dev?sslmode=verify-\nfull`, 'url_syntax'],
+			[`postgres://${ROLE}@db.internal:5432/app_dev?${FULL}\u0000`, 'url_syntax'],
+			[`postgres://${ROLE}@db.internal:5432/app_dev?${FULL}&${CA}\u001f`, 'url_syntax'],
+			[withPassword(ROLE, '100%', `db.internal:5432/app_dev?ssl\tmode=verify-full`), 'url_syntax'],
 			// unescaped @ in the password: host = part after the last @, still a valid URL
 			[withPassword(ROLE, 'p@ss', `db.internal:5432/app_dev?${FULL}`), 'ok'],
 			['', 'url_scheme']
@@ -77,6 +86,33 @@ describe('databaseUrlReason', () => {
 		it('refuses a user that is not a plain identifier (no percent-escape in the login)', () => {
 			expect(verdict(`postgres://app%5Frole@db.internal:5432/d?${FULL}`, true)).to.equal('url_user')
 			expect(verdict(`postgres://app role@db.internal:5432/d?${FULL}`, true)).to.equal('url_syntax')
+		})
+
+		it('answers url_syntax for a value that is not a primitive string, and does not throw or call toString', () => {
+			// before: String object + array read as a good URL → 'ok'; others → TypeError instead of a closed word
+			const good = `postgres://${ROLE}@db.internal:5432/app_dev?${FULL}`
+			let calls = 0
+			const values = [
+				undefined,
+				null,
+				42,
+				{},
+				Object(good),
+				Object(`postgres://${ROLE}:100%@db.internal:5432/app_dev?ssl\tmode=verify-full`),
+				new URL(good),
+				[good],
+				{
+					toString: () => {
+						calls += 1
+						return good
+					}
+				}
+			]
+			for (const value of values) {
+				expect(verdict(value as never), String(typeof value)).to.equal('url_syntax')
+			}
+			expect(calls).to.equal(0)
+			expect(verdict(good)).to.equal('ok')
 		})
 
 		it('accepts identifiers with digits, underscore and hyphen after the first character', () => {
@@ -198,7 +234,13 @@ describe('databaseUrlReason', () => {
 			`?${FULL}&sslrootcert=relative.crt`,
 			`?${FULL}&sslrootcert=/a/../etc/x`,
 			`?${FULL}&sslrootcert=/x&sslrootcert=/y`,
-			`?${FULL}&=1`
+			`?${FULL}&=1`,
+			// any % in the query: driver pre-encode a URL with a space or a bad % escape → %2F stay 3 chars for it, a slash for the check
+			`?${FULL}&sslrootcert=%2Fetc%2Fca.crt`,
+			`?${FULL}&sslrootcert=/etc/ca%2Ecrt`,
+			`?${FULL}&sslrootcert=/etc/%`,
+			`?sslrootcert=%2Fetc%2Fca.crt&${FULL}`,
+			`?${FULL}&sslmode=%76erify-full`
 		]
 		for (const query of refused) {
 			it(`refuses ${query}`, () => {
@@ -209,6 +251,12 @@ describe('databaseUrlReason', () => {
 		it('accepts sslmode and an absolute sslrootcert, in either order', () => {
 			expect(verdict(`${base}?${FULL}&${CA}`)).to.equal('ok')
 			expect(verdict(`${base}?${CA}&${FULL}`)).to.equal('ok')
+		})
+
+		it('a % in the password, and not in the query, does not matter: only the query is read for it', () => {
+			// password 100% = bad escape → driver pre-encode the whole URL. Query has no % → both read the same value
+			const url = withPassword(ROLE, '100%', `db.internal:5432/app_dev?${FULL}&${CA}`)
+			expect(verdict(url)).to.equal('ok')
 		})
 
 		it('checks a query before the TLS rule', () => {

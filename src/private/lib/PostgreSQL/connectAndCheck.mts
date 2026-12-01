@@ -4,6 +4,7 @@ import { REQUIRED_SESSION_TIME_ZONE } from '@lib/PostgreSQL/pool/REQUIRED_SESSIO
 import { errorCodeOf } from './errorCodeOf.mjs'
 import type { IClientShape } from './IClientShape.mjs'
 import type { IConnectSettings } from './IConnectSettings.mjs'
+import { reportConnectFailure } from './reportConnectFailure.mjs'
 import { watchClientErrors } from './watchClientErrors.mjs'
 
 /** The error a failure of the connect, the login or the check is reported as. */
@@ -50,11 +51,7 @@ export async function connectAndCheck(
 		await Promise.race([work, deadline, watch.dropped])
 	} catch (error) {
 		const failure = connectErrorOf(error)
-		settings.count('db_pool_connect_failures_total')
-		settings.logger.warn('database connection refused', {
-			reason: failure.reason,
-			...(failure.code === undefined ? {} : { errorCode: failure.code })
-		})
+		reportConnectFailure(failure, 'db_pool_connect_failures_total', settings)
 		// The client is of no use: it is ended and its socket is destroyed. The end is not awaited: on a socket that never
 		// answers it may not settle, and the caller is waiting for this rejection. The destroy is what the driver's own
 		// connect timeout does: the end of a client that is still connecting only sends the FIN, and a peer that never

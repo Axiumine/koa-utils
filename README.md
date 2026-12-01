@@ -248,7 +248,7 @@ const client = createS3Client({ endpoint, region: 'auto', accessKeyId, secretAcc
 const url = await presignPutUrl(client, { bucket, key, contentType: 'model/gltf-binary', contentLength, expiresIn: 600 })
 ```
 
-Also `s3/putObject`, `s3/headObject`, `s3/getObjectToFile` (stops past `maxBytes`) and `s3/deleteObject`. Peers: `@aws-sdk/client-s3`, plus `@aws-sdk/s3-request-presigner` for presigned URLs. Reference and security notes: [docs/code/s3.md](https://github.com/Axiumine/koa-utils/blob/main/docs/code/s3.md).
+Also `s3/putObject`, `s3/headObject`, `s3/getObjectToFile` (stops past `maxBytes`) and `s3/deleteObject`; each of these four takes `timeoutMs` and `signal` to bound a whole call. Peers: `@aws-sdk/client-s3`, plus `@aws-sdk/s3-request-presigner` for presigned URLs. Reference and security notes: [docs/code/s3.md](https://github.com/Axiumine/koa-utils/blob/main/docs/code/s3.md).
 
 ### Email
 

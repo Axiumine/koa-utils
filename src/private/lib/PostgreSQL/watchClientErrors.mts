@@ -1,3 +1,4 @@
+import { assertEmitter } from './assertEmitter.mjs'
 import type { IClientShape } from './IClientShape.mjs'
 import type { IClientWatch } from './IClientWatch.mjs'
 
@@ -8,15 +9,14 @@ import type { IClientWatch } from './IClientWatch.mjs'
  * event) and, with no listener, Node throws the event and the process ends. This listener closes that window: the event
  * rejects `dropped`, which the connect races against its work. The caller calls `stop` when the race is over.
  *
- * Throws a `TypeError` for a client that has no `on` or no `removeListener` (not an `EventEmitter`). Both are checked
- * before either is called, so that nothing is attached that cannot be taken off again, and the caller (which has not
- * started a timer or a connect yet) fails with this error and not with a bare `client.removeListener is not a function`
- * after a live connection was made.
+ * Throws a `TypeError` for a client that has no `on` or no `removeListener` (not an `EventEmitter`), through
+ * `assertEmitter`. Both are checked before either is called, so that nothing is attached that cannot be taken off again,
+ * and the caller (which has not started a timer or a connect yet) fails with this error and not with a bare
+ * `client.removeListener is not a function` after a live connection was made. The checked client makes the same check in
+ * its constructor, so a pool made by `createPool` meets it before any connect.
  */
 export function watchClientErrors(client: Pick<IClientShape, 'on' | 'removeListener'>): IClientWatch {
-	if (typeof client.on !== 'function' || typeof client.removeListener !== 'function') {
-		throw new TypeError('the Client of the driver must be an EventEmitter: it needs on and removeListener')
-	}
+	assertEmitter(client)
 	let fail!: (error: Error) => void
 	const dropped = new Promise<never>((_, reject) => {
 		fail = reject

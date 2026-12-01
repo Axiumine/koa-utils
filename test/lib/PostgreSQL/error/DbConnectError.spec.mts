@@ -3,8 +3,9 @@ import { DbConnectError } from '@lib/PostgreSQL/error/DbConnectError.mjs'
 import { expect } from 'chai'
 
 describe('DbConnectError', () => {
-	it('DB_CONNECT_REASONS holds the four closed reasons, in order', () => {
-		expect([...DB_CONNECT_REASONS]).to.deep.equal(['URL_INVALID', 'CONNECT_TIMEOUT', 'CONNECT_FAILED', 'TIMEZONE_NOT_UTC'])
+	it('DB_CONNECT_REASONS holds the five closed reasons, in order, the newest last', () => {
+		// order pinned: a reason inserted in the middle shift every consumer that index the list
+		expect([...DB_CONNECT_REASONS]).to.deep.equal(['URL_INVALID', 'CONNECT_TIMEOUT', 'CONNECT_FAILED', 'TIMEZONE_NOT_UTC', 'CHECKOUT_TIMEOUT'])
 	})
 
 	for (const reason of DB_CONNECT_REASONS) {

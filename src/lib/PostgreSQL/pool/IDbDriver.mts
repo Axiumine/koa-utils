@@ -7,11 +7,9 @@ import type { IPoolEvents } from '@lib/PostgreSQL/pool/IPoolEvents.mjs'
  * the real module is the check that the shapes are right.
  *
  * `Client` must be an `EventEmitter` like the one of node-postgres (it needs `on` and `removeListener`): `createPool`
- * listens to the `error` event of a client while it connects, and pg-pool itself calls both on every client. A client
- * that lacks either of them is not supported under node-postgres's `Pool`: with no `on`, pg-pool throws
- * `client.on is not a function` in its connect callback (an unhandled rejection, and the checkout does not settle). The
- * `TypeError` of `createPool`, raised before a timer or a connect is started, is the rejection of the checkout only when
- * the pool does not call the missing method itself, such as a client with `on` but no `removeListener`.
+ * listens to the `error` event of a client while it connects, and pg-pool itself calls both on every client. The
+ * constructor of the checked client refuses a client that lacks either of them with a `TypeError`, before pg-pool
+ * registers it, and the pool hands that to the caller of `connect()` as a rejection.
  */
 export interface IDbDriver<TPool extends IPoolEvents = IPoolEvents> {
 	readonly Client: new (config: never) => unknown
