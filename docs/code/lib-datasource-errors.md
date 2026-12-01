@@ -97,7 +97,7 @@ Enum of MongoDB server error codes. `11000` is the standard MongoDB duplicate-ke
 
 **Signature:**
 ```ts
-export function throwIfMongoErr(e: IMongoDBError)
+export function throwIfMongoErr(e: unknown)
 ```
 
 Inspects a MongoDB error and throws a mapped `GraphQLError` for the two recognized cases; otherwise it returns normally (`undefined`) without throwing, letting the caller decide what to do next (see `throwMongoDBErrors` below, which falls back to a generic 500 in that case).
@@ -106,13 +106,15 @@ Inspects a MongoDB error and throws a mapped `GraphQLError` for the two recogniz
 - Else if `e.message.startsWith('[Validator]')`, it throws `throwErrorWrongUserInput(e.message.replace('[Validator]', '').trim())` → **400 Bad Request**, with the `[Validator]` prefix stripped from the message.
 - Else: returns without throwing.
 
+`e` is typed `unknown` and read defensively, because a `catch` can receive any value. `undefined`, `null`, a string, a number or a plain object that carries neither field matches no case and returns normally, so the caller reports it and answers 500; a `message` that is not a string never matches `[Validator]`. Through 11.0.0 the parameter was typed `IMongoDBError` and such a value raised a raw `TypeError` (`Cannot read properties of undefined (reading 'errorResponse')`) out of the `catch` block. A real `IMongoDBError` is handled exactly as before.
+
 **Parameters:**
 
 | Name | Type | Description |
 |---|---|---|
-| e | IMongoDBError | The caught MongoDB/Mongoose error |
+| e | `unknown` | The caught value: normally a MongoDB/Mongoose error (see `IMongoDBError` for the shape that is read), but any value is accepted |
 
-**Returns:** `void` — only when the error matches neither recognized case (no throw).
+**Returns:** `void` — only when the value matches neither recognized case (no throw).
 
 **Throws:**
 - `409 Conflict` (via `throwConflictError` → `throwAlreadyTakenError`) — on `DuplicateKeyError` (code `11000`), checked at both `e.errorResponse.code` and `e.parent.errorResponse.code`.
@@ -137,11 +139,13 @@ export const throwMongoDBErrors = (e: IMongoDBError): never => {
 
 Top-level MongoDB error handler for mutation `catch` blocks. First delegates to `throwIfMongoErr(e)`, which throws for `DuplicateKeyError` (409) and `[Validator]`-prefixed messages (400). If `throwIfMongoErr` returns normally (unrecognized error), this function reports the error to Sentry via `Sentry.captureException(e)` and then throws `throwInternalError()` — **500 Internal Server Error**. The `-> never` return type reflects that this function always throws.
 
+`e` is typed `IMongoDBError`, and callers write `throwMongoDBErrors(e as IMongoDBError)` in their `catch`. At runtime a value that is not an error, such as `undefined`, `null` or a string, passes the cast: it is reported to Sentry and answered with the generic 500, instead of raising a `TypeError` out of `throwIfMongoErr` before the report (through 11.0.0). There is no `GraphQLError` branch here: a `GraphQLError` that reaches this function is answered with the generic 500 like any other value (`tryCatchRethrow` is the function that re-throws a `GraphQLError` with its own status).
+
 **Parameters:**
 
 | Name | Type | Description |
 |---|---|---|
-| e | IMongoDBError | The caught MongoDB/Mongoose error |
+| e | IMongoDBError | The caught MongoDB/Mongoose error. Any other caught value passes the cast at runtime and gets the generic 500 |
 
 **Returns:** `never` — always throws.
 

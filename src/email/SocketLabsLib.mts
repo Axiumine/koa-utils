@@ -8,7 +8,7 @@ import {
 	standaloneHeader
 } from '@private/email/htmlFrame.mjs'
 import type { IEmailContent } from '@private/email/IEmailContent.mjs'
-import { confirmationLink, httpLinkBase } from '@private/email/messageParts.mjs'
+import { confirmationLink } from '@private/email/messageParts.mjs'
 import * as notice from '@private/email/noticeMessages.mjs'
 import { orFalse } from '@private/email/orFalse.mjs'
 import * as reset from '@private/email/resetMessages.mjs'
@@ -138,7 +138,7 @@ export class SocketLabsLib {
 	 */
 
 	async sendEmailChangeVerify(emailTo: string, hash: string, name: string = '') {
-		const link = `${httpLinkBase(this.linkBase)}/check/verify-change-email/${encodeURI(emailTo)}/${hash}`
+		const link = confirmationLink(this.linkBase, '/check/verify-change-email', emailTo, hash)
 		return await this.sendTemplate(emailTo, account.changeVerifyMessage(this.platformName, link, name))
 	}
 

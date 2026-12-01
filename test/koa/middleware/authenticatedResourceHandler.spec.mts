@@ -8,11 +8,23 @@ import { restoreIntrospectionCode, saveIntrospectionCode } from '../../helpers/i
 import { restoreNodeEnv, saveNodeEnv } from '../../helpers/nodeEnv.mjs'
 
 const VALID_UUID = '11111111-1111-4111-8111-111111111111'
+const USER_ID = '507f1f77bcf86cd799439011'
+const STAMP = `s${'1a2b'.repeat(8)}`
+const REVOKE_MARK = `r${'9f8e'.repeat(8)}`
+
+// ctx as koa give it to the middleware; state.user read back after the call
+function makeCtx(extraHeaders: Record<string, string> = {}) {
+	return { request: { header: { authorization: `Bearer access:${VALID_UUID}`, ...extraHeaders } }, state: {} } as never
+}
+const userOf = (ctx: unknown) => (ctx as { state: { user?: { id: { toHexString(): string }; stamp?: string } } }).state.user
 
 describe('authenticatedResourceHandler', () => {
 	let savedEnv: string | undefined
+	// mark of the user: default null (no mark yet) → legacy hashes below stay valid. Specs of the stamp rule set their own.
+	let getStub: sinon.SinonStub
 
 	beforeEach(() => {
+		getStub = sinon.stub(RedisMod.redisClient, 'get').resolves(null)
 		savedEnv = saveNodeEnv()
 		// Bypass env-gated since 6.0.0. Mocha set no NODE_ENV → gate refuse → every
 		// introspection spec below assert nothing unless env pinned to an allowed value.
@@ -203,5 +215,228 @@ describe('authenticatedResourceHandler', () => {
 		} finally {
 			restoreIntrospectionCode(savedCode)
 		}
+	})
+
+	describe('SECURITY: a session hash without a usable user id fails closed', () => {
+		// Hash without `id` → new Types.ObjectId(undefined) mint random id → request pass as user that exist
+		// nowhere. Consumer hSet on expired key recreate hash without TTL → expired token authenticate for ever.
+		// Non-hex id → BSONError → 500 not 498.
+		const BAD_IDS: Array<[string, Record<string, string>]> = [
+			['no id field', { role: 'admin' }],
+			['empty id', { id: '', role: 'admin' }],
+			['non-hex id', { id: 'zzz' }],
+			['24 chars, not all hex', { id: '507f1f77bcf86cd79943901g' }],
+			['12 chars (raw bytes on bson 6 and older)', { id: 'abcdefghijkl' }],
+			['23 hex digits', { id: '507f1f77bcf86cd79943901' }],
+			['25 hex digits', { id: '507f1f77bcf86cd7994390111' }],
+			['hex id with a trailing newline', { id: '507f1f77bcf86cd799439011\n' }],
+			['hex id with a leading space', { id: ' 507f1f77bcf86cd799439011' }]
+		]
+
+		for (const [label, hash] of BAD_IDS) {
+			it(`throws 498 and never calls next: ${label}`, async () => {
+				sinon.stub(RedisMod.redisClient, 'hGetAll').resolves(hash)
+				const mw = authenticatedResourceHandler()
+				const ctx = { request: { header: { authorization: `Bearer access:${VALID_UUID}` } }, state: {} } as never
+				let nextCalled = false
+				await expectGraphQLErrorAsync(
+					() => mw(ctx, async () => { nextCalled = true }),
+					498,
+					'Invalid Token',
+					'Access Token is expired or deleted by Admin.'
+				)
+				expect(nextCalled).to.equal(false)
+				expect((ctx as never as { state: { user?: unknown } }).state.user).to.be.undefined
+			})
+		}
+
+		it('still answers 403 for a disabled session without id (blocked check runs first)', async () => {
+			sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ disabled: 'true' })
+			const mw = authenticatedResourceHandler()
+			const ctx = { request: { header: { authorization: `Bearer access:${VALID_UUID}` } }, state: {} } as never
+			await expectGraphQLErrorAsync(() => mw(ctx, async () => undefined), 403, 'Forbidden')
+		})
+
+		it('still answers 403 for a deleted session with a malformed id', async () => {
+			sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ id: 'zzz', deleted: 'true' })
+			const mw = authenticatedResourceHandler()
+			const ctx = { request: { header: { authorization: `Bearer access:${VALID_UUID}` } }, state: {} } as never
+			await expectGraphQLErrorAsync(() => mw(ctx, async () => undefined), 403, 'Forbidden')
+		})
+
+		it('a matching introspection code does not rescue a session hash without id', async () => {
+			// Expired token + code → bypass by design. Hash that exist but carry no id is not "no session":
+			// refuse it, same 498, never pass a half-built session.
+			sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ role: 'admin' })
+			const savedCode = saveIntrospectionCode()
+			process.env['INTROSPECTION_CODE'] = 'secret123'
+			try {
+				const mw = authenticatedResourceHandler()
+				const ctx = {
+					request: { header: { authorization: `Bearer access:${VALID_UUID}`, 'x-introspectioncode': 'secret123' } },
+					state: {}
+				} as never
+				await expectGraphQLErrorAsync(() => mw(ctx, async () => undefined), 498, 'Invalid Token')
+			} finally {
+				restoreIntrospectionCode(savedCode)
+			}
+		})
+
+		it('accepts a mixed-case 24 hex id and hands over the same ObjectId', async () => {
+			sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ id: '507F1f77BCF86cd799439011', role: 'user' })
+			const mw = authenticatedResourceHandler()
+			const ctx = { request: { header: { authorization: `Bearer access:${VALID_UUID}` } }, state: {} } as never
+			let nextCalled = false
+			await mw(ctx, async () => { nextCalled = true })
+			expect(nextCalled).to.equal(true)
+			const user = (ctx as never as { state: { user: { id: { toHexString(): string }; role: string } } }).state.user
+			expect(user.id.toHexString()).to.equal('507f1f77bcf86cd799439011')
+			expect(user.role).to.equal('user')
+		})
+	})
+
+	describe('SECURITY: revocation, one GET of the user mark after the hash is read, blocked-checked and id-parsed', () => {
+		it('a stamped session whose stamp equals the mark passes, and ctx.state.user carries the stamp', async () => {
+			sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ id: USER_ID, stamp: STAMP })
+			getStub.resolves(STAMP)
+			const ctx = makeCtx()
+			let nextCalled = false
+
+			await authenticatedResourceHandler()(ctx, async () => { nextCalled = true })
+
+			expect(nextCalled).to.equal(true)
+			expect(userOf(ctx)?.stamp).to.equal(STAMP)
+		})
+
+		it('a revoke between login and now: stamp differs from the mark → 498, next never called, no user set', async () => {
+			// this spec fails when the stamp check is dropped from the handler (or from assertAccessStamp)
+			sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ id: USER_ID, stamp: STAMP })
+			getStub.resolves(REVOKE_MARK)
+			const ctx = makeCtx()
+			let nextCalled = false
+
+			await expectGraphQLErrorAsync(
+				() => authenticatedResourceHandler()(ctx, async () => { nextCalled = true }),
+				498,
+				'Invalid Token',
+				'Access Token is expired or deleted by Admin.'
+			)
+
+			expect(nextCalled).to.equal(false)
+			expect(userOf(ctx)).to.be.undefined
+		})
+
+		it('a lost mark fails closed for a stamped session: mark null → 498', async () => {
+			sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ id: USER_ID, stamp: STAMP })
+			getStub.resolves(null)
+
+			await expectGraphQLErrorAsync(() => authenticatedResourceHandler()(makeCtx(), async () => undefined), 498, 'Invalid Token')
+		})
+
+		it('a legacy session (no stamp field) passes while the mark is absent or a seed, and dies at the first revoke', async () => {
+			sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ id: USER_ID })
+			for (const mark of [null, STAMP]) {
+				getStub.resolves(mark)
+				const ctx = makeCtx()
+				await authenticatedResourceHandler()(ctx, async () => undefined)
+				expect(userOf(ctx)?.stamp, 'a legacy session gets no stamp invented').to.equal(undefined)
+			}
+
+			getStub.resolves(REVOKE_MARK)
+			await expectGraphQLErrorAsync(() => authenticatedResourceHandler()(makeCtx(), async () => undefined), 498, 'Invalid Token')
+		})
+
+		it('the stale-session 498 is byte-identical to the expired-token 498: no oracle', async () => {
+			const hGetAll = sinon.stub(RedisMod.redisClient, 'hGetAll')
+			hGetAll.resolves({})
+			const expired = await expectGraphQLErrorAsync(
+				() => authenticatedResourceHandler()(makeCtx(), async () => undefined),
+				498,
+				'Invalid Token'
+			)
+			hGetAll.resolves({ id: USER_ID, stamp: STAMP })
+			getStub.resolves(REVOKE_MARK)
+
+			const stale = await expectGraphQLErrorAsync(() => authenticatedResourceHandler()(makeCtx(), async () => undefined), 498, 'Invalid Token')
+
+			expect(stale.message).to.equal(expired.message)
+			expect(stale.extensions).to.deep.equal(expired.extensions)
+		})
+
+		it('reads exactly one mark, of the user in the hash, after the hash: key <REDIS_KEY>stamp:<hex id>', async () => {
+			const savedKey = process.env['REDIS_KEY']
+			process.env['REDIS_KEY'] = 'chk:'
+			const hGetAll = sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ id: USER_ID.toUpperCase() })
+			try {
+				await authenticatedResourceHandler()(makeCtx(), async () => undefined)
+			} finally {
+				if (savedKey === undefined) delete process.env['REDIS_KEY']
+				else process.env['REDIS_KEY'] = savedKey
+			}
+
+			expect(getStub.calledOnceWithExactly(`chk:stamp:${USER_ID}`), 'lower-case hex of the parsed id').to.equal(true)
+			expect(hGetAll.calledBefore(getStub)).to.equal(true)
+		})
+
+		it('no mark is read when the hash is empty (498 or introspection), blocked (403) or has no usable id (498)', async () => {
+			const hGetAll = sinon.stub(RedisMod.redisClient, 'hGetAll')
+			const cases: Array<[Record<string, string>, number]> = [
+				[{}, 498],
+				[{ id: USER_ID, disabled: 'true' }, 403],
+				[{ id: USER_ID, deleted: 'true' }, 403],
+				[{ id: 'zzz' }, 498]
+			]
+			for (const [hash, status] of cases) {
+				hGetAll.resolves(hash)
+				const err = await expectGraphQLErrorAsync(() => authenticatedResourceHandler()(makeCtx(), async () => undefined), status, status === 403 ? 'Forbidden' : 'Invalid Token')
+				expect(err).to.exist
+			}
+
+			expect(getStub.called, 'blocked check and id parse come first; an empty hash never costs a GET').to.equal(false)
+		})
+
+		it('one handler instance reads the mark on every request: valid, then revoked → 498, then valid again', async () => {
+			// prod mount ONE handler for all req. Memo of mark in factory closure (per user, per process) keep revoked session alive → this spec fail on it.
+			const hGetAll = sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ id: USER_ID, stamp: STAMP })
+			const mw = authenticatedResourceHandler()
+
+			getStub.resolves(STAMP)
+			const first = makeCtx()
+			await mw(first, async () => undefined)
+			expect(userOf(first)?.stamp).to.equal(STAMP)
+
+			getStub.resolves(REVOKE_MARK)
+			const second = makeCtx()
+			let nextCalled = false
+			await expectGraphQLErrorAsync(() => mw(second, async () => { nextCalled = true }), 498, 'Invalid Token')
+			expect(nextCalled).to.equal(false)
+			expect(userOf(second)).to.be.undefined
+
+			getStub.resolves(STAMP)
+			const third = makeCtx()
+			await mw(third, async () => undefined)
+			expect(userOf(third)?.stamp).to.equal(STAMP)
+
+			expect(hGetAll.callCount).to.equal(3)
+			expect(getStub.callCount, 'one GET per request, never cached').to.equal(3)
+		})
+
+		it('a Redis failure on the mark read rejects: next never called, no user set', async () => {
+			sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ id: USER_ID, stamp: STAMP })
+			getStub.rejects(new Error('redis down'))
+			const ctx = makeCtx()
+			let nextCalled = false
+
+			let caught: unknown
+			try {
+				await authenticatedResourceHandler()(ctx, async () => { nextCalled = true })
+			} catch (e) {
+				caught = e
+			}
+
+			expect((caught as Error).message).to.equal('redis down')
+			expect(nextCalled).to.equal(false)
+			expect(userOf(ctx)).to.be.undefined
+		})
 	})
 })

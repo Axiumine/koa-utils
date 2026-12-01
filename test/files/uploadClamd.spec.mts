@@ -140,4 +140,17 @@ describe('virus scan against a clamd socket', () => {
 		expect((err as VirusScanError).viruses).to.deep.equal(['Eicar-Test-Signature'])
 		expect(readdirSync(dir)).to.include('eicar.com')
 	})
+
+	for (const transport of ['unix', 'tcp'] as const) {
+		it(`${transport}: a scan limit reported by clamd with AlertExceedsMax is refused as VIRUS_FOUND, name kept`, async () => {
+			// clamd.conf AlertExceedsMax yes → over MaxRecursion / MaxFileSize / MaxScanSize = "Heuristics.Limits.Exceeded.* FOUND". docs/code/files.md pin it.
+			await connect('Heuristics.Limits.Exceeded.MaxRecursion FOUND', transport, false)
+
+			const err = await refusal(() => uploadTempImage(upload(), { tempDir }))
+
+			expect((err as VirusScanError).code).to.equal('VIRUS_FOUND')
+			expect((err as VirusScanError).viruses).to.deep.equal(['Heuristics.Limits.Exceeded.MaxRecursion'])
+			expect(readdirSync(tempDir)).to.deep.equal([])
+		})
+	}
 })

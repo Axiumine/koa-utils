@@ -62,6 +62,13 @@ export interface IUserBaseSchema {
 	__v?: number
 }
 
+// Read before returning a `UserBase` document, or a query result, to a client:
+// - Nothing is hidden. `login.password` (bcrypt hash), `account.email.hash` (activation token) and `account.resetHash`
+//   (live reset token) have no `select: false`, and the schema has no `toJSON` / `toObject` transform. An unprojected
+//   `find()` / `findOne()` / `lean()`, and `JSON.stringify` of a document, carry all three. Project them out.
+// - No index is declared, and none is unique. Two parallel `signUp` calls for one address can both succeed, and every
+//   lookup by `login.email` scans the collection. The consumer creates the unique index.
+// Both points, with the projection and the `createIndex` call: docs/code/graphql-models.md.
 const UserBaseSchema: Schema<IUserBaseSchema> = new Schema(
 	{
 		login: {

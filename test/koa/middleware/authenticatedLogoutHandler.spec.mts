@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import Keygrip from 'keygrip'
 import sinon from 'sinon'
 import * as RedisMod from '../../../dist/dataSources/Redis.mjs'
+import { refreshTokenOptions } from '../../../dist/lib/tokenOptions.mjs'
 
 import { expectGraphQLErrorAsync } from '../../helpers/assertGraphQLError.mjs'
 import { restoreIntrospectionCode, saveIntrospectionCode } from '../../helpers/introspectionCode.mjs'
@@ -50,15 +51,34 @@ describe('authenticatedLogoutHandler', () => {
 		)
 	})
 
-	it('throws 412 NoAuthHeader when cookie present but authorization missing + no introspection', async () => {
+	it('accepts a cookie-only logout: no authorization header, refresh session handled, access token left unset', async () => {
+		// Header was mandatory (412) although code comment + docs + CHANGELOG call the access token
+		// optional → SPA with expired/lost access token could not log out, cookie never cleared.
+		const hGet = sinon.stub(RedisMod.redisClient, 'hGet').resolves('507f1f77bcf86cd799439011')
+		const mw = authenticatedLogoutHandler(keys)
+		const ctx = { request: { header: { cookie: VALID_COOKIE } }, state: {} } as never
+		let nextCalled = false
+		await mw(ctx, async () => { nextCalled = true })
+		expect(nextCalled).to.equal(true)
+		const state = (ctx as never as { state: { user: { refreshToken: string; accessToken?: string } } }).state
+		expect(state.user.refreshToken).to.equal(REDIS_REFRESH_KEY)
+		expect(state.user.accessToken).to.be.undefined
+		// only refresh lookup: no header → access branch skipped
+		expect(hGet.callCount).to.equal(1)
+	})
+
+	it('still verifies the refresh cookie when authorization is missing', async () => {
+		// Missing header must skip the access branch only, never the refresh check.
+		const hGet = sinon.stub(RedisMod.redisClient, 'hGet').resolves('uid')
 		const mw = authenticatedLogoutHandler(keys)
 		const ctx = { request: { header: { cookie: 'refresh_token=x' } }, state: {} } as never
 		await expectGraphQLErrorAsync(
 			() => mw(ctx, async () => undefined),
-			412,
-			'Precondition Failed',
-			'No authorization header.'
+			499,
+			'Token Required',
+			'Refresh Token Signature Required.'
 		)
+		expect(hGet.callCount).to.equal(0)
 	})
 
 	it('sets introspection=true and calls next when no cookie but introspection code present', async () => {
@@ -78,18 +98,22 @@ describe('authenticatedLogoutHandler', () => {
 		}
 	})
 
-	it('sets introspection=true and calls next when no authorization but introspection code present', async () => {
+	it('introspection code does not skip the refresh handling when the cookie is present and authorization is missing', async () => {
+		// Missing authorization used to set introspection=true → whole logout body skipped, session
+		// kept. Now only a missing cookie is tolerated by the code; cookie present → still handled.
 		const savedCode = saveIntrospectionCode()
 		process.env['INTROSPECTION_CODE'] = 'icode'
 		try {
+			const hGet = sinon.stub(RedisMod.redisClient, 'hGet').resolves('uid')
 			const mw = authenticatedLogoutHandler(keys)
 			const ctx = {
-				request: { header: { cookie: 'refresh_token=x', 'x-introspectioncode': 'icode' } },
+				request: { header: { cookie: VALID_COOKIE, 'x-introspectioncode': 'icode' } },
 				state: {}
 			} as never
-			let nextCalled = false
-			await mw(ctx, async () => { nextCalled = true })
-			expect(nextCalled).to.equal(true)
+			await mw(ctx, async () => undefined)
+			const state = (ctx as never as { state: { user: { refreshToken: string } } }).state
+			expect(state.user.refreshToken).to.equal(REDIS_REFRESH_KEY)
+			expect(hGet.callCount).to.equal(1)
 		} finally {
 			restoreIntrospectionCode(savedCode)
 		}
@@ -156,6 +180,66 @@ describe('authenticatedLogoutHandler', () => {
 		const state = (ctx as never as { state: { user: { refreshToken: string; accessToken: string } } }).state
 		expect(state.user.refreshToken).to.equal(REDIS_REFRESH_KEY)
 		expect(state.user.accessToken).to.equal(`access:${ACCESS_UUID}`)
+	})
+
+	it('keeps the state keys set by earlier middleware (request id, locale) and adds only user', async () => {
+		// ctx.state was replaced wholesale → every key set upstream vanished on logout routes only.
+		sinon.stub(RedisMod.redisClient, 'hGet').resolves('507f1f77bcf86cd799439011')
+		const mw = authenticatedLogoutHandler(keys)
+		const ctx = {
+			request: { header: { cookie: VALID_COOKIE, authorization: `Bearer access:${ACCESS_UUID}` } },
+			state: { requestId: 'req-42', locale: 'it' }
+		} as never
+		await mw(ctx, async () => undefined)
+		const state = (ctx as never as { state: Record<string, unknown> }).state
+		expect(state['requestId']).to.equal('req-42')
+		expect(state['locale']).to.equal('it')
+		expect(state['user']).to.deep.equal({ refreshToken: REDIS_REFRESH_KEY, accessToken: `access:${ACCESS_UUID}` })
+	})
+
+	it('keeps the state keys of earlier middleware on a cookie-only logout as well', async () => {
+		sinon.stub(RedisMod.redisClient, 'hGet').resolves('uid')
+		const mw = authenticatedLogoutHandler(keys)
+		const ctx = { request: { header: { cookie: VALID_COOKIE } }, state: { requestId: 'req-43' } } as never
+		await mw(ctx, async () => undefined)
+		const state = (ctx as never as { state: Record<string, unknown> }).state
+		expect(state['requestId']).to.equal('req-43')
+		expect(state['user']).to.deep.equal({ refreshToken: REDIS_REFRESH_KEY })
+	})
+
+	it('creates ctx.state when a hand-built context has none, as before the A-30 fix', async () => {
+		// Handler used to assign ctx.state wholesale → context without state worked. In-place
+		// ctx.state.user = … threw TypeError on it. Real Koa ctx always has state; hand-built test ctx may not.
+		sinon.stub(RedisMod.redisClient, 'hGet').resolves('uid')
+		const mw = authenticatedLogoutHandler(keys)
+		const ctx = { request: { header: { cookie: VALID_COOKIE } } } as never
+		let nextCalled = false
+		await mw(ctx, async () => { nextCalled = true })
+		expect(nextCalled).to.equal(true)
+		const state = (ctx as never as { state: unknown }).state
+		expect(state).to.deep.equal({ user: { refreshToken: REDIS_REFRESH_KEY } })
+	})
+
+	it('creates ctx.state with the access token as well when none exists', async () => {
+		sinon.stub(RedisMod.redisClient, 'hGet').resolves('uid')
+		const mw = authenticatedLogoutHandler(keys)
+		const ctx = {
+			request: { header: { cookie: VALID_COOKIE, authorization: `Bearer access:${ACCESS_UUID}` } }
+		} as never
+		await mw(ctx, async () => undefined)
+		const state = (ctx as never as { state: unknown }).state
+		expect(state).to.deep.equal({ user: { refreshToken: REDIS_REFRESH_KEY, accessToken: `access:${ACCESS_UUID}` } })
+	})
+
+	it('writes into the ctx.state object it was given, never swaps it for a copy', async () => {
+		// Earlier middleware may hold the state object → copy would hide user from it.
+		sinon.stub(RedisMod.redisClient, 'hGet').resolves('uid')
+		const mw = authenticatedLogoutHandler(keys)
+		const given = { requestId: 'req-44' }
+		const ctx = { request: { header: { cookie: VALID_COOKIE } }, state: given } as never
+		await mw(ctx, async () => undefined)
+		expect((ctx as never as { state: unknown }).state).to.equal(given)
+		expect(given).to.have.property('user')
 	})
 
 	it('populates refresh token only when access session is expired (null)', async () => {
@@ -287,12 +371,34 @@ describe('authenticatedLogoutHandler', () => {
 		const mw = authenticatedLogoutHandler(keys)
 		const ctx = {
 			request: { header: { cookie: VALID_COOKIE, authorization: `Bearer access:${ACCESS_UUID}` } },
-			state: {}
+			state: {},
+			cookies: { set: sinon.stub() }
 		} as never
 		await expectGraphQLErrorAsync(
 			() => mw(ctx, async () => undefined),
 			204,
 			''
 		)
+	})
+
+	it('expires the refresh cookie before throwing 204, so a dead session does not leave a 90-day cookie behind', async () => {
+		// httpOnly cookie → JS cannot remove it → only Set-Cookie from this response can. Throw before
+		// the logout mutation → cookie stayed in browser, sent on every request after Redis flush.
+		sinon.stub(RedisMod.redisClient, 'hGet').resolves(null)
+		const set = sinon.stub()
+		const mw = authenticatedLogoutHandler(keys)
+		const ctx = { request: { header: { cookie: VALID_COOKIE } }, state: {}, cookies: { set } } as never
+		await expectGraphQLErrorAsync(() => mw(ctx, async () => undefined), 204, '')
+		expect(set.callCount).to.equal(1)
+		expect(set.firstCall.args).to.deep.equal(['refresh_token', '', refreshTokenOptions])
+	})
+
+	it('does not touch the cookie on the success path (the logout mutation clears it)', async () => {
+		sinon.stub(RedisMod.redisClient, 'hGet').resolves('uid')
+		const set = sinon.stub()
+		const mw = authenticatedLogoutHandler(keys)
+		const ctx = { request: { header: { cookie: VALID_COOKIE } }, state: {}, cookies: { set } } as never
+		await mw(ctx, async () => undefined)
+		expect(set.callCount).to.equal(0)
 	})
 })

@@ -44,8 +44,8 @@ describe('private/glb/resolveGlbPolicy', () => {
 		expect(JSON.stringify(GLB_POLICY_DEFAULTS)).to.equal(before)
 	})
 
-	it('knows 17 limits', () => {
-		expect(LIMIT_KEYS).to.have.length(17)
+	it('knows 18 limits', () => {
+		expect(LIMIT_KEYS).to.have.length(18)
 	})
 
 	// not given → follows other limit, both directions

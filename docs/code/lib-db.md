@@ -1,6 +1,6 @@
 # Lib — DB Operations & Logging
 
-This section covers the package's direct MongoDB write helpers: fire-and-forget usage/error logging (`hitStat`, `logGlobalError`, and the deprecated no-ops `logGraphql` and `logThrow`), the typed shapes used when building `$set` / `$unset` updates against a user's `login` sub-document (`ILoginSet`, `ILoginUnset`), and the two building blocks of the sign-up flow (`registerNewUser`, `userExist`). All of these sit directly on Mongoose models from `@models/MongoDB/**` and are the lowest-level DB layer consumed by GraphQL mutations and Koa middleware higher up the stack.
+This section covers the package's direct MongoDB write helpers: fire-and-forget usage/error logging (`hitStat`, `logGlobalError`, and the deprecated no-ops `logGraphql` and `logThrow`), the typed shapes used when building `$set` / `$unset` updates against a user's login state (`ILoginSetPaths`, `ILoginUnsetPaths`, and the deprecated `ILoginSet`, `ILoginUnset`), and the two building blocks of the sign-up flow (`registerNewUser`, `userExist`). All of these sit directly on Mongoose models from `@models/MongoDB/**` and are the lowest-level DB layer consumed by GraphQL mutations and Koa middleware higher up the stack.
 
 ## `hitStat`
 
@@ -95,12 +95,56 @@ const logThrow: (log: string, errLevel: number) => void
 
 **Notes:** The module no longer imports the `LogThrow` model or `mongoose`, so importing this subpath loads neither. To record an error, write the document yourself through the `LogThrow` model (collection `logThrow`; see `docs/code/graphql-models.md`). Source comments keep the original, never implemented intent: send an email on log, with a flood-guard against the last sent email (possibly via a TTL-indexed collection or an admin-configurable kill switch).
 
-## `ILoginSet`
+## `ILoginSetPaths`
+
+**Import:** `import { ILoginSetPaths } from '@axiumine/koa-utils/lib/db/login/ILoginSetPaths'`
+
+**Signature:**
+```ts
+export interface ILoginSetPaths {
+	'login.firstLogin'?: Date
+	'login.lastLogin'?: Date
+	'account.rememberMe'?: boolean
+}
+```
+
+A type-only shape for the `$set` payload of an update that touches the login state of a `user` document: the first/last login timestamps and the remember-me flag. The keys are **dotted paths**, so each one changes a single field and nothing else:
+
+```ts
+const dbSet: ILoginSetPaths = { 'login.lastLogin': new Date() }
+await UserBase.updateOne({ _id }, { $set: dbSet }, { session, runValidators: true })
+```
+
+`rememberMe` is stored at `account.rememberMe` (see `UserBase`), not under `login`, so the key is `'account.rememberMe'`. The package's own login writers build their payloads with this type: `updateLoginStats4ever` directly, `updateLoginStatsRememberme` and `updateAdminLoginStats` through the shared `_buildLoginStatsUpdate`.
+
+**Warning:** never nest these keys as `{ login: { lastLogin } }`. Mongoose casts a nested object to a `$set` of the **whole** `login` sub-document, which replaces it and deletes `login.email` and `login.password` (with `runValidators` the update is rejected instead, with `password: Path password is required`). A `rememberMe` placed under `login` is dropped without a message.
+
+**Notes:** Pure compile-time type — no runtime code. Pairs with `ILoginUnsetPaths` for an update that both sets and unsets login fields. It replaces `ILoginSet`, which has the nested (wrong) shape.
+
+## `ILoginUnsetPaths`
+
+**Import:** `import { ILoginUnsetPaths } from '@axiumine/koa-utils/lib/db/login/ILoginUnsetPaths'`
+
+**Signature:**
+```ts
+export interface ILoginUnsetPaths {
+	'account.rememberMe'?: number
+}
+```
+
+A type-only shape for the `$unset` payload that removes the remember-me flag: `{ $unset: { 'account.rememberMe': 1 } }`. The value is a `number` and carries no meaning (MongoDB ignores it; `1` is the convention), unlike the `boolean` of `ILoginSetPaths` and of the `UserBase` schema's `account.rememberMe`.
+
+**Warning:** never nest the key as `{ login: { rememberMe } }`. Mongoose casts it to an `$unset` of the whole `login` field, which removes the account's email and password hash. Do not put the same path in `$set` and `$unset` of one update: MongoDB refuses two operators on one path.
+
+**Notes:** Pure compile-time type — no runtime code. Use as `{ $unset: <ILoginUnsetPaths> }` alongside `ILoginSetPaths`'s `{ $set: ... }` in the same update document. It replaces `ILoginUnset`.
+
+## `ILoginSet` (deprecated)
 
 **Import:** `import { ILoginSet } from '@axiumine/koa-utils/lib/db/login/ILoginSet'`
 
 **Signature:**
 ```ts
+/** @deprecated Use ILoginSetPaths. */
 export interface ILoginSet {
 	login?: {
 		firstLogin?: Date
@@ -110,16 +154,17 @@ export interface ILoginSet {
 }
 ```
 
-A type-only shape for the `$set` half of a Mongo update against the `user` collection's `login` sub-document (see `UserBase` schema in `@models/MongoDB/UserBase.mjs`, whose `login` fields include `email`, `password`, `firstLogin`, `lastLogin`). Use it to type the object passed as the `$set` payload of `updateOne`/`findOneAndUpdate` calls that touch first/last login timestamps or the remember-me flag, e.g. `{ $set: <ILoginSet> }`.
+**Deprecated: use [`ILoginSetPaths`](#iloginsetpaths).** The shape nests the fields under `login`, which cannot be written correctly as a `$set`. `{ $set: <ILoginSet> }` with `{ login: { lastLogin: d } }` makes Mongoose `$set` the whole `login` sub-document: it replaces `login`, deleting `login.email` and `login.password` and locking the account out (with `runValidators` it fails with `password: Path password is required`). `rememberMe` is stored at `account.rememberMe`, so under `login` it is silently dropped. The type stays exported unchanged so existing consumers still compile; a consumer that used it as a `$set` payload is writing a destructive update and should switch to `ILoginSetPaths`.
 
-**Notes:** Pure compile-time type — no runtime code. Pairs with `ILoginUnset` for update calls that need to both set and unset fields on `login` in the same operation (e.g. setting `lastLogin`/`rememberMe` while unsetting a stale `rememberMe` counter).
+**Notes:** Pure compile-time type — no runtime code. Nothing in the package uses it.
 
-## `ILoginUnset`
+## `ILoginUnset` (deprecated)
 
 **Import:** `import { ILoginUnset } from '@axiumine/koa-utils/lib/db/login/ILoginUnset'`
 
 **Signature:**
 ```ts
+/** @deprecated Use ILoginUnsetPaths. */
 export interface ILoginUnset {
 	login?: {
 		rememberMe: number
@@ -127,9 +172,9 @@ export interface ILoginUnset {
 }
 ```
 
-A type-only shape for the `$unset` half of a Mongo update against the `user` collection's `login` sub-document. Note the `rememberMe` field here is typed `number`, not `boolean` as in `ILoginSet` / the `UserBase` schema's `account.rememberMe` — for `$unset` operators the value conventionally carries no semantic meaning (Mongo ignores it, `1`/`""` are common conventions), so this is a shape mismatch with `ILoginSet` rather than a duplicate of the same field.
+**Deprecated: use [`ILoginUnsetPaths`](#iloginunsetpaths).** The shape nests `rememberMe` under `login`. As an `$unset` payload, Mongoose casts `{ login: { rememberMe: 1 } }` to `$unset: { login: {} }`, which removes the whole `login` field (email and password hash included), and `rememberMe` is stored at `account.rememberMe` anyway. Combined with `ILoginSet` in one update, both operators target the path `login` and MongoDB rejects the update as a path conflict. The type stays exported unchanged so existing consumers still compile.
 
-**Notes:** Pure compile-time type — no runtime code. Use as `{ $unset: <ILoginUnset> }` alongside `ILoginSet`'s `{ $set: ... }` in the same update document.
+**Notes:** Pure compile-time type — no runtime code. Nothing in the package uses it.
 
 ## `registerNewUser`
 
@@ -179,4 +224,4 @@ Checks whether a user with the given email already exists in the `user` collecti
 
 **Returns:** `Promise<boolean>` — `true` if a matching `UserBase` document exists, `false` if `findOne` returned `null`.
 
-**Notes:** Used as the first step of `signUp` (`src/graphQL/schema/mutations/signUp.mts`), inside the transaction, before `registerNewUser` is called. When it returns `true`, `signUp` deliberately sends an "email already valid" notification **and** throws `throwConflictError()` (409) — a privacy/timing trade-off documented at the mutation level, not inside this function.
+**Notes:** The lookup is a collection scan unless you create an index on `login.email`, and the check-then-insert of `signUp` is not atomic: the `user` collection has no unique index on `login.email` unless you create one (see `UserBase` in [GraphQL — Mongoose Models](./graphql-models.md)). Used as the first step of `signUp` (`src/graphQL/schema/mutations/signUp.mts`), inside the transaction, before `registerNewUser` is called. When it returns `true`, `signUp` deliberately sends an "email already valid" notification **and** throws `throwConflictError()` (409) — a privacy/timing trade-off documented at the mutation level, not inside this function.

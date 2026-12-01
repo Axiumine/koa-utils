@@ -5,7 +5,10 @@
  *
  * Branches:
  * - user found → return the lean doc as-is
- * - user === null → Sentry.captureMessage (no-op, non-stubbable in ESM) → throw Error(EMAIL_CHECK_LINK)
+ * - user === null → throw Error(EMAIL_CHECK_LINK), nothing reported to Sentry
+ *
+ * Unknown address = ordinary input on an unauthenticated, unthrottled route (typo, scanner, bot). An event per
+ * request let anyone spend the consumer's Sentry quota and plant text of their choice in monitoring data.
  */
 import { userData4VerifyEmail } from '@private/lib/access/db/userData4VerifyEmail.mjs'
 import { UserBase } from '@models/MongoDB/UserBase.mjs'
@@ -82,12 +85,16 @@ describe('userData4VerifyEmail', () => {
 		expect(thrown?.message).to.equal(EMAIL_CHECK_LINK)
 	})
 
-	it('user not found → reports the missing address to Sentry', async () => {
+	it('SECURITY: user not found → nothing reported to Sentry, whatever the probed string', async () => {
 		findOneStub.returns(makeFindOneChain(null))
 
-		const events = await probeSentry(() => userData4VerifyEmail('missing@test.com').catch(() => undefined))
+		const events = await probeSentry(async () => {
+			for (const probed of ['missing@test.com', 'x'.repeat(6000), 'victim@third-party.example']) {
+				await userData4VerifyEmail(probed).catch(() => undefined)
+			}
+		})
 
-		expect(events).to.deep.equal([{ message: 'User missing@test.com not exist', level: 'info', exceptionMessage: undefined }])
+		expect(events).to.deep.equal([])
 	})
 
 	it('user found → reports nothing to Sentry', async () => {

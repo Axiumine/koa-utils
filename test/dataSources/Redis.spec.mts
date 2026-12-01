@@ -96,7 +96,7 @@ describe('Redis', () => {
 			])
 		})
 
-		it('error event logs "Redis Client Error" and reports the error to Sentry', async () => {
+		it('error event logs "Redis Client Error" with the cause and reports the error to Sentry', async () => {
 			const { redisClient, RedisConnect } = await import('../../dist/dataSources/Redis.mjs')
 			sinon.stub(console, 'info')
 			const error = sinon.stub(console, 'error')
@@ -108,8 +108,58 @@ describe('Redis', () => {
 				redisClient.emit('error', new Error('redis down'))
 			})
 
-			expect(error.args).to.deep.equal([['Redis Client Error']])
+			expect(error.args).to.deep.equal([['Redis Client Error', 'redis down']])
 			expect(events).to.deep.equal([{ message: undefined, level: 'error', exceptionMessage: 'redis down' }])
+			redisClient.removeAllListeners('error')
+		})
+
+		it('error event logs a fixed placeholder, never the value, for a non-Error', async () => {
+			const { redisClient, RedisConnect } = await import('../../dist/dataSources/Redis.mjs')
+			sinon.stub(console, 'info')
+			const error = sinon.stub(console, 'error')
+			sinon.stub(redisClient, 'connect').resolves()
+			redisClient.removeAllListeners('error')
+			await RedisConnect()
+
+			redisClient.emit('error', { socket: { password: 'hunter2' } })
+
+			expect(error.args).to.deep.equal([['Redis Client Error', 'not an Error']])
+			redisClient.removeAllListeners('error')
+		})
+
+		it('error event carries the cause on stderr when Sentry is absent', async () => {
+			// Sentry never init'd in suite → capture no-op → console line only trace of cause
+			const { redisClient, RedisConnect } = await import('../../dist/dataSources/Redis.mjs')
+			sinon.stub(console, 'info')
+			const error = sinon.stub(console, 'error')
+			sinon.stub(redisClient, 'connect').resolves()
+			redisClient.removeAllListeners('error')
+			await RedisConnect()
+
+			redisClient.emit('error', Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:6379'), { code: 'ECONNREFUSED' }))
+
+			expect(error.args).to.deep.equal([['Redis Client Error', 'connect ECONNREFUSED 127.0.0.1:6379']])
+			redisClient.removeAllListeners('error')
+		})
+
+		it('error event logs the cause of a dual-stack connect failure, an AggregateError with an empty message', async () => {
+			// localhost, closed port → Node 20+ emit AggregateError, message '', code ECONNREFUSED → line must not end empty.
+			const { redisClient, RedisConnect } = await import('../../dist/dataSources/Redis.mjs')
+			sinon.stub(console, 'info')
+			const error = sinon.stub(console, 'error')
+			sinon.stub(redisClient, 'connect').resolves()
+			redisClient.removeAllListeners('error')
+			await RedisConnect()
+
+			const refused = Object.assign(
+				new AggregateError([new Error('connect ECONNREFUSED ::1:6379'), new Error('connect ECONNREFUSED 127.0.0.1:6379')]),
+				{ code: 'ECONNREFUSED' }
+			)
+			redisClient.emit('error', refused)
+
+			expect(error.args).to.deep.equal([
+				['Redis Client Error', 'connect ECONNREFUSED ::1:6379; connect ECONNREFUSED 127.0.0.1:6379']
+			])
 			redisClient.removeAllListeners('error')
 		})
 

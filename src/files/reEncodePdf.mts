@@ -6,7 +6,7 @@ import { availableParallelism } from 'os'
 
 /* eslint-disable sonarjs/no-redundant-optional -- under exactOptionalPropertyTypes `?: T` rejects an explicit `undefined`, so `| undefined` is what lets a caller pass `{ links: maybeValue }` */
 export interface IPdfStripOptions {
-	/** JavaScript actions, document scripts and XFA forms. Default `true` */
+	/** JavaScript actions, document scripts, XFA forms and `javascript:` addresses. Default `true` */
 	javaScript?: boolean | undefined
 	/** the other actions: launch a program, send or import form data, open another file, play media. Default `true` */
 	actions?: boolean | undefined
@@ -16,7 +16,7 @@ export interface IPdfStripOptions {
 	multimedia?: boolean | undefined
 	/** document information, XMP, private application data, thumbnails. Default `true` */
 	metadata?: boolean | undefined
-	/** actions that open a web address. Default `false` */
+	/** actions that open an address, of any scheme (`file:` too): set it for a file you do not trust. Default `false` */
 	links?: boolean | undefined
 	/** form fields, with the values they show. Default `false` */
 	forms?: boolean | undefined
@@ -34,17 +34,25 @@ export interface IReEncodePdfOptions {
 }
 /* eslint-enable sonarjs/no-redundant-optional -- end of the exactOptionalPropertyTypes block above */
 
-// a thread running MuPDF takes tens of megabytes: further calls wait for their turn
+// A thread running MuPDF takes tens of megabytes for an ordinary file and up to 1.1 GiB for the largest that passes or for a
+// hostile one, 3.6 GiB for four at once (measured, refused files included: `docs/code/files.md`): further calls wait for
+// their turn
 const inTurn = createLimiter(Math.min(4, availableParallelism()), 'Too many PDF files are waiting to be re-encoded')
+
+// The heap of JavaScript of one thread, where MuPDF hands every value it is asked for as a wrapper. The memory of MuPDF itself
+// is the WebAssembly one, bounded in the thread (`limitWasmMemory`): this limit does not see it
+const THREAD_LIMITS = { maxOldGenerationSizeMb: 256 }
 
 /**
  * Write a PDF again, in place, from its parsed objects, and remove what `options.strip` asks for. Text stays text: the
  * pages are not turned into images. The new file holds no earlier version, no unused object and no encryption.
  *
  * Each call runs in a worker thread of its own, so the event loop is not blocked and the memory MuPDF takes is released
- * with the thread. A thread costs some tens of milliseconds and megabytes: at most four run at once in a process (one per
- * core on a smaller machine), further calls wait, `maxWaiting` of them at most. A thread that takes longer than `timeout`
- * is ended.
+ * with the thread. A thread costs some tens of milliseconds and megabytes for an ordinary file, and up to 1.1 GiB for a large
+ * or a hostile one, refused or not (3.6 GiB for four at once, measured: `docs/code/files.md`, which says to budget 4.5 GiB):
+ * at most four run at once in a process (one per core on a smaller machine), further calls wait, `maxWaiting` of them at
+ * most. A thread that takes longer than `timeout` is ended, and nothing else bounds the time: a small file can use all of
+ * it, so pass a lower `timeout` for a source you do not trust.
  *
  * Needs the optional peer `mupdf`, loaded in the worker.
  *
@@ -53,8 +61,16 @@ const inTurn = createLimiter(Math.min(4, availableParallelism()), 'Too many PDF 
  * 30 000 ms and `maxWaiting` 100
  * @returns `filePath`
  * @throws TypeError for an invalid option, before the file is read. `Error` for a password protected file, a file without
- * pages, one MuPDF cannot read, one that takes too long or a line of waiting calls that is full; the file is then left as
- * it was. A write that fails (a full disk) can leave it partly written
+ * pages, one that declares more objects than its size allows (10 000 plus one for each 4 bytes, 500 000 at most), one
+ * that holds more values than its size allows (500 000 plus 4 for each byte, 4 000 000 at most), one that makes MuPDF ask
+ * for more memory than 128 MiB plus 32 bytes for each byte of the file, 1 KiB for each object and 256 bytes for each value
+ * it may hold, and 512 MiB at the most (a file of 106 MB or more, whatever it holds, and one of 60 to 80 MB or more with tens of
+ * thousands of objects), one that
+ * needs more than 256 MB of the heap of its thread, one MuPDF cannot read, one that is rebuilt by MuPDF again while it is
+ * walked for the second time, one that takes too long or a line of waiting calls that is full; the file is then left as it
+ * was. Also `Error` in a process started with `--frozen-intrinsics`, where the memory limit cannot be set. A write that
+ * fails (a full disk) can leave it partly written. A file that MuPDF rebuilds while its objects are walked (an object with
+ * a wrong offset) is walked again once
  */
 export async function reEncodePdf(filePath: string, options: IReEncodePdfOptions = {}): Promise<string> {
 	const { strip, timeout, maxWaiting } = resolvePdfOptions(options)
@@ -62,7 +78,7 @@ export async function reEncodePdf(filePath: string, options: IReEncodePdfOptions
 		// eslint-disable-next-line security/detect-non-literal-fs-filename -- the path is the caller's own, nothing here builds it from request data
 		const bytes = await fs.readFile(filePath)
 		const script = new URL('../private/pdf/rewritePdfWorker.mjs', import.meta.url)
-		const rewritten = (await runInWorker(script, { bytes, strip }, timeout)) as Uint8Array
+		const rewritten = (await runInWorker(script, { bytes, strip }, timeout, THREAD_LIMITS)) as Uint8Array
 		// eslint-disable-next-line security/detect-non-literal-fs-filename -- same path as the read above
 		await fs.writeFile(filePath, rewritten)
 		return filePath

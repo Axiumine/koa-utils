@@ -36,7 +36,7 @@ yarn add @node-rs/bcrypt graphql mongoose redis
 | `graphql` | `graphQL/throw/*`, `graphQL/schema/types/*`, `graphQL/schema/GraphQLInput/*`, the mutations, and every subpath that raises a `GraphQLError` through a `throw*` helper: `lib/checkEmailLen`, `lib/checkPwdLen`, `lib/tryCatchRethrow`, `lib/MongoDB/*`, `lib/MariaDB/throwSqlErrors`, `lib/throwIfNotValidEnumValue`, `lib/access/create*Flow`, `lib/access/*Mailer`, `koa/customFormatErrorFn`, `koa/tdwKoaErrorHandler`, the `koa/middleware/*` handlers, `koa/router/verifyEmail`, `email/SocketLabsLib`, `files/uploadTempImage` and `files/reEncodeTo*` |
 | `mongoose` | `dataSources/MongoDB`, the models (`graphQL/models/MongoDB/*`), the mutations other than `logout` and `refresh`, `lib/db/*`, `lib/OBJECTID_0_OBJ`, `lib/access/create*Flow`, `koa/router/verifyEmail`, `koa/middleware/authenticatedAuthorizationHandler`, `koa/middleware/authenticatedResourceHandler` (its types are also named by a few `.d.mts` files) |
 | `mupdf` | `files/reEncodePdf`, and `files/uploadTempPdf` when called with `reEncode` — loaded lazily, in a worker thread, at each re-encode |
-| `redis` | `dataSources/Redis`, the `login*` / `logout` / `refresh` mutations, `koa/middleware/authenticatedAuthorizationHandler`, `koa/middleware/authenticatedLogoutHandler`, `koa/middleware/authenticatedResourceHandler` |
+| `redis` | `dataSources/Redis`, the `login*` / `logout` / `refresh` mutations, `koa/middleware/authenticatedAuthorizationHandler`, `koa/middleware/authenticatedLogoutHandler`, `koa/middleware/authenticatedResourceHandler`, and the three session-revocation helpers `lib/Redis/revokeUserSessions`, `lib/Redis/ensureUserStamp` and `lib/Redis/readUserStamp` |
 | `@gltf-transform/core`, `@gltf-transform/extensions`, `@gltf-transform/functions`, `gltf-validator`, `meshoptimizer` | `files/sanitiseGlb`, `files/sanitiseGlbFile` only (the GLB sanitiser; `sharp` is needed there too). `gltf-validator` is published only as `2.0.0-dev.*` prereleases, so its peer range is `>=2.0.0-0 <3` |
 | `clamscan` | `files/scanVirus`, `files/uploadTempImage`, `files/uploadTempPdf` |
 | `file-type` | `files/validateMimeType`, `files/validateMimeTypeImages`, `files/validateJpgPngMimeType`, `files/validateMimeTypeGlb`, `files/uploadTempImage`, `files/uploadTempPdf` — loaded lazily, at first call |
@@ -50,6 +50,8 @@ yarn add @node-rs/bcrypt graphql mongoose redis
 | `sequelize-typescript` | `dataSources/MariaDB` |
 | `sharp` | `files/reEncodeToJpeg`, `files/reEncodeToPng`, `files/reEncodeToWebp`, `files/uploadTempImage`, `files/sanitiseGlb`, `files/sanitiseGlbFile` |
 
+`graphQL/schema/mutations/updatePassword` and `lib/access/createResetPwdFlow` load `redis` at call time, not at import: after a password reset they end the sessions of the account through `lib/Redis/revokeUserSessions`, which they load with a call-time `import()` (and which they skip, with a warning, when `redis` is not installed). So importing them does not need `redis`. A bundler follows that `import()`: mark `redis` external if it is not installed. `lib/access/isStampCurrent` reaches no peer at all.
+
 A subpath that reaches no peer needs nothing installed, not even `koa` (it appears there only as a type you pass in): `koa/createKoaErrorHandler`, a Koa error middleware you configure with `statusOf`, `bodyOf`, `report` and `noBodyStatuses`, and its two type files `koa/IKoaErrorHandlerOptions` and `koa/IKoaErrorHandlerContext`. `koa/tdwKoaErrorHandler` is the same middleware preconfigured for GraphQL errors, Sentry and dotenv, which is why it needs the peers above.
 
 `email/createSocketLabsSender` needs nothing installed: it builds a function that sends one mail you composed, with your own `serverId` and `apiKey`, and returns `{ ok: true }` or `{ ok: false, code }` instead of throwing on a rejected send. It posts to the SocketLabs Injection API with Node's built-in `fetch` (a timeout, and retries on a timeout or a 429, 500, 502, 503 or 504 answer), reads no environment variable and loads no Sentry, no dotenv and no `graphql`; its four type files (`email/ISocketLabsSenderOptions`, `ISocketLabsMessage`, `ISocketLabsSendResult`, `ISocketLabsClient`) need nothing installed either. `email/SocketLabsLib` sends through it and adds the copy, the HTML template, the environment variables and the Sentry report. `@socketlabs/email` is not a peer of this package any more and nothing here imports it: remove it from your project if this package was the only reason you installed it (it depends on `axios` 0.21, which has published advisories). Node's `fetch` does not read `HTTP_PROXY` / `HTTPS_PROXY` on its own: behind a proxy, start Node with `NODE_USE_ENV_PROXY=1`.
@@ -60,10 +62,10 @@ Two peers do not make a subpath fail when they are missing, because the package 
 
 | Peer | Used by | Without it |
 |---|---|---|
-| `@sentry/node` | every subpath that reports a caught error: the auth mutations and middleware, `dataSources/MariaDB`, `dataSources/PostgreSQL`, `dataSources/Redis`, `email/SocketLabsLib`, `files/scanVirus`, `files/reEncodeTo*`, `files/uploadTemp*`, `lib/tryCatchRethrow`, `lib/MongoDB/throwMongoErrors`, `koa/router/verifyEmail`, `koa/tdwKoaErrorHandler`, the `lib/access/*` flows | nothing is reported; the call is skipped and the code after it runs as before |
-| `dotenv` | every subpath that reads the environment file at import: the data sources, `email/SocketLabsLib`, `lib/tokenOptions`, `lib/setLoginCookies`, the `lib/access/*` flows, the auth mutations and middleware, `koa/router/verifyEmail`, `koa/tdwKoaErrorHandler` | no environment file is read; `process.env` must already hold your settings |
+| `@sentry/node` | every subpath that reports a caught error: the auth mutations and middleware, `dataSources/MariaDB`, `dataSources/PostgreSQL`, `dataSources/Redis`, `email/SocketLabsLib`, `files/scanVirus`, `files/reEncodeTo*`, `files/uploadTemp*`, `lib/tryCatchRethrow`, `lib/MongoDB/throwMongoErrors`, `koa/router/verifyEmail`, `koa/tdwKoaErrorHandler`, `lib/Redis/revokeUserSessions`, `lib/Redis/ensureUserStamp`, `lib/Redis/readUserStamp`, the `lib/access/*` flows | nothing is reported; the call is skipped and the code after it runs as before |
+| `dotenv` | every subpath that reads the environment file at import: the data sources, `email/SocketLabsLib`, `lib/tokenOptions`, `lib/setLoginCookies`, `lib/Redis/revokeUserSessions`, `lib/Redis/ensureUserStamp`, `lib/Redis/readUserStamp`, the `lib/access/*` flows, the auth mutations and middleware, `koa/router/verifyEmail`, `koa/tdwKoaErrorHandler` | no environment file is read; `process.env` must already hold your settings |
 
-Before 8.0.0 both were installed for you and their absence was an import error. `test/__snapshots__/peer-reach.json` is the exact, machine-checked version of these tables (which subpath loads which peer at import, lazily, or only in its types).
+This holds with every linker, Yarn Plug'n'Play included: a Plug'n'Play error for a missing optional peer (it names the package without quotes) is recognised as "not installed", the same as the Node and webpack errors. Through 11.0.0 that error was not recognised, so under Plug'n'Play a missing `dotenv` or `@sentry/node` made every module that imports the two facades fail to load. Before 8.0.0 both were installed for you and their absence was an import error. `test/__snapshots__/peer-reach.json` is the exact, machine-checked version of these tables (which subpath loads which peer at import, lazily, or only in its types).
 
 Optionality is a promise about the load path, not a way to silence the warning: it holds only while the dependency stays behind a subpath the consumer opts into. Adding a root `"."` barrel, or importing one of these from a module that every subpath reaches, breaks it for every consumer at once. `@sentry/node` and `dotenv` are the exception by design: they are reached by many subpaths, so they load through two internal facades that skip them when they are not installed.
 
@@ -188,6 +190,8 @@ router.get('/check/verify-email/:email/:hash', verify.routerVerifyEmail())
 
 Every `paths` key is optional and falls back to the `UserBase` layout, so the package-level exports are exactly these factories with no overrides. See [docs/code/lib-access.md](https://github.com/Axiumine/koa-utils/blob/main/docs/code/lib-access.md).
 
+The reset flow ends every session of the account when the password changes. `createResetPwdFlow` takes `revokeSessions` for that: omitted is the package default (`revokeUserSessions`), `false` is none, a function is yours (it receives the account `_id` and runs at least twice per reset). See [Ending sessions](#ending-sessions-reset-disable-delete).
+
 `onAbandon` decides what the two disposal guards — the fifth wrong hash and a link older than 3 days — do to a pending registration. The default `'delete'` removes the row; use `'soft-delete'` or `'keep'` when other collections depend on it, since mongo has no cascade, or pass `deleteUserByEmail` to replace the writer outright. The link is rejected either way.
 
 Guard notifications are debounced per address per template (15 minutes) so an unauthenticated `GET /check/verify-email/…` cannot be looped into a mail bomb aimed at a registered address. Pass `mailThrottle` for a different window or a Redis-backed one, `mailThrottle: ALWAYS_MAIL` to opt out, or `mailer` to replace the sender entirely (any object with the six `IVerifyEmailMailer` methods).
@@ -220,15 +224,15 @@ const photo = await uploadTempImage(filePromise, {
 })
 
 const pdf = await uploadTempPdf(filePromise)  // kept as uploaded
-const clean = await uploadTempPdf(filePromise, { reEncode: true })  // written again without active content
+const clean = await uploadTempPdf(filePromise, { reEncode: true })  // written again without scripts and actions (links stay: see `strip`)
 await uploadTempPdf(filePromise, { reEncode: { strip: { links: true, forms: true } } })
 ```
 
-Pipeline: stream to `/tmp` (5 MB cap) → extension + magic-number MIME check → ClamAV → sharp re-encode. `tempDir`, `maxFileSize`, `maxPixels` and the WebP encoder are options of `uploadTempImage`.
+Pipeline: stream to `/tmp` (5 MB cap) → extension + magic-number MIME check → ClamAV → sharp re-encode. `tempDir`, `maxFileSize`, `maxPixels` (default 50 331 648, that is 8192 × 6144: a larger image is refused before it is decoded; one image can still take about 2.1 GB, and four are re-encoded at once, so plan for about 8.5 GB or lower it), `maxWaiting` (images that may wait for one of the four re-encode places, default 100; an upload is refused after it was stored and scanned) and the WebP encoder are options of `uploadTempImage`.
 
-- **Uploads fail closed.** For images and PDFs alike, an infected file, and a scan that gave no verdict, throw `VirusScanError` (`files/VirusScanError`); a refused upload leaves no temp file. `clamd` must be able to read the temp folder.
+- **Uploads fail closed.** For images and PDFs alike, an infected file, and a scan that gave no verdict, throw `VirusScanError` (`files/VirusScanError`); a refused upload leaves no temp file. `clamd` must be able to read the temp folder, and should run with `AlertExceedsMax yes`: by default it answers `OK` for a file that goes over its scan limits. The temp files are created with mode `0666` minus the `umask` in `/tmp` by default: on a shared host pass a folder of your own (`tempDir`).
 - **No metadata is kept.** The re-encoded image has no EXIF, XMP, IPTC or ICC profile, and is turned the way its EXIF orientation said.
-- **PDFs are re-encoded only on request.** Without `reEncode` the file holds the uploaded bytes, active content included. With it (optional peer `mupdf`), scripts, actions, embedded files, multimedia and metadata are removed by default; `strip` also takes `links`, `forms` and `annotations`. Images and fonts inside the PDF are not rebuilt.
+- **PDFs are re-encoded only on request.** Without `reEncode` the file holds the uploaded bytes, active content included. With it (optional peer `mupdf`), scripts, actions, embedded files, multimedia and metadata are removed by default; `strip` also takes `links`, `forms` and `annotations`. Links of any scheme (`file:` and network shares too) stay by default, apart from `javascript:` ones: pass `strip: { links: true }` for a file you do not trust. Images and fonts inside the PDF are not rebuilt.
 
 ### S3-compatible storage
 
@@ -270,11 +274,43 @@ import { StringLib } from '@axiumine/koa-utils/lib/StringLib'
 
 1. `signUp` — creates a user with `account.email.valid=false`, sends verify email.
 2. `routerVerifyEmail` — Koa router validating the email + hash, enabling the account.
-3. `loginRememberme` / `login4Ever` / `loginAdmin` — bcrypt compare, generate uuid `access:<uuid>` + `refresh:<uuid>` in Redis, set signed `refresh_token` cookie (90 d), return access token in body.
-4. `authenticatedResourceHandler` — middleware reading `Authorization: Bearer access:<uuid>`.
-5. `authenticatedAuthorizationHandler(keys)` — middleware verifying signed refresh cookie via Keygrip; mount before the `refresh` endpoint.
-6. `refresh` — rotates both tokens, random access TTL in [30, 90] minutes, fixed 90-day refresh TTL.
-7. `logout` + `authenticatedLogoutHandler` — clears Redis keys and cookie.
+3. `loginRememberme` / `login4Ever` / `loginAdmin` — bcrypt compare, then read the user's mark (`stamp:<id>`, created as a seed when missing), then write `login.lastLogin`; after the commit generate uuid `access:<uuid>` + `refresh:<uuid>` in Redis, both with the `stamp` field, set signed `refresh_token` cookie (90 d), return access token in body.
+4. `authenticatedResourceHandler` — middleware reading `Authorization: Bearer access:<uuid>`, then one `GET` of the user's mark: a session whose `stamp` is not current answers `498`, like an expired token.
+5. `authenticatedAuthorizationHandler(keys)` — middleware verifying signed refresh cookie via Keygrip, then ensuring the user's mark and comparing it with the session (`498` when stale); mount before the `refresh` endpoint.
+6. `refresh` — issues a new access token (random TTL in [30, 90] minutes) and a new refresh token (fixed 90-day TTL) and deletes the old refresh entry. The previous access token stays valid until its own TTL, unless the user is revoked. It refuses (`499`) a call unless `ctx.state.user` exists, its `refreshToken` is a non-empty string, its `id` is neither `undefined` nor `null` and its `stamp` is a non-empty string. `authenticatedAuthorizationHandler` is the one middleware here that sets all three, so mount it in front of `refresh`. Breaking for a consumer that routed `refresh` behind another guard, and for one whose own guard does not set `ctx.state.user.stamp`. The new session inherits the `stamp`; `refresh` never reads the user's mark.
+7. `logout` + `authenticatedLogoutHandler` — clears the cookie, then deletes the refresh key, the access token that key names and the access token sent. If the Redis user may not run `MULTI`, `EXEC` or `HGET`, it falls back to a plain `DEL` of the refresh key and the access token that key names is not revoked. Mount `authenticatedLogoutHandler` in front of it (`authenticatedAuthorizationHandler` also sets the refresh token it needs). Behind `authenticatedResourceHandler`, or no guard, it deletes nothing and still answers `true`.
+
+Redis requirement: `login*` and `refresh` write each session hash and its TTL in one `MULTI`/`EXEC`, so the Redis user, and any proxy in front of Redis, must allow `MULTI` and `EXEC`. Without them login and refresh answer `500`; only `logout` falls back to a plain `DEL`.
+
+Redis commands by role. Key patterns: `~<REDIS_KEY>access:* ~<REDIS_KEY>refresh:* ~<REDIS_KEY>stamp:*`.
+
+|Role|Commands|
+|---|---|
+|Resource service (`authenticatedResourceHandler` only)|`+hgetall +get`|
+|Login|`+multi +exec +hset +expire +del +setnx +get`|
+|Refresh (guard and resolver)|the login set plus `+hgetall`|
+|Logout (as before)|`+hget +multi +exec +del`|
+|Caller of `revokeUserSessions` (the reset flow, your own code)|`+setex` on `~<REDIS_KEY>stamp:*`|
+
+Without the commands of its role the login, the refresh and the resource middleware answer `500`. The maintainers test this package against Redis 8 only; older servers are not tested. The client is the npm package `redis` (node-redis), not the server: 6.3.1 is the version in this repository's `devDependencies`, and the peer range `<7` also allows 4.x and 5.x, which were not run here (see L27 of `docs/security.md`). No Lua, `WATCH` or `SCAN`. Every authenticated request now makes one more Redis round trip (the `GET` of the user's mark); it is not cached, and it must hit the primary, so do not set `useReplicas` on a cluster client.
+
+### Ending sessions: reset, disable, delete
+
+Each user has one mark in Redis (`<REDIS_KEY>stamp:<id>`); every session hash carries a copy as its `stamp` field, and a session is valid only while the copy matches. A **revoke** writes a new random mark in one command, so every session of that user issued before it stops working at its next check: access and refresh, on every device, with no list of session keys.
+
+- **A committed password reset revokes by itself.** `updatePassword` (and the `updatePassword` of `createResetPwdFlow`) revokes twice, once as the last step of the transaction (a failure aborts the reset: password unchanged, link still valid, `500`) and once after the commit. Breaking: before, a reset left every session alive. Pass `revokeSessions: false` to `createResetPwdFlow` to keep that, or your own function. The bound `updatePassword` export for `UserBase` takes no option: a consumer of it that must opt out (a process that never calls `RedisConnect()`) uses `createResetPwdFlow({ model: UserBase, revokeSessions: false }).updatePassword`. A function runs at least twice per reset, so make it idempotent and fast. The default needs `RedisConnect()` called in the process that serves `updatePassword`, the same `REDIS_KEY` and Redis as the session service, and an account `_id` that is an ObjectId or 24 hex digits; with the `redis` peer not installed it does nothing but warn once. A reset served by a process that does not hold the sessions must pass its own `revokeSessions`.
+- **A disabled or deleted account is closed by your call.** The package cannot see your database write. Write the flag, then call `revokeUserSessions`; nothing else notices (`refresh` never reads the user):
+
+```ts
+import { revokeUserSessions } from '@axiumine/koa-utils/lib/Redis/revokeUserSessions'
+
+await Account.updateOne({ _id: user._id }, { $set: { 'account.disabled': true } })
+await revokeUserSessions(user._id)
+```
+
+A process that dies between the two calls leaves the sessions alive, and a session that keeps being used renews itself with every `refresh` (a fresh 90 days each time), so it does not end by itself while the user, or a thief of the cookie, keeps using it. A periodic sweep that revokes every disabled and deleted account makes that safe, because a revoke is O(1) and needs no index. [docs/code/lib-utilities.md](https://github.com/Axiumine/koa-utils/blob/main/docs/code/lib-utilities.md) has the sweep, the recipes for a login or a guard of your own (`ensureUserStamp`, `readUserStamp`, `isStampCurrent`), and the Redis key table. [docs/security.md](https://github.com/Axiumine/koa-utils/blob/main/docs/security.md) has the limits (a lost mark, a failover that loses a revoke, nodes that do not run the check) and the steps to upgrade from 11.x.
+
+A guard or a login of your own that writes or reads these Redis hashes must take part in the check, or it keeps accepting revoked sessions, and its new sessions answer `498` after the first revoke of that user.
 
 ## Environment variables
 
@@ -291,6 +327,8 @@ import { StringLib } from '@axiumine/koa-utils/lib/StringLib'
 | `PLATFORM_NAME`, `APP_DOMAIN`, `EMAIL_FROM`, `DEV_TEAM_EMAIL` | Email templating |
 | `STATIC_FOLDER` | Destination for `moveFileStaticDomain` |
 | `NODE_ENV` | `development` enables extra Sentry capture in the error handler. Also gates the introspection bypass: `development` and `test` are the only values that let `x-introspectioncode` skip authentication |
+
+An unset or empty `POSTGRESQL_*` variable is passed to `pg` as unset, never as the string `'undefined'`, so the libpq variables (`PGHOST`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`, `PGPORT`) and `pg`'s defaults apply; an unset `POSTGRESQL_IDLE_TIMEOUT` keeps `pg-pool`'s 10 s idle timeout (`0` switches the eviction off, and a value above `2147483647` acts as 1 ms, because a Node timer cannot hold it). The numeric variables (`POSTGRESQL_PORT`, `_POOL_MAX`, `_IDLE_TIMEOUT`, `MARIADB_RETRY`) are read like `parseInt(value, 10)`: the leading digits count, so `30s` is `30` and `1e3` is `1`; write the plain number. An unset or empty `MARIADB_DBNAME`, `_USER`, `_PWD` or `_IP` is passed to Sequelize as unset (host `localhost`, no password; an unset `MARIADB_DBNAME` connects with no database selected, so `MariaDBConnect` no longer fails at boot and the first query fails instead). `MARIADB_RETRY` is the total number of attempts: unset or without leading digits gives 5, `0` or `1` means one attempt and no retry, and only an error raised while a connection is opened is retried. The back-off between attempts is exponential with no ceiling, so keep it small: about 0.5 s of waiting at 5, 15 s at 30, hours at 100. `MARIADB_TIMEOUT` (ms) is the statement timeout of each connection: it is sent as `SET max_statement_time=<seconds>` when the connection opens, and it needs MariaDB 10.1.2 or later (MySQL and an older MariaDB reject the `SET`, so the connection fails: leave it unset there); only a value made of digits and above zero counts, anything else (`30s`, `1e3`, empty, `0`) is read as unset, and unset means no limit and nothing is sent. See [docs/code/data-sources.md](https://github.com/Axiumine/koa-utils/blob/main/docs/code/data-sources.md).
 
 Each module that reads these variables calls the internal `loadEnv()` at import time: it runs `dotenv.config()` when `dotenv` is installed and does nothing when it is not (then `process.env` must already hold the values).
 

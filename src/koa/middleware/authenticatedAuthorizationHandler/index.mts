@@ -1,13 +1,14 @@
 import { IContextRefresh } from '@context/IContextRefresh.mjs'
 import { redisClient } from '@dataSources/Redis.mjs'
 import { isSessionBlocked } from '@lib/isSessionBlocked.mjs'
+import { parseSessionUserId } from '@private/lib/access/parseSessionUserId.mjs'
+import { requireRefreshStamp } from '@private/lib/access/requireRefreshStamp.mjs'
 import { loadEnv } from '@private/lib/loadEnv.mjs'
 import { verifyIntrospectionCode } from '@private/lib/verifyIntrospectionCode.mjs'
 import { throwForbiddenError } from '@throw/throwForbiddenError.mjs'
 import { throwRefreshTokenExpiredOrDeleted } from '@throw/throwRefreshTokenExpiredOrDeleted.mjs'
 import Keygrip from 'keygrip'
 import { Next } from 'koa'
-import { Types } from 'mongoose'
 
 import { verifySignedRefreshToken } from './verifySignedRefreshToken.mjs'
 
@@ -29,10 +30,22 @@ export const authenticatedAuthorizationHandler = (keys: Keygrip) => async (ctx: 
 		if (isSessionBlocked(redData)) {
 			throw throwForbiddenError()
 		}
+		// a hash without a 24-hex `id` is no session: new Types.ObjectId(undefined) would mint a random user id,
+		// and refresh would write it into a new 90-day session
+		const userId = parseSessionUserId(redData['id'])
+		if (userId === undefined) {
+			throw throwRefreshTokenExpiredOrDeleted()
+		}
+		// revocation: ensure the user's mark, compare it with the session (498 when stale), and keep the mark this session was
+		// validated against. `refresh` copies it into the successor and never reads the mark itself: a revoke that lands
+		// after this point leaves the successor with an older mark, dead at its first use. For a legacy session (no
+		// `stamp` field) the mark is the current seed, so its lineage is stamped from here on.
+		const stamp = await requireRefreshStamp(redData, userId)
 		ctx.state.user = {
 			...redData,
-			id: new Types.ObjectId(redData['id']),
-			refreshToken: refreshTokenRedis
+			id: userId,
+			refreshToken: refreshTokenRedis,
+			stamp
 		}
 	} else if (!verifyIntrospectionCode(ctx.request.header?.['x-introspectioncode'])) {
 		throw throwRefreshTokenExpiredOrDeleted()

@@ -10,6 +10,15 @@ Repo-wide rules in root `CLAUDE.md`. Editing this file → Rule 0 there first (c
 - `tokenOptions.secure = false` intentional — TLS terminate at Nginx, `secure` set there. Never change in source.
 - No constant replacing `accessTokenExpiry()` 30–90 min jitter.
 
+## Session mark
+
+- `authenticatedResourceHandler` order: `HGETALL` → blocked check → id parse → `assertAccessStamp` (1 `GET` of `stamp:<id>`, `isStampCurrent`, stale → 498 `throwAccessTokenExpiredOrDeleted`) → `ctx.state.user = { ...redData, id }` (`stamp` ride in `redData`). Check live in `@private/lib/access/assertAccessStamp.mjs` → handler arrow fn at complexity cap 10, never inline it.
+- `authenticatedAuthorizationHandler` → `requireRefreshStamp` (`ensureUserStamp` + `isStampCurrent`, stale → 498 `throwRefreshTokenExpiredOrDeleted`) → sets `ctx.state.user.stamp` to the mark it validated. `refresh` 499 without non-empty `stamp`.
+- The `GET` of the mark must reach the primary and must never be cached: no `useReplicas`, no per-request or per-process memo, no short TTL. A cached mark reopens a window in which a revoked session still works. This holds for every guard, including one written in a spec helper.
+- Stale session and unknown token answer the same 498. Never add a distinguishable status or title for "revoked": the caller must not tell them apart.
+- `authenticatedLogoutHandler` ignores the mark on purpose: logout of a revoked session must still delete its keys.
+- Spec stubs of `redisClient` for these handlers need `get` (resource) and `multi` (refresh guard) → use `fakeRedisStore` (`test/CLAUDE.md`).
+
 ## Pitfalls
 
 - `tdwKoaErrorHandler` skip body for status `[100,101,102,204,205,304]`. New 304-returning route → clients must not expect JSON. List = `createKoaErrorHandler` default.

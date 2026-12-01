@@ -27,6 +27,7 @@ describe('files/GLB_REJECT_CODES', () => {
 			'VALIDATOR_FAILED',
 			'MESHOPT_DECODE_FAILED',
 			'READ_FAILED',
+			'REWRITE_FAILED',
 			'OUTPUT_INVALID'
 		])
 	})
@@ -47,6 +48,7 @@ describe('files/GLB_POLICY_DEFAULTS', () => {
 			maxAccessorBytes: 128 * MIB,
 			maxMeshes: 1000,
 			maxNodes: 10_000,
+			maxNodeDepth: 256,
 			maxMaterials: 500,
 			maxTextures: 100,
 			maxAnimations: 100,

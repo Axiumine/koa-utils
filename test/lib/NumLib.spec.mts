@@ -28,5 +28,26 @@ describe('NumLib', () => {
 		it('parses integer-looking strings', () => {
 			expect(NumLib.parseFloatFixed('42')).to.equal(42)
 		})
+
+		// Doc pin (docs/code/lib-utilities.md NumLib table): no format check → wrong number, even Infinity, not NaN. Change → update docs same commit.
+		describe('input that is not a plain number (documented, not validated)', () => {
+			const cases: [string, number][] = [
+				['1.234,56', 1.234],
+				['1,234.56', 1.234],
+				['1,2,3', 1.2],
+				['12abc', 12],
+				['1e3', 1000],
+				['1,5e2', 150],
+				['1e400', Infinity],
+				['Infinity', Infinity],
+				['-Infinity', -Infinity],
+				['0x10', 0]
+			]
+			for (const [input, expected] of cases) {
+				it(`'${input}' gives ${expected}, not NaN and not what the user meant`, () => {
+					expect(NumLib.parseFloatFixed(input)).to.equal(expected)
+				})
+			}
+		})
 	})
 })

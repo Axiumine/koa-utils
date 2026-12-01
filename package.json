@@ -75,6 +75,10 @@
 			"import": "./dist/lib/access/accessPaths.mjs",
 			"types": "./dist/lib/access/accessPaths.d.mts"
 		},
+		"./lib/access/isStampCurrent": {
+			"import": "./dist/lib/access/isStampCurrent.mjs",
+			"types": "./dist/lib/access/isStampCurrent.d.mts"
+		},
 		"./lib/access/createResetPwdFlow": {
 			"import": "./dist/lib/access/createResetPwdFlow.mjs",
 			"types": "./dist/lib/access/createResetPwdFlow.d.mts"
@@ -123,9 +127,29 @@
 			"import": "./dist/lib/db/login/ILoginSet.mjs",
 			"types": "./dist/lib/db/login/ILoginSet.d.mts"
 		},
+		"./lib/db/login/ILoginUnsetPaths": {
+			"import": "./dist/lib/db/login/ILoginUnsetPaths.mjs",
+			"types": "./dist/lib/db/login/ILoginUnsetPaths.d.mts"
+		},
+		"./lib/db/login/ILoginSetPaths": {
+			"import": "./dist/lib/db/login/ILoginSetPaths.mjs",
+			"types": "./dist/lib/db/login/ILoginSetPaths.d.mts"
+		},
 		"./lib/Redis/buildPrefixedRedisKey": {
 			"import": "./dist/lib/Redis/buildPrefixedRedisKey.mjs",
 			"types": "./dist/lib/Redis/buildPrefixedRedisKey.d.mts"
+		},
+		"./lib/Redis/ensureUserStamp": {
+			"import": "./dist/lib/Redis/ensureUserStamp.mjs",
+			"types": "./dist/lib/Redis/ensureUserStamp.d.mts"
+		},
+		"./lib/Redis/readUserStamp": {
+			"import": "./dist/lib/Redis/readUserStamp.mjs",
+			"types": "./dist/lib/Redis/readUserStamp.d.mts"
+		},
+		"./lib/Redis/revokeUserSessions": {
+			"import": "./dist/lib/Redis/revokeUserSessions.mjs",
+			"types": "./dist/lib/Redis/revokeUserSessions.d.mts"
 		},
 		"./lib/Redis/fromRedisBooleanValue": {
 			"import": "./dist/lib/Redis/fromRedisBooleanValue.mjs",
@@ -150,6 +174,10 @@
 		"./files/IUploadTemp": {
 			"import": "./dist/files/IUploadTemp.mjs",
 			"types": "./dist/files/IUploadTemp.d.mts"
+		},
+		"./files/IReEncodeLimits": {
+			"import": "./dist/files/IReEncodeLimits.mjs",
+			"types": "./dist/files/IReEncodeLimits.d.mts"
 		},
 		"./files/moveImageFile": {
 			"import": "./dist/files/moveImageFile.mjs",
@@ -1438,6 +1466,7 @@
 		"mariadb": "^3.5.5",
 		"meshoptimizer": "^1.3.0",
 		"mocha": "^12.0.3",
+		"mongodb": "~7.8",
 		"mongodb-memory-server": "^11.4.0",
 		"mongoose": "^9.12.3",
 		"mupdf": "^1.28.6",

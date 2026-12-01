@@ -4,7 +4,7 @@
  * programming error and throws.
  */
 export interface IGlbPolicy {
-	/** Bytes of the whole GLB file. */
+	/** Bytes of the whole GLB file that comes in. The sanitised file is not bounded by it. */
 	maxBytes: number
 	/** Bytes of the JSON chunk. */
 	maxJsonBytes: number
@@ -30,6 +30,14 @@ export interface IGlbPolicy {
 	maxMeshes: number
 	/** Number of nodes. */
 	maxNodes: number
+	/**
+	 * Depth of the node hierarchy: the nodes on the longest chain from a node down through `children`. A file whose nodes
+	 * have no children has depth 1. A hierarchy with a loop is refused whatever the value, as `VALIDATOR_ERROR` and not as a
+	 * limit. Any positive integer is taken, but a high value brings back what the limit prevents: with the installed
+	 * validator a chain of about 5000 levels keeps the event loop busy for seconds and one of about 7000 overflows its stack
+	 * and ends the host process. Keep it in the low thousands at most.
+	 */
+	maxNodeDepth: number
 	/** Number of materials. */
 	maxMaterials: number
 	/** Number of textures, and of images. */
@@ -72,6 +80,7 @@ export const GLB_POLICY_DEFAULTS: Readonly<IGlbPolicy> = {
 	maxAccessorBytes: 128 * MIB,
 	maxMeshes: 1000,
 	maxNodes: 10_000,
+	maxNodeDepth: 256,
 	maxMaterials: 500,
 	maxTextures: 100,
 	maxAnimations: 100,

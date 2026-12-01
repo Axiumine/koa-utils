@@ -52,9 +52,12 @@ export const createGetResetPwd = (model: TAccessModel, paths: IResetPwdPaths) =>
 				// yields the literal string "undefined", which passed updatePassword's null check and then
 				// matched a caller sending that same literal as the hash argument — a reset with no secret
 				// at all. The two fields must also stay disjoint: reading the verification slot here is
-				// what let a hash issued by one flow authenticate the other. Anything but a stored string
-				// => null, which updatePassword rejects with the same 403 it gives an unknown address.
-				if (typeof storedHash === 'string') {
+				// what let a hash issued by one flow authenticate the other. Anything but a stored
+				// non-empty string => null, which updatePassword rejects with the same 403 it gives an
+				// unknown address. An empty string is no secret either: safeEqualSecret('', '') is true,
+				// and the `hash: String!` argument accepts '', so a layout or migration that stores ''
+				// would let an anonymous caller reset the password by sending ''.
+				if (typeof storedHash === 'string' && storedHash.length > 0) {
 					resetHash = storedHash
 				}
 			}

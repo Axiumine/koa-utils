@@ -38,6 +38,7 @@ A plain map of the HTTP request headers this codebase actually cares about, keye
 ```ts
 interface ISessionApi {
 	id: Types.ObjectId
+	stamp?: string | undefined // the `stamp` field of the access hash; absent on a session made before revocation existed
 }
 
 type IStateApi = {
@@ -52,7 +53,7 @@ export type IContextAuthenticatedResource = {
 }
 ```
 
-The context shape expected by resource APIs guarded by `authenticatedResourceHandler`. After that middleware runs, `ctx.state.user` is populated with just the authenticated user's Mongo `ObjectId` (`state.user.id`) — nothing else is carried at this layer, because a disabled/deleted user is already blocked at the resource-handler level before this shape is consumed, so callers don't need to re-check `disabled`/`deleted` flags here. `request.header` is optional and typed as the common-headers map merged with Node's full `IncomingHttpHeaders`.
+The context shape expected by resource APIs guarded by `authenticatedResourceHandler`. After that middleware runs, `ctx.state.user` is populated with the authenticated user's Mongo `ObjectId` (`state.user.id`) and the `stamp` of the session (`state.user.stamp`, the copy of the user's mark that the access hash carries; `undefined` for a session made before revocation existed) — the middleware copies the other hash fields at runtime too, but this type names only those two, because a disabled/deleted user is already blocked at the resource-handler level before this shape is consumed, so callers don't need to re-check `disabled`/`deleted` flags here. `request.header` is optional and typed as the common-headers map merged with Node's full `IncomingHttpHeaders`.
 
 **Notes:** The commented-out `disabled?` / `deleted?` fields on the internal `ISessionApi` interface are intentionally omitted from the public shape (see source comments) — resource-handler-level gating already accounts for the Redis quirk where these flags are the literal strings `'true'`/`'false'`, not booleans. `ISessionApi` and `IStateApi` are internal (not exported); only `IContextAuthenticatedResource` is part of the public API.
 
@@ -108,6 +109,7 @@ The context shape used by the `logout` mutation / `authenticatedLogoutHandler`. 
 interface ISessionAuthenticated {
 	id: Types.ObjectId
 	refreshToken: string
+	stamp?: string | undefined // the mark this session was validated against; the successor session inherits it
 }
 
 type IStateAuthenticated = {
@@ -123,9 +125,9 @@ export type IContextRefresh = {
 }
 ```
 
-The context shape used by the `refresh` mutation, following `authenticatedAuthorizationHandler`. `state.user.id` is the authenticated user's Mongo `ObjectId`, and `state.user.refreshToken` is the current refresh token value (already validated against Redis and Keygrip by the middleware) that the resolver uses to look up and then rotate/delete the session. `cookies` lets the resolver set the new rotated refresh-token cookie, and `request.header` exposes the merged common/Node headers.
+The context shape used by the `refresh` mutation, following `authenticatedAuthorizationHandler`. `state.user.id` is the authenticated user's Mongo `ObjectId`, and `state.user.refreshToken` is the current refresh token value (already validated against Redis and Keygrip by the middleware) that the resolver uses to look up and then rotate/delete the session. `state.user.stamp` is the user's mark as `authenticatedAuthorizationHandler` validated the session against it; the resolver copies it into the two new hashes and never reads the mark itself. The type allows `undefined` because a custom guard may not set it, but then `refresh` answers `499`: a missing or empty `stamp` is refused. `cookies` lets the resolver set the new rotated refresh-token cookie, and `request.header` exposes the merged common/Node headers.
 
-**Notes:** Per the auth-flow convention documented for this codebase, `refresh` rotates both access and refresh tokens (new random 30–90 min access TTL, 90-day refresh TTL), deletes the old refresh Redis entry, and sets a new cookie — this type only describes the inbound `ctx` shape the resolver reads, not that rotation logic itself. The commented-out `disabled?`/`deleted?` fields on the internal `ISessionAuthenticated` interface are omitted for the same reason as in `IContextAuthenticatedResource` (already gated upstream; Redis stores these as the strings `'true'`/`'false'`).
+**Notes:** Per the auth-flow convention documented for this codebase, `refresh` issues a new access token and a new refresh token (new random 30–90 min access TTL, 90-day refresh TTL), deletes the old refresh Redis entry, and sets a new cookie (the previous access token stays valid until its own TTL, unless the user is revoked, and `refresh` throws `499` when `state.user` is absent, `state.user.refreshToken` is not a non-empty string, `state.user.id` is `undefined` or `null`, or `state.user.stamp` is not a non-empty string) — this type only describes the inbound `ctx` shape the resolver reads, not that rotation logic itself. The commented-out `disabled?`/`deleted?` fields on the internal `ISessionAuthenticated` interface are omitted for the same reason as in `IContextAuthenticatedResource` (already gated upstream; Redis stores these as the strings `'true'`/`'false'`).
 
 ## `IContextKoaErrorHandler`
 

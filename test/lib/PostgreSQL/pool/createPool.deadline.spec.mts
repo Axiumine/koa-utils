@@ -69,4 +69,56 @@ describe('createPool: the connect deadline', () => {
 		await clock.tickAsync(10_000)
 		expect(counts).to.deep.equal(['db_pool_connect_failures_total'])
 	})
+
+	describe('the socket of a client that failed', () => {
+		// pg end() on still-connecting client only send FIN (Terminate, then stream.end()), no destroy. Peer that accept TCP
+		// + stay silent → fd held until peer close. pg own connect timeout destroy stream, createPool not pass it by default
+		it('ends a client whose connect timed out once, and destroys its socket once', async () => {
+			const { pool, world } = setup({ connect: HANG }, { connectTimeoutMs: 700 })
+			const caught = settled(pool.checkout())
+			await clock.tickAsync(700)
+			expect(((await caught) as DbConnectError).reason).to.equal('CONNECT_TIMEOUT')
+			expect(world.clients[0]?.ended).to.equal(1)
+			expect(world.clients[0]?.destroyed).to.equal(1)
+		})
+
+		it('destroys the socket of a client whose session check timed out', async () => {
+			const { pool, world } = setup({ timeZone: HANG }, { connectTimeoutMs: 300 })
+			const caught = settled(pool.checkout())
+			await clock.tickAsync(300)
+			await caught
+			expect(world.clients[0]?.destroyed).to.equal(1)
+		})
+
+		it('destroys the socket of a client that failed any other way, and never one that is kept', async () => {
+			for (const script of [{ connect: { error: new Error('refused') } }, { timeZone: 'Asia/Tokyo' }]) {
+				const { pool, world } = setup(script)
+				await settled(pool.checkout())
+				expect(world.clients[0]?.destroyed).to.equal(1)
+			}
+			const kept = setup()
+			await kept.pool.checkout()
+			expect(kept.world.clients[0]?.destroyed).to.equal(0)
+			expect(kept.world.clients[0]?.ended).to.equal(0)
+		})
+
+		it('still rejects with the reason when the end never settles', async () => {
+			const { pool, world } = setup({ connect: HANG, end: HANG }, { connectTimeoutMs: 100 })
+			const caught = settled(pool.checkout())
+			await clock.tickAsync(100)
+			expect(((await caught) as DbConnectError).reason).to.equal('CONNECT_TIMEOUT')
+			expect(world.clients[0]?.destroyed).to.equal(1)
+		})
+
+		it('rejects with the reason for a client that has no connection or no stream, with nothing to destroy', async () => {
+			for (const connection of ['none', 'no stream'] as const) {
+				const { pool, world } = setup({ connect: HANG, connection }, { connectTimeoutMs: 100 })
+				const caught = settled(pool.checkout())
+				await clock.tickAsync(100)
+				expect(((await caught) as DbConnectError).reason).to.equal('CONNECT_TIMEOUT')
+				expect(world.clients[0]?.ended).to.equal(1)
+				expect(world.clients[0]?.destroyed).to.equal(0)
+			}
+		})
+	})
 })

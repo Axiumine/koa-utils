@@ -8,6 +8,9 @@
  * - requestTimes < 5 → no-op, return undefined, no mail, no disposal
  * - requestTimes >= 5 → mail "too much requests" → dispose the user → throw EMAIL_CHECK_LINK
  * - requestTimes omitted → default 99 (>= 5) → same throw path
+ *
+ * Mail detached (notify), disposal awaited: mailer reject / throw / hang → disposal still run, guard still throw.
+ * Disposal writer told why ('strikes') → default writers delete only a row still at >= 5 strikes.
  */
 import { createHandleIfTooMuchRequestsTimes, handleIfTooMuchRequestsTimes } from '@private/lib/access/handleIfTooMuchRequestsTimes.mjs'
 import { SocketLabsLib } from '@email/SocketLabsLib.mjs'
@@ -16,7 +19,9 @@ import { EMAIL_CHECK_LINK } from '@private/lib/access/Constants.mjs'
 import { expect } from 'chai'
 import sinon from 'sinon'
 
+import { breakMailerStub, MAILER_FAILURES, runWithBrokenMailer } from '../../../helpers/brokenMailer.mjs'
 import { fakeVerifyEmailMailer, IFakeVerifyEmailMailer } from '../../../helpers/fakeVerifyEmailMailer.mjs'
+import { flushDetached } from '../../../helpers/flushDetached.mjs'
 
 // ---------------------------------------------------------------------------
 
@@ -52,11 +57,26 @@ describe('handleIfTooMuchRequestsTimes', () => {
 			thrown = e as Error
 		}
 
+		await flushDetached()
+
 		expect(thrown).to.be.instanceOf(Error)
 		expect(thrown?.message).to.equal(EMAIL_CHECK_LINK)
 		expect(mailer.tooMuchVerifyRequests.calledOnceWith('exact@test.com')).to.equal(true)
-		expect(disposeFake.calledOnceWith('exact@test.com')).to.equal(true)
+		expect(disposeFake.calledOnceWithExactly('exact@test.com', 'strikes')).to.equal(true)
 	})
+
+	for (const how of MAILER_FAILURES) {
+		it(`SECURITY: mailer ${how} → row still disposed of, still throws EMAIL_CHECK_LINK at once, nothing unhandled`, async () => {
+			const reported = breakMailerStub(mailer.tooMuchVerifyRequests, how)
+
+			const { thrown, events, unhandled } = await runWithBrokenMailer(() => guard('broken@test.com', 5))
+
+			expect(disposeFake.calledOnceWithExactly('broken@test.com', 'strikes')).to.equal(true)
+			expect((thrown as Error).message).to.equal(EMAIL_CHECK_LINK)
+			expect(events.map((e) => e.exceptionMessage)).to.deep.equal(reported === undefined ? [] : [reported])
+			expect(unhandled).to.deep.equal([])
+		})
+	}
 
 	it('requestTimes above 5 → sends email, disposes of the user, throws EMAIL_CHECK_LINK', async () => {
 		let thrown: Error | undefined
@@ -69,8 +89,10 @@ describe('handleIfTooMuchRequestsTimes', () => {
 
 		expect(thrown).to.be.instanceOf(Error)
 		expect(thrown?.message).to.equal(EMAIL_CHECK_LINK)
+		await flushDetached()
+
 		expect(mailer.tooMuchVerifyRequests.calledOnceWith('above@test.com')).to.equal(true)
-		expect(disposeFake.calledOnceWith('above@test.com')).to.equal(true)
+		expect(disposeFake.calledOnceWithExactly('above@test.com', 'strikes')).to.equal(true)
 	})
 
 	it('requestTimes omitted → defaults to 99 → throws EMAIL_CHECK_LINK', async () => {
@@ -84,8 +106,10 @@ describe('handleIfTooMuchRequestsTimes', () => {
 
 		expect(thrown).to.be.instanceOf(Error)
 		expect(thrown?.message).to.equal(EMAIL_CHECK_LINK)
+		await flushDetached()
+
 		expect(mailer.tooMuchVerifyRequests.calledOnceWith('default@test.com')).to.equal(true)
-		expect(disposeFake.calledOnceWith('default@test.com')).to.equal(true)
+		expect(disposeFake.calledOnceWithExactly('default@test.com', 'strikes')).to.equal(true)
 	})
 
 	it('a no-op disposal writer (onAbandon: keep) still rejects the link', async () => {
@@ -116,8 +140,18 @@ describe('handleIfTooMuchRequestsTimes', () => {
 			thrown = e as Error
 		}
 
+		await flushDetached()
+
 		expect(thrown?.message).to.equal(EMAIL_CHECK_LINK)
 		expect(tooMuchStub.calledOnceWith(email)).to.equal(true)
-		expect(deleteOneStub.calledOnceWith({ 'login.email': email })).to.equal(true)
+		// strikes reason → the delete only touches a row still unverified and still at >= 5 strikes
+		expect(deleteOneStub.calledOnce).to.equal(true)
+		expect(JSON.stringify(deleteOneStub.firstCall.args[0])).to.equal(
+			JSON.stringify({
+				'login.email': email,
+				'account.email.valid': { $ne: true },
+				'account.email.requestTimes': { $gte: 5 }
+			})
+		)
 	})
 })

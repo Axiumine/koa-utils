@@ -1,5 +1,6 @@
-import { IVerifyEmailPaths, TAccessModel, TOnAbandon } from '@lib/access/accessPaths.mjs'
+import { IVerifyEmailPaths, TAbandonReason, TAccessModel, TOnAbandon } from '@lib/access/accessPaths.mjs'
 
+import { buildAbandonFilter } from './abandonFilter.mjs'
 import { createDeleteUserByEmail, TDeleteUserByEmail } from './deleteUserByEmail.mjs'
 
 /** Model, field map and disposal policy for {@link createAbandonUser}. */
@@ -24,6 +25,9 @@ export interface ICreateAbandonUserArgs {
  *
  * All three modes share one signature, so the guards stay unaware of which policy they are running under.
  * They throw either way: the mode decides what happens to the row, never whether the link is honoured.
+ *
+ * The guards pass the writer a `reason`. `'delete'` and `'soft-delete'` use it to touch only a row that still
+ * matches what the guard judged (see `buildAbandonFilter`); `'keep'` touches nothing whatever it is.
  */
 export const createAbandonUser = ({ model, paths, mode, deletedValue = true }: ICreateAbandonUserArgs): TDeleteUserByEmail => {
 	if (mode === 'keep') {
@@ -34,14 +38,19 @@ export const createAbandonUser = ({ model, paths, mode, deletedValue = true }: I
 	}
 
 	if (mode === 'soft-delete') {
-		return async function softDeleteUserByEmail(email: string) {
+		return async function softDeleteUserByEmail(email: string, reason?: TAbandonReason) {
 			const value = typeof deletedValue === 'function' ? (deletedValue as () => unknown)() : deletedValue
 
 			// Only the tombstone is written. The verification fields are left as they are — the flag is what
 			// every guard reads, and unsetting members of a strict subdocument is what `verifyClear` exists for.
-			// Field names come from the `paths` map fixed when the flow is built, never from request data; only the values do.
-			// nosemgrep: koa-utils.nosql-injection.dynamic-filter-key, koa-utils.nosql-injection.mass-assignment-update-doc
-			await model.updateOne({ [paths.email]: email }, { $set: { [paths.deleted]: value } }, { runValidators: true })
+			// The filter comes from `buildAbandonFilter`. The `$set` key comes from the `paths` map fixed when the flow is
+			// built, never from request data; only the values do.
+			// nosemgrep: koa-utils.nosql-injection.mass-assignment-update-doc
+			await model.updateOne(
+				buildAbandonFilter(paths, email, reason),
+				{ $set: { [paths.deleted]: value } },
+				{ runValidators: true }
+			)
 		}
 	}
 

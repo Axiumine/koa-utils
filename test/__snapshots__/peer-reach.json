@@ -85,6 +85,9 @@
 			"./koa/router/verifyEmail",
 			"./koa/tdwKoaErrorHandler",
 			"./lib/MongoDB/throwMongoErrors",
+			"./lib/Redis/ensureUserStamp",
+			"./lib/Redis/readUserStamp",
+			"./lib/Redis/revokeUserSessions",
 			"./lib/access/createResetPwdFlow",
 			"./lib/access/createVerifyEmailFlow",
 			"./lib/access/resetPwdMailer",
@@ -124,6 +127,9 @@
 			"./koa/middleware/authenticatedResourceHandler",
 			"./koa/router/verifyEmail",
 			"./koa/tdwKoaErrorHandler",
+			"./lib/Redis/ensureUserStamp",
+			"./lib/Redis/readUserStamp",
+			"./lib/Redis/revokeUserSessions",
 			"./lib/access/createResetPwdFlow",
 			"./lib/access/createVerifyEmailFlow",
 			"./lib/access/resetPwdMailer",
@@ -346,9 +352,15 @@
 			"./graphQL/schema/mutations/refresh",
 			"./koa/middleware/authenticatedAuthorizationHandler",
 			"./koa/middleware/authenticatedLogoutHandler",
-			"./koa/middleware/authenticatedResourceHandler"
+			"./koa/middleware/authenticatedResourceHandler",
+			"./lib/Redis/ensureUserStamp",
+			"./lib/Redis/readUserStamp",
+			"./lib/Redis/revokeUserSessions"
 		],
-		"lazy": [],
+		"lazy": [
+			"./graphQL/schema/mutations/updatePassword",
+			"./lib/access/createResetPwdFlow"
+		],
 		"typesOnly": []
 	},
 	"reflect-metadata": {
@@ -357,7 +369,9 @@
 		"typesOnly": []
 	},
 	"sequelize": {
-		"runtime": [],
+		"runtime": [
+			"./dataSources/MariaDB"
+		],
 		"lazy": [],
 		"typesOnly": []
 	},

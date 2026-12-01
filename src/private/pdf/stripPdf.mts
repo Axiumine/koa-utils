@@ -1,7 +1,13 @@
 import type { PDFDocument, PDFObject } from 'mupdf'
 
+import { assertObjectCount } from './assertObjectCount.mjs'
+import { createAnnotationStripper } from './createAnnotationStripper.mjs'
+import { createRebuildProbe } from './createRebuildProbe.mjs'
+import { createScriptUriCheck } from './createScriptUriCheck.mjs'
+import { createValueCounter, type TCount } from './createValueCounter.mjs'
 import { clearDictionary, visitDictionaries } from './pdfDictionary.mjs'
-import { ACTION_CATEGORY, ANNOTATION_CATEGORY, ANY_KEYS, CATALOG_KEYS, NAME_TREE_KEYS, TRAILER_KEYS } from './pdfStripRules.mjs'
+import { ACTION_CATEGORY, ANY_KEYS, CATALOG_KEYS, NAME_TREE_KEYS, TRAILER_KEYS } from './pdfStripRules.mjs'
+import { readNameOrString } from './readNameOrString.mjs'
 import type { TPdfStrip } from './resolvePdfOptions.mjs'
 
 function removeKeys(dictionary: PDFObject, rules: typeof ANY_KEYS, strip: TPdfStrip) {
@@ -12,38 +18,27 @@ function removeKeys(dictionary: PDFObject, rules: typeof ANY_KEYS, strip: TPdfSt
 	}
 }
 
-function isStrippedAnnotation(annotation: PDFObject, strip: TPdfStrip) {
-	const subtype = annotation.get('Subtype').asName()
-	// a link goes with its action, `links` or `actions`: what is left of it does nothing
-	if (subtype === 'Link') return false
-	return strip.has(ANNOTATION_CATEGORY.get(subtype) ?? 'annotations')
+function isStrippedAction(action: PDFObject, strip: TPdfStrip, isScriptUri: (uri: PDFObject) => boolean, count: TCount) {
+	const type = readNameOrString(action.get('S'), count)
+	const category = ACTION_CATEGORY.get(type)
+	if (category !== undefined && strip.has(category)) return true
+	// an address that runs a script is JavaScript, whatever `links` says about the other addresses
+	return type === 'URI' && strip.has('javaScript') && isScriptUri(action.get('URI'))
 }
 
-function stripAnnotationList(annotations: PDFObject, strip: TPdfStrip) {
-	for (let at = annotations.length - 1; at >= 0; at--) {
-		const annotation = annotations.get(at)
-		if (!annotation.isDictionary() || isStrippedAnnotation(annotation, strip)) {
-			// emptied as well as unlisted: a structure tree can still reference it
-			if (annotation.isDictionary()) clearDictionary(annotation)
-			annotations.delete(at)
+function createCleaner(pdf: PDFDocument, strip: TPdfStrip, count: TCount) {
+	const isScriptUri = createScriptUriCheck(pdf.getTrailer().get('Root', 'URI', 'Base'), count)
+	// Every dictionary, not the pages the root `/Count` reaches: a page listed in `/Kids` only, or in no tree at all, is
+	// written out with its annotations
+	const stripAnnotations = createAnnotationStripper(strip, count)
+	return (dictionary: PDFObject) => {
+		if (isStrippedAction(dictionary, strip, isScriptUri, count)) {
+			clearDictionary(dictionary, count)
+			return
 		}
+		removeKeys(dictionary, ANY_KEYS, strip)
+		stripAnnotations(dictionary)
 	}
-}
-
-function stripAnnotations(pdf: PDFDocument, strip: TPdfStrip) {
-	for (let page = 0; page < pdf.countPages(); page++) {
-		// no list on the page, or something that is not one, has length 0
-		stripAnnotationList(pdf.findPage(page).get('Annots'), strip)
-	}
-}
-
-function cleanDictionary(dictionary: PDFObject, strip: TPdfStrip) {
-	const category = ACTION_CATEGORY.get(dictionary.get('S').asName())
-	if (category !== undefined && strip.has(category)) {
-		clearDictionary(dictionary)
-		return
-	}
-	removeKeys(dictionary, ANY_KEYS, strip)
 }
 
 function stripCatalog(pdf: PDFDocument, strip: TPdfStrip) {
@@ -53,21 +48,76 @@ function stripCatalog(pdf: PDFDocument, strip: TPdfStrip) {
 	if (names.isDictionary()) removeKeys(names, NAME_TREE_KEYS, strip)
 }
 
-/**
- * Remove from an open document what `strip` asks for. The removed objects are only unreachable afterwards: the document
- * must be saved with garbage collection for them to leave the file.
- */
-export function stripPdf(pdf: PDFDocument, strip: TPdfStrip) {
-	stripAnnotations(pdf, strip)
+// Read again each time, and bound each time: resolving an object whose offset is wrong makes MuPDF rebuild the table by
+// scanning the file, and the rebuilt table declares as many objects as the highest number written in the file
+function boundedObjectCount(pdf: PDFDocument, size: number) {
+	const count = pdf.countObjects()
+	assertObjectCount(count, size)
+	return count
+}
+
+// A file that MuPDF repaired when it opened it answers the first read of some objects that sit in an object stream with null,
+// and the next read with the object: one read more, for what answered null. Every other object is read once
+function resolveObject(pdf: PDFDocument, number: number) {
+	const object = pdf.newIndirect(number).resolve()
+	return object.isNull() ? pdf.newIndirect(number).resolve() : object
+}
+
+// Every read made through a reference answers null the first time, for such an object, and so does each read of the rules:
+// the type of an action, of an annotation, a list of annotations, an address, the names of the catalog. A rule that sees
+// null does nothing, and the content it was written for stays in the file, while an annotation it takes for no dictionary
+// is taken off its list. So all the objects are read here, once each, before any rule reads one: the reads of the rules are
+// answered from what the document holds
+function loadObjects(pdf: PDFDocument, size: number) {
+	for (let number = 1; number < boundedObjectCount(pdf, size); number++) resolveObject(pdf, number)
+}
+
+function walk(pdf: PDFDocument, strip: TPdfStrip, size: number) {
+	loadObjects(pdf, size)
 	stripCatalog(pdf, strip)
 	removeKeys(pdf.getTrailer(), TRAILER_KEYS, strip)
 
-	const clean = (dictionary: PDFObject) => {
-		cleanDictionary(dictionary, strip)
+	const count = createValueCounter(size)
+	const clean = createCleaner(pdf, strip, count)
+	visitDictionaries(pdf.getTrailer(), clean, count)
+	for (let number = 1; number < boundedObjectCount(pdf, size); number++) {
+		visitDictionaries(pdf.newIndirect(number).resolve(), clean, count)
 	}
-	visitDictionaries(pdf.getTrailer(), clean)
-	// Stryker disable next-line EqualityOperator: only the <= replacement is equivalent (the number one past the last entry resolves to null, which holds no dictionary to visit). The >= replacement visits no object and is not equivalent: Stryker cannot disable one replacement only, so it was applied by hand and the rewritePdf specs that expect content to leave the file fail on it.
-	for (let number = 1; number < pdf.countObjects(); number++) {
-		visitDictionaries(pdf.newIndirect(number).resolve(), clean)
-	}
+}
+
+// A rebuild of the table forgets what the walk removed before it, so one that comes after the walk began makes the whole walk run
+// again, with new caches and a new counter. The load pass takes the rebuild an object with a wrong offset causes (34 shapes of
+// damaged files were tried: every one rebuilt inside it), before any rule removes anything. The mark is planted before it all
+// the same: it is what tells a rebuild at any other time
+function walkOnce(pdf: PDFDocument, strip: TPdfStrip, size: number) {
+	const wasRebuilt = createRebuildProbe(pdf)
+	walk(pdf, strip, size)
+	return wasRebuilt()
+}
+
+/**
+ * Remove from an open document what `strip` asks for. The removed objects are only unreachable afterwards: the document
+ * must be saved with garbage collection for them to leave the file.
+ *
+ * Every object is read once before any rule runs (the load pass), so that a rule that reads through a reference answers from
+ * what the document holds, also for an object of an object stream that MuPDF cannot load to its end.
+ *
+ * MuPDF rebuilds the table of the file when it reads an object whose offset is wrong, and the rebuild reads every object from
+ * the file again, so what a walk removed before it is back. The load pass reads every object before any rule runs, so that
+ * rebuild comes inside the load pass, where nothing is removed yet. The walk plants a mark all the same, and runs again on the
+ * rebuilt table, once, when the mark is gone at the end: a safeguard for a rebuild after the load pass. No file that makes
+ * MuPDF do that is known (34 shapes of damage were tried), so only call counts and a simulated rebuild pin it. A file that is
+ * rebuilt again during the second walk is refused: nothing can be said of what it still holds. MuPDF 1.28.6 rebuilds a
+ * document at most once, so no file does that.
+ *
+ * @param pdf the open document; it is changed in place
+ * @param strip what to remove, as resolved from the options of the caller
+ * @param size bytes of the file: the number of objects is checked against it at every object (`assertObjectCount`), and
+ * the number of values read against it as well (`createValueCounter`, a counter for each walk)
+ * @throws `Error` when the document declares more objects than `size` allows, at any time during a walk, holds more values
+ * than it allows in a walk, or is rebuilt during both walks
+ */
+export function stripPdf(pdf: PDFDocument, strip: TPdfStrip, size: number) {
+	if (!walkOnce(pdf, strip, size)) return
+	if (walkOnce(pdf, strip, size)) throw new Error('The PDF was rebuilt again while it was cleaned')
 }

@@ -1,4 +1,4 @@
-import { childOf, countOf, field, isObject, itemOf, listOf } from '@private/glb/jsonAccess.mjs'
+import { childOf, countOf, field, isCount, isObject, itemOf, listOf } from '@private/glb/jsonAccess.mjs'
 import { expect } from 'chai'
 
 describe('private/glb/jsonAccess', () => {
@@ -27,6 +27,16 @@ describe('private/glb/jsonAccess', () => {
 		}
 	})
 
+	it('isCount accepts a non-negative safe integer number and nothing else', () => {
+		for (const value of [0, 1, 7, Number.MAX_SAFE_INTEGER]) {
+			expect(isCount(value), String(value)).to.equal(true)
+		}
+		// string + array + null → reader coerce to number, so none is a count
+		for (const value of [-1, 1.5, 0.1, NaN, Infinity, -Infinity, 2 ** 53, 1e300, '5', '', null, undefined, true, {}, [5], [], 5n]) {
+			expect(isCount(value), String(value)).to.equal(false)
+		}
+	})
+
 	it('field reads own properties only, never the prototype', () => {
 		const object: Record<string, unknown> = { a: 1, undef: undefined }
 		expect(field(object, 'a')).to.equal(1)
@@ -51,6 +61,12 @@ describe('private/glb/jsonAccess', () => {
 		expect(itemOf(list, '0')).to.deep.equal({})
 		expect(itemOf(list, undefined)).to.deep.equal({})
 		expect(itemOf(list, 1e300)).to.deep.equal({})
+		// fraction → at() would truncate 1.5 to 1 and 2.9 to 2, reader read neither
+		expect(itemOf(list, 1.5)).to.deep.equal({})
+		expect(itemOf(list, 0.5)).to.deep.equal({})
+		for (const index of [NaN, Infinity, -Infinity, null, true, [0], {}]) {
+			expect(itemOf(list, index), String(index)).to.deep.equal({})
+		}
 	})
 
 	it('childOf returns the child object or an empty one', () => {

@@ -11,6 +11,7 @@
  */
 import { createResetPwdFlow } from '../../../dist/lib/access/createResetPwdFlow.mjs'
 import type { TAccessModel } from '@lib/access/accessPaths.mjs'
+import { redisClient } from '@dataSources/Redis.mjs'
 import { SocketLabsLib } from '@email/SocketLabsLib.mjs'
 import { expect } from 'chai'
 import mongoose, { Types } from 'mongoose'
@@ -83,8 +84,12 @@ describe('createResetPwdFlow', () => {
 	let sendEmailReset: sinon.SinonStub
 	let sendResetPwdConfirmation: sinon.SinonStub
 
+	let setEx: sinon.SinonStub
+
 	beforeEach(() => {
 		sinon.stub(mongoose, 'startSession').resolves(makeSession() as never)
+		// flow without `revokeSessions` use the package default → SETEX on the shared client, stubbed: no live Redis
+		setEx = sinon.stub(redisClient, 'setEx').resolves('OK')
 		sendEmailReset = sinon.stub(SocketLabsLib.prototype, 'sendEmailReset').resolves()
 		sendResetPwdConfirmation = sinon.stub(SocketLabsLib.prototype, 'sendResetPwdConfirmation').resolves()
 	})
@@ -175,6 +180,36 @@ describe('createResetPwdFlow', () => {
 			expect(model.updateOne.called).to.equal(false)
 			expect(sendEmailReset.called).to.equal(false)
 		})
+
+		describe('SECURITY: resetPwd never revokes (anonymous call, only an email: must not log a victim out)', () => {
+			// request that mint link + mail → path where a revoke would sit ran, still no SETEX / no caller fn call
+			async function mintsWithoutRevoke(extra: { revokeSessions?: sinon.SinonStub | false }) {
+				const model = makeModel(makeDoc())
+				const flow = createResetPwdFlow({ model, paths: PATHS, ...extra })
+
+				expect(await flow.resetPwd.resolve(null, { email: EMAIL })).to.equal(true)
+
+				expect(model.updateOne.calledOnce, 'link minted').to.equal(true)
+				expect(sendEmailReset.calledOnce, 'link mailed').to.equal(true)
+				expect(setEx.called, 'no revoke mark written').to.equal(false)
+			}
+
+			it('revokeSessions omitted (package default): no SETEX', async () => {
+				await mintsWithoutRevoke({})
+			})
+
+			it('revokeSessions false: no SETEX', async () => {
+				await mintsWithoutRevoke({ revokeSessions: false })
+			})
+
+			it('revokeSessions a function of the caller: never called by resetPwd', async () => {
+				const mine = sinon.stub().resolves()
+
+				await mintsWithoutRevoke({ revokeSessions: mine })
+
+				expect(mine.called, 'caller fn untouched').to.equal(false)
+			})
+		})
 	})
 
 	describe('updatePassword', () => {
@@ -198,6 +233,61 @@ describe('createResetPwdFlow', () => {
 			expect(clearUpdate).to.deep.equal({ $unset: { resetPwd: '' } })
 
 			expect(sendResetPwdConfirmation.calledOnceWithExactly(EMAIL, 'Test User')).to.equal(true)
+		})
+
+		it('SECURITY: revokeSessions of the flow reaches the mutation: called with the account _id, REV0 after the cleanup, REV1 before the mail', async () => {
+			const doc = makeDoc(new Date())
+			const model = makeModel(doc)
+			const events: string[] = []
+			model.updateOne.callsFake(() => {
+				events.push('write')
+				return { session: () => ({ exec: () => Promise.resolve({ modifiedCount: 1 }) }) }
+			})
+			const mine = sinon.stub().callsFake(async () => void events.push('revoke'))
+			sendResetPwdConfirmation.callsFake(async () => void events.push('mail'))
+			const flow = createResetPwdFlow({ model, paths: PATHS, revokeSessions: mine })
+
+			await flow.updatePassword.resolve(null, { email: EMAIL, hash: HASH, password: PASSWORD })
+
+			expect(events).to.deep.equal(['write', 'write', 'revoke', 'revoke', 'mail'])
+			expect(mine.firstCall.args).to.deep.equal([doc._id])
+			expect(setEx.called, 'a custom function replaces the default').to.equal(false)
+		})
+
+		it('SECURITY: revokeSessions false means none: nothing runs, the reset still completes', async () => {
+			const flow = createResetPwdFlow({ model: makeModel(makeDoc(new Date())), paths: PATHS, revokeSessions: false })
+
+			expect(await flow.updatePassword.resolve(null, { email: EMAIL, hash: HASH, password: PASSWORD })).to.equal(true)
+
+			expect(setEx.called).to.equal(false)
+		})
+
+		it('SECURITY: revokeSessions omitted uses the package default: two SETEX of a revoke mark for the account', async () => {
+			const doc = makeDoc(new Date())
+			const flow = createResetPwdFlow({ model: makeModel(doc), paths: PATHS })
+
+			await flow.updatePassword.resolve(null, { email: EMAIL, hash: HASH, password: PASSWORD })
+
+			expect(setEx.callCount).to.equal(2)
+			expect(setEx.firstCall.args[0]).to.equal(`${process.env['REDIS_KEY']}stamp:${doc._id.toHexString()}`)
+		})
+
+		it('SECURITY: a rejecting revokeSessions aborts the reset: no mail, 500', async () => {
+			const flow = createResetPwdFlow({
+				model: makeModel(makeDoc(new Date())),
+				paths: PATHS,
+				revokeSessions: () => Promise.reject(new Error('redis down'))
+			})
+
+			let thrown: unknown = null
+			try {
+				await flow.updatePassword.resolve(null, { email: EMAIL, hash: HASH, password: PASSWORD })
+			} catch (e: unknown) {
+				thrown = e
+			}
+
+			expect((thrown as Error).message).to.equal('Internal Server Error')
+			expect(sendResetPwdConfirmation.called).to.equal(false)
 		})
 
 		it('rejects a wrong hash without touching the account', async () => {

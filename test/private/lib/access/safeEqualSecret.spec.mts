@@ -8,9 +8,12 @@
  * Mutants pinned here:
  * - lone surrogates: UTF-8 encode map every lone surrogate to U+FFFD → 2 different strings share a
  *   digest → compare true. Digest must use utf16le → 'utf16le' mutant to default die only on these.
- * - `||` → `&&` in type guard: digest(undefined) throw TypeError → pair with 1 non-string side die.
+ * - type guard on `a` (`&&` → `||`, guard dropped): digest(undefined) throw TypeError → non-string `a` die.
+ * - type guard on stored side in safeEqualToDigest: same TypeError → non-string stored die.
+ *
+ * digestSecret + safeEqualToDigest = same verdict as safeEqualSecret, submitted side digested once for N compares.
  */
-import { safeEqualSecret } from '@private/lib/access/safeEqualSecret.mjs'
+import { digestSecret, safeEqualSecret, safeEqualToDigest } from '@private/lib/access/safeEqualSecret.mjs'
 import { expect } from 'chai'
 import crypto from 'node:crypto'
 import { syncBuiltinESMExports } from 'node:module'
@@ -115,5 +118,51 @@ describe('safeEqualSecret', () => {
 		expect(safeEqualSecret('x', null)).to.equal(false)
 
 		expect(spy.called).to.equal(false)
+	})
+
+	describe('digestSecret + safeEqualToDigest (submitted side digested once)', () => {
+		it('digestSecret → 32-byte sha256 of the utf16le code units', () => {
+			const d = digestSecret('abc')
+			expect(d.length).to.equal(32)
+			expect(d.equals(crypto.createHash('sha256').update('abc', 'utf16le').digest())).to.equal(true)
+			// utf8 digest differ → utf16le mutant to default die
+			expect(d.equals(crypto.createHash('sha256').update('abc').digest())).to.equal(false)
+		})
+
+		it('same verdict as safeEqualSecret on a matrix of pairs, non-strings on the stored side too', () => {
+			const samples = ['', 'a', 'ab', 'abc', 'é', 'é', '\ud800', '\udfff', '�', '日本']
+			for (const a of samples) {
+				for (const b of [...samples, undefined, null, 1234, Buffer.from(a)]) {
+					expect(safeEqualToDigest(digestSecret(a), b), JSON.stringify([a, String(b)])).to.equal(safeEqualSecret(a, b))
+				}
+			}
+		})
+
+		it('stored side that is not a string → false, timingSafeEqual never reached', () => {
+			const spy = sinon.stub(crypto, 'timingSafeEqual').callsFake(() => true)
+			syncBuiltinESMExports()
+
+			expect(safeEqualToDigest(digestSecret('x'), undefined)).to.equal(false)
+			expect(safeEqualToDigest(digestSecret('x'), null)).to.equal(false)
+			expect(safeEqualToDigest(digestSecret('x'), 7)).to.equal(false)
+
+			expect(spy.called).to.equal(false)
+		})
+
+		it('one timingSafeEqual per stored value, handed the precomputed digest and the 32-byte stored digest', () => {
+			const spy = sinon.stub(crypto, 'timingSafeEqual').callsFake(() => false)
+			syncBuiltinESMExports()
+			const submitted = digestSecret('submitted')
+
+			safeEqualToDigest(submitted, 'first')
+			safeEqualToDigest(submitted, 'second')
+
+			expect(spy.callCount).to.equal(2)
+			for (const call of spy.getCalls()) {
+				const [left, right] = call.args as [Buffer, Buffer]
+				expect(left).to.equal(submitted)
+				expect(right.length).to.equal(32)
+			}
+		})
 	})
 })

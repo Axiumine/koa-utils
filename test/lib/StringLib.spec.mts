@@ -109,6 +109,41 @@ describe('StringLib', () => {
 				expect(otp).to.match(/^\d{6}$/)
 			}
 		})
+
+		// getRandomArbitrary excl max → max 999999 needs 1000000 as bound. Old 999999 → '999999' never drawn, 899999 values.
+		it('asks getRandomArbitrary for [100000, 1000000), so 999999 is reachable', () => {
+			const stub = sinon.stub(s, 'getRandomArbitrary').returns(123456)
+			try {
+				s.getRandomOTP()
+				expect(stub.calledOnceWithExactly(100000, 1000000)).to.equal(true)
+			} finally {
+				stub.restore()
+			}
+		})
+
+		it('gives 999999 when the draw is the largest value the range allows', () => {
+			const stub = sinon.stub(s, 'getRandomArbitrary').callsFake((_min, max) => max - 1)
+			try {
+				expect(s.getRandomOTP()).to.equal('999999')
+			} finally {
+				stub.restore()
+			}
+		})
+
+		it('gives 100000 when the draw is the smallest value the range allows', () => {
+			const stub = sinon.stub(s, 'getRandomArbitrary').callsFake((min) => min)
+			try {
+				expect(s.getRandomOTP()).to.equal('100000')
+			} finally {
+				stub.restore()
+			}
+		})
+
+		it('real draw of the last value of the range: [999999, 1000000) only yields 999999', () => {
+			for (let i = 0; i < 20; i++) {
+				expect(s.getRandomArbitrary(999999, 1000000)).to.equal(999999)
+			}
+		})
 	})
 
 	describe('isoToTimestamp', () => {
@@ -164,6 +199,33 @@ describe('StringLib', () => {
 			expect(s.makeLink('https://x', 'Y')).to.equal(
 				"<a target='_blank' href='https://x'>Y</a>"
 			)
+		})
+
+		// Doc pin (docs/code/lib-utilities.md, docs/security.md L19): makeLink = NOT XSS defence. Change → update docs same commit.
+		it('does NOT escape link or text: a quote in link adds an attribute, markup in text stays markup', () => {
+			expect(s.makeLink("x' onmouseover='alert(1)")).to.equal(
+				"<a target='_blank' href='x' onmouseover='alert(1)'>x' onmouseover='alert(1)</a>"
+			)
+			expect(s.makeLink('https://x', '<script>alert(1)</script>')).to.equal(
+				"<a target='_blank' href='https://x'><script>alert(1)</script></a>"
+			)
+		})
+
+		it('does NOT check the URL scheme: a javascript: URL is kept', () => {
+			expect(s.makeLink('javascript:alert(1)', 'click')).to.equal("<a target='_blank' href='javascript:alert(1)'>click</a>")
+		})
+	})
+
+	// Doc pin (docs/code/lib-utilities.md, docs/security.md L19): cleanHtml = tag stripper, NOT XSS defence.
+	describe('cleanHtml — not an XSS defence (documented)', () => {
+		it('keeps a < with no > after it, so an attribute breakout survives unchanged', () => {
+			const hostile = '"><img src=x onerror=alert(1) x='
+			expect(s.cleanHtml(hostile)).to.equal(hostile)
+			expect(`<input value="${s.cleanHtml(hostile)}">`).to.equal('<input value=""><img src=x onerror=alert(1) x=">')
+		})
+
+		it('keeps quotes, so an attribute injection survives unchanged', () => {
+			expect(s.cleanHtml('" onmouseover="alert(1)')).to.equal('" onmouseover="alert(1)')
 		})
 	})
 })

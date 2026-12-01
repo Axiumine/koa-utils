@@ -37,6 +37,57 @@ describe('createAbandonUser', () => {
 		})
 	})
 
+	describe('with a reason from a guard', () => {
+		it("'delete' hands it to the delete filter: unverified and at 5 strikes or more", async () => {
+			const { model, deleteOne } = makeModel()
+			const abandon = createAbandonUser({ model, paths: PATHS, mode: 'delete' })
+
+			await abandon('gone@test.com', 'strikes')
+
+			expect(JSON.parse(JSON.stringify(deleteOne.firstCall.args[0]))).to.deep.equal({
+				mail: 'gone@test.com',
+				'account.email.valid': { $ne: true },
+				'account.email.requestTimes': { $gte: 5 }
+			})
+		})
+
+		it("'soft-delete' hands it to the update filter, the $set stays the tombstone alone", async () => {
+			const { model, updateOne, deleteOne } = makeModel()
+			const abandon = createAbandonUser({ model, paths: PATHS, mode: 'soft-delete' })
+
+			await abandon('kept@test.com', 'strikes')
+
+			expect(JSON.parse(JSON.stringify(updateOne.firstCall.args[0]))).to.deep.equal({
+				mail: 'kept@test.com',
+				'account.email.valid': { $ne: true },
+				'account.email.requestTimes': { $gte: 5 }
+			})
+			expect(updateOne.firstCall.args[1]).to.deep.equal({ $set: { 'flags.deletedAt': true } })
+			expect(deleteOne.called).to.equal(false)
+		})
+
+		it("'soft-delete' with reason 'expired' filters on the last-request date", async () => {
+			const { model, updateOne } = makeModel()
+			const abandon = createAbandonUser({ model, paths: PATHS, mode: 'soft-delete' })
+
+			await abandon('kept@test.com', 'expired')
+
+			const filter = updateOne.firstCall.args[0] as Record<string, { $lt?: Date }>
+			expect(Object.keys(filter)).to.deep.equal(['mail', 'account.email.valid', 'account.email.dateLastReq'])
+			expect(filter['account.email.dateLastReq']?.$lt).to.be.instanceOf(Date)
+		})
+
+		it("'keep' ignores it and never touches the model", async () => {
+			const { model, updateOne, deleteOne } = makeModel()
+			const abandon = createAbandonUser({ model, paths: PATHS, mode: 'keep' })
+
+			await abandon('kept@test.com', 'strikes')
+
+			expect(deleteOne.called).to.equal(false)
+			expect(updateOne.called).to.equal(false)
+		})
+	})
+
 	describe("mode 'soft-delete'", () => {
 		it('sets the deleted path instead of removing the row, defaulting to true', async () => {
 			const { model, updateOne, deleteOne } = makeModel()

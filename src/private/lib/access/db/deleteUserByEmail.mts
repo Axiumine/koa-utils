@@ -1,6 +1,8 @@
-import { DEFAULT_VERIFY_EMAIL_PATHS, IVerifyEmailPaths, TAccessModel } from '@lib/access/accessPaths.mjs'
+import { DEFAULT_VERIFY_EMAIL_PATHS, IVerifyEmailPaths, TAbandonReason, TAccessModel } from '@lib/access/accessPaths.mjs'
 import { UserBase } from '@models/MongoDB/UserBase.mjs'
 import * as Sentry from '@private/lib/sentry.mjs'
+
+import { buildAbandonFilter } from './abandonFilter.mjs'
 
 /**
  * Hard delete of an abandoned pending registration, keyed by the login-email path.
@@ -8,14 +10,19 @@ import * as Sentry from '@private/lib/sentry.mjs'
  * Reached through `createAbandonUser`, which is what decides whether abandonment means this, a tombstone
  * flag or nothing at all — the package cannot know what deleting a row costs in a model it was handed.
  * See `TOnAbandon`.
+ *
+ * Called by a guard with a `reason`, it deletes only a row that still matches what the guard judged (see
+ * `buildAbandonFilter`), so a row re-armed, re-created or activated while the guard ran is not removed. Called
+ * without one it matches on the address alone, as before.
  */
-export const createDeleteUserByEmail = (model: TAccessModel, paths: IVerifyEmailPaths) =>
-	async function deleteUserByEmail(email: string) {
-		// Field name comes from the factory `paths` argument the consuming developer supplies at startup, never from request data.
-		// nosemgrep: koa-utils.nosql-injection.dynamic-filter-key
-		const ret = await model.deleteOne({ [paths.email]: email })
+export const createDeleteUserByEmail = (model: TAccessModel, paths: IVerifyEmailPaths): TDeleteUserByEmail =>
+	async function deleteUserByEmail(email: string, reason?: TAbandonReason) {
+		// The filter comes from `buildAbandonFilter`: its field names are the factory `paths` argument the consuming
+		// developer supplies at startup, never request data, and only `email` is a request value.
+		const ret = await model.deleteOne(buildAbandonFilter(paths, email, reason))
 
-		if (ret.deletedCount === 0) {
+		// With a reason, matching nothing is an expected outcome (the row changed under the guard), not a fault to report.
+		if (ret.deletedCount === 0 && reason === undefined) {
 			// The caller read this account moments ago and its guards decided the registration was abandoned, so
 			// nothing matching means the address moved, the path map is wrong, or another writer got there first.
 			// Reporting nothing is what left a delete that matched nothing indistinguishable from one that worked.
@@ -24,7 +31,7 @@ export const createDeleteUserByEmail = (model: TAccessModel, paths: IVerifyEmail
 	}
 
 /** Signature of the bound writer, for the modules that take it as a dependency. */
-export type TDeleteUserByEmail = ReturnType<typeof createDeleteUserByEmail>
+export type TDeleteUserByEmail = (email: string, reason?: TAbandonReason) => Promise<void>
 
 /** `UserBase`-bound default — the behaviour every existing consumer already imports. */
 export default createDeleteUserByEmail(UserBase, DEFAULT_VERIFY_EMAIL_PATHS)

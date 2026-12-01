@@ -8,7 +8,7 @@ import path from 'path'
 import sinon from 'sinon'
 
 import { sanitiseGlbFile } from '../../dist/files/sanitiseGlbFile.mjs'
-import { buildGlb, patchGlbJson } from '../helpers/glbFixtures.mjs'
+import { buildGlb, indexedTriangleGlb, packGlb, patchGlbJson } from '../helpers/glbFixtures.mjs'
 
 describe('files/sanitiseGlbFile', function () {
 	this.timeout(60_000)
@@ -101,6 +101,116 @@ describe('files/sanitiseGlbFile', function () {
 		const result = await sanitiseGlbFile(tmpFile)
 		expect(result.accepted).to.equal(false)
 		expect(await fs.pathExists(tmpFile)).to.equal(false)
+	})
+
+	describe('SECURITY: a hostile file never stays on disk', () => {
+		const failure = (code: string): NodeJS.ErrnoException => Object.assign(new Error(`${code}: simulated`), { code })
+		const settle = async (promise: Promise<unknown>): Promise<unknown> => {
+			try {
+				await promise
+			} catch (error) {
+				return error
+			}
+			return undefined
+		}
+
+		it('an extension entry that is an object: rejected, not thrown, and the file is deleted', async () => {
+			await fs.writeFile(tmpFile, packGlb({ asset: { version: '2.0' }, extensionsUsed: [{ toString: 0 }] }))
+			const result = await sanitiseGlbFile(tmpFile)
+			expect(result.reasons.map((reason) => reason.code)).to.deep.equal(['EXTENSION_NOT_ALLOWED'])
+			expect(await fs.pathExists(tmpFile)).to.equal(false)
+		})
+
+		it('a model the writer cannot write (meshopt, 4 indices): rejected as REWRITE_FAILED, the file is deleted', async () => {
+			await fs.writeFile(tmpFile, indexedTriangleGlb(4, true))
+			const result = await sanitiseGlbFile(tmpFile)
+			expect(result.reasons.map((reason) => reason.code)).to.deep.equal(['REWRITE_FAILED'])
+			expect(await fs.pathExists(tmpFile)).to.equal(false)
+		})
+
+		it('a JSON chunk nested 20000 deep: rejected, the process lives, the file is deleted', async () => {
+			await fs.writeFile(tmpFile, packGlb(`{"asset":{"version":"2.0"},"extras":${'['.repeat(20_000)}${']'.repeat(20_000)}}`))
+			const result = await sanitiseGlbFile(tmpFile)
+			expect(result.reasons.map((reason) => reason.code)).to.deep.equal(['JSON_INVALID'])
+			expect(await fs.pathExists(tmpFile)).to.equal(false)
+		})
+
+		it('sanitiseGlb throws: the file is deleted and the same error is thrown again', async () => {
+			// readFile → string. Not Uint8Array → sanitiseGlb throws TypeError, like any stage bug
+			sinon.stub(fsp, 'readFile').resolves('not bytes' as never)
+			syncBuiltinESMExports()
+			await fs.writeFile(tmpFile, await buildGlb())
+			const error = await settle(sanitiseGlbFile(tmpFile))
+			expect(error).to.be.instanceOf(TypeError)
+			expect((error as Error).message).to.equal('sanitiseGlb: input must be a Uint8Array or a Buffer')
+			expect(await fs.pathExists(tmpFile)).to.equal(false)
+		})
+
+		it('sanitiseGlb throws and rm fails as well: the error of sanitiseGlb is the one thrown', async () => {
+			// cast: readFile → string, not Buffer → sanitiseGlb throws TypeError
+			sinon.stub(fsp, 'readFile').resolves('not bytes' as never)
+			const removal = sinon.stub(fsp, 'rm').rejects(failure('EPERM'))
+			syncBuiltinESMExports()
+			await fs.writeFile(tmpFile, await buildGlb())
+			const error = await settle(sanitiseGlbFile(tmpFile))
+			expect(error).to.be.instanceOf(TypeError)
+			expect(removal.callCount).to.equal(1)
+		})
+
+		it('the file cannot be read: the error of fs is thrown and the file is left alone', async () => {
+			const cause = failure('EIO')
+			sinon.stub(fsp, 'readFile').rejects(cause)
+			const removal = sinon.spy(fsp, 'rm')
+			syncBuiltinESMExports()
+			const input = await buildGlb()
+			await fs.writeFile(tmpFile, input)
+			expect(await settle(sanitiseGlbFile(tmpFile))).to.equal(cause)
+			expect(removal.called).to.equal(false)
+			expect((await fs.readFile(tmpFile)).length).to.equal(input.length)
+		})
+
+		it('the write of the sanitised bytes fails (ENOSPC): the file is deleted and that error is thrown, not a raw leftover', async () => {
+			const cause = failure('ENOSPC')
+			sinon.stub(fsp, 'writeFile').rejects(cause)
+			const removal = sinon.spy(fsp, 'rm')
+			syncBuiltinESMExports()
+			await fs.writeFile(tmpFile, await buildGlb())
+			expect(await settle(sanitiseGlbFile(tmpFile))).to.equal(cause)
+			expect(await fs.pathExists(tmpFile)).to.equal(false)
+			expect(removal.args).to.deep.equal([[tmpFile, { force: true }]])
+		})
+
+		it('the write fails and rm fails too: the error of the write is thrown', async () => {
+			const cause = failure('EIO')
+			sinon.stub(fsp, 'writeFile').rejects(cause)
+			sinon.stub(fsp, 'rm').rejects(failure('EPERM'))
+			syncBuiltinESMExports()
+			await fs.writeFile(tmpFile, await buildGlb())
+			expect(await settle(sanitiseGlbFile(tmpFile))).to.equal(cause)
+		})
+
+		it('a write that half-worked is not left behind: the path holds no truncated GLB', async () => {
+			// cast: real writeFile has overloads, spec call only (file, data) → narrow signature
+			const real = fsp.writeFile.bind(fsp) as unknown as (file: string, data: Uint8Array) => Promise<void>
+			// cast: fake writeFile writes 100 bytes then fails, signature narrower than overloaded real one
+			sinon.stub(fsp, 'writeFile').callsFake((async (file: string, data: Uint8Array) => {
+				await real(file, data.subarray(0, 100))
+				throw failure('ENOSPC')
+			}) as unknown as typeof fsp.writeFile)
+			syncBuiltinESMExports()
+			await fs.writeFile(tmpFile, await buildGlb())
+			expect((await settle(sanitiseGlbFile(tmpFile)) as NodeJS.ErrnoException).code).to.equal('ENOSPC')
+			expect(await fs.pathExists(tmpFile)).to.equal(false)
+		})
+
+		it('a good file is written once and rm is not called', async () => {
+			const removal = sinon.spy(fsp, 'rm')
+			syncBuiltinESMExports()
+			await fs.writeFile(tmpFile, await buildGlb())
+			expect((await sanitiseGlbFile(tmpFile)).accepted).to.equal(true)
+			expect(removal.called).to.equal(false)
+			expect(await fs.pathExists(tmpFile)).to.equal(true)
+		})
 	})
 
 	it('an invalid option throws before the file is touched', async () => {

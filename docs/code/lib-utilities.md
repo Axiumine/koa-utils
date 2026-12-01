@@ -1,6 +1,6 @@
 # Lib — Utility Classes
 
-This section documents the small, dependency-free helper classes in `src/lib/`: `ArrayLib`, `DateLib`, `NumLib` and `StringLib`, plus the standalone `buildPrefixedRedisKey` function in `src/lib/Redis/`. They provide array diffing, legacy date parsing/formatting, locale-tolerant number parsing, string/HTML/random-value helpers used throughout the resolvers and middleware, and Redis key prefixing. **Import note:** despite the shared naming convention, only `DateLib` and `NumLib` expose `static` methods callable directly on the class; `ArrayLib` and `StringLib` declare plain instance methods, so consumers must `new` them first (e.g. `new StringLib().makeLink(...)`); `buildPrefixedRedisKey` is a plain function, not a class member. `RedisBoolean` and its `toRedisBooleanValue` / `fromRedisBooleanValue` codec are documented in [Lib — DB Error Mapping & Redis Booleans](./lib-datasource-errors.md), not here.
+This section documents the small, dependency-free helper classes in `src/lib/`: `ArrayLib`, `DateLib`, `NumLib` and `StringLib`, plus the standalone functions in `src/lib/Redis/`: `buildPrefixedRedisKey`, and the three session-revocation helpers `revokeUserSessions`, `ensureUserStamp` and `readUserStamp`. They provide array diffing, legacy date parsing/formatting, comma-decimal number parsing, tag-stripping/random-value/link helpers used throughout the resolvers and middleware, Redis key prefixing, and the per-user mark that ends every session of a user at once. **Import note:** despite the shared naming convention, only `DateLib` and `NumLib` expose `static` methods callable directly on the class; `ArrayLib` and `StringLib` declare plain instance methods, so consumers must `new` them first (e.g. `new StringLib().makeLink(...)`); `buildPrefixedRedisKey` is a plain function, not a class member. `RedisBoolean` and its `toRedisBooleanValue` / `fromRedisBooleanValue` codec are documented in [Lib — DB Error Mapping & Redis Booleans](./lib-datasource-errors.md), not here.
 
 ## `ArrayLib`
 
@@ -113,7 +113,7 @@ export class NumLib {
 }
 ```
 
-Single-purpose numeric helper for locale-tolerant decimal parsing. Its member is `static`.
+Single-purpose numeric helper for parsing a number typed with a comma as the decimal separator. It is **not** a locale-aware parser: it handles that one case and nothing else (see the warning below). Its member is `static`.
 
 ### `NumLib.parseFloatFixed(val)`
 
@@ -122,15 +122,32 @@ Single-purpose numeric helper for locale-tolerant decimal parsing. Its member is
 static parseFloatFixed(val: string): number
 ```
 
-Replaces every comma (`,`) in the input with a period (`.`) — since native `parseFloat` only recognizes `.` as the decimal separator — then parses the result with `parseFloat`. Use this for user-entered numbers that may use a European-style comma decimal separator (e.g. `"3,14"` → `3.14`).
+Replaces every comma (`,`) in the input with a period (`.`) — since native `parseFloat` only recognizes `.` as the decimal separator — then parses the result with `parseFloat`. It handles a single comma used as the decimal separator (e.g. `"3,14"` → `3.14`).
+
+**Warning — it does not validate the format.** Every comma becomes a dot and `parseFloat` stops at the first character it cannot read, so input that is not a plain number usually gives a wrong number, not `NaN`, and can even give `Infinity`:
+
+| Input | Result | Why |
+|---|---|---|
+| `'3,14'` | `3.14` | the supported case |
+| `'1.234,56'` | `1.234` | thousands separator: becomes `1.234.56`, `parseFloat` stops at the second dot |
+| `'1,234.56'` | `1.234` | same, with the separators the other way round |
+| `'1,2,3'` | `1.2` | every comma becomes a dot, parsing stops at the second one |
+| `'12abc'` | `12` | trailing characters are ignored |
+| `'1e3'` | `1000` | exponent notation is read |
+| `'1,5e2'` | `150` | the comma becomes a dot, then the exponent is read |
+| `'1e400'` | `Infinity` | exponent past the range of a double |
+| `'Infinity'`, `'-Infinity'` | `Infinity`, `-Infinity` | `parseFloat` reads the word |
+| `'0x10'` | `0` | `parseFloat` reads the `0`, then stops at `x` (hex is not read) |
+
+A `1.234,56` typed by a user in an amount field is read as `1.234`, a 1000-fold error that nothing reports. `NaN` is not the only non-number result either: `Number.isNaN(result)` is not a validity check, because `Infinity` passes it. Do not feed a price or a quantity through it without checking the format first (for example with your own pattern such as `/^\s*[+-]?\d+(?:[.,]\d+)?\s*$/`, then calling it).
 
 **Parameters:**
 
 | Name | Type | Description |
 |---|---|---|
-| val | string | Numeric string, potentially using `,` as the decimal separator. |
+| val | string | Numeric string, potentially using `,` as the decimal separator. No thousands separators, no trailing text: see the warning above. |
 
-**Returns:** `number` — the parsed floating-point value, or `NaN` if the (comma-normalized) string isn't numeric.
+**Returns:** `number` — the parsed floating-point value, or `NaN` if the (comma-normalized) string does not *start* with a number (`'abc'`, `''`). A string that starts with a number but continues with other characters is not `NaN`: the number is returned and the rest is dropped. `'1e400'` and `'Infinity'` give `Infinity`, which is a number as far as `Number.isNaN` is concerned: check `Number.isFinite(result)` as well, or validate the format first.
 
 ## `StringLib`
 
@@ -151,7 +168,9 @@ export class StringLib {
 }
 ```
 
-String/HTML sanitizing, random-value generation, date formatting and link-building helpers. All members are **instance** methods (no `static`); instantiate with `new StringLib()` before calling.
+Tag stripping, random-value generation, date formatting and link-building helpers. All members are **instance** methods (no `static`); instantiate with `new StringLib()` before calling.
+
+**Warning — `cleanHtml`, `cleanHtmlUndefined` and `makeLink` are not an XSS defence.** `cleanHtml` removes only complete `<...>` spans, and `makeLink` escapes nothing. Do not put the output of either in an HTML body or in an attribute, and do not build a link from a value a user controls. Encode every untrusted value for the place it goes to (HTML text, attribute, URL) with an encoder of your own: `escapeHtml`, the one this package uses for its mails (through `SocketLabsLib`), is internal and not exported. The package's own mails are not affected: they escape first, then build the link.
 
 ### `cleanHtml(str)`
 
@@ -160,9 +179,11 @@ String/HTML sanitizing, random-value generation, date formatting and link-buildi
 cleanHtml(str: string): string
 ```
 
-Strips every HTML tag from the string. A tag starts at a `<`, holds at least one character that is not `>` (a newline counts), and ends at the first `>` after it. Tags are matched left to right without overlap, and any `<` inside a tag goes with it (`<<a>` becomes an empty string). `<>` is not a tag and stays, and so does a `<` with no `>` after it, together with the text that follows. Does not decode entities or sanitize attributes beyond tag removal.
+Strips every HTML tag from the string. A tag starts at a `<`, holds at least one character that is not `>` (a newline counts), and ends at the first `>` after it. Tags are matched left to right without overlap, and any `<` inside a tag goes with it (`<<a>` becomes an empty string). `<>` is not a tag and stays, and so does a `<` with no `>` after it, together with the text that follows. Does not decode entities and does not touch quotes, so it is a tag stripper, not a sanitizer.
 
 Runs in linear time (a single left-to-right scan with `indexOf`). Through 7.1.0 it was `str.replace(/(<([^>]+)>)/gi, '')`, which is quadratic on input with many `<` and no `>` (ReDoS, CWE-1333: 80,000 characters took about 1.9 s). The output is byte-identical to that regex for every string input; a differential spec in `test/lib/StringLib.cleanHtml.spec.mts` keeps the old regex as an oracle.
+
+**Not safe in HTML.** Only a complete `<...>` span is removed. A `<` with no `>` after it, every `"` and `'`, and every entity stay. `cleanHtml('"><img src=x onerror=alert(1) x=')` returns its input unchanged, and `` `<input value="${cleanHtml(x)}">` `` with that input is `<input value=""><img src=x onerror=alert(1) x=">`. `cleanHtml('" onmouseover="alert(1)')` keeps the quotes and the attribute injection. The behaviour is deliberate (the output is pinned as byte-identical to the old regex): use it to drop markup from plain text, never to make text safe for HTML.
 
 A value that is not a string throws a `TypeError` (`cleanHtml expects a string`), as the regex form did: an array or a Buffer has no `replace`, and letting it through the scanner would return it unstripped. A `String` object is accepted and gives a primitive string.
 
@@ -172,7 +193,7 @@ A value that is not a string throws a `TypeError` (`cleanHtml expects a string`)
 |---|---|---|
 | str | string | Input string potentially containing HTML markup. |
 
-**Returns:** `string` — the input with all `<tag>` occurrences removed.
+**Returns:** `string` — the input with all complete `<tag>` spans removed. Not safe to embed in HTML.
 
 ### `cleanHtmlUndefined(str)`
 
@@ -181,7 +202,7 @@ A value that is not a string throws a `TypeError` (`cleanHtml expects a string`)
 cleanHtmlUndefined(str: string | undefined): string | undefined
 ```
 
-Same tag-stripping behavior (and the same linear running time) as `cleanHtml`, but passes `undefined` straight through unchanged instead of throwing, for optional string fields. Any other value that is not a string, `null` included, throws the same `TypeError`.
+Same tag-stripping behavior (and the same linear running time) as `cleanHtml`, but passes `undefined` straight through unchanged instead of throwing, for optional string fields. Any other value that is not a string, `null` included, throws the same `TypeError`. The same warning holds: its output is not safe in an HTML body or in an attribute.
 
 **Parameters:**
 
@@ -189,7 +210,7 @@ Same tag-stripping behavior (and the same linear running time) as `cleanHtml`, b
 |---|---|---|
 | str | string \| undefined | Input string, or `undefined`. |
 
-**Returns:** `string \| undefined` — `undefined` if the input was `undefined`, otherwise the HTML-stripped string.
+**Returns:** `string \| undefined` — `undefined` if the input was `undefined`, otherwise the tag-stripped string (not safe to embed in HTML).
 
 ### `randomString(length)`
 
@@ -215,9 +236,9 @@ Generates a cryptographically random string of exactly `length` characters: draw
 getRandomOTP(): string
 ```
 
-Generates a 6-digit numeric one-time-password by calling `this.getRandomArbitrary(100000, 999999)` and stringifying the result.
+Generates a 6-digit numeric one-time-password by calling `this.getRandomArbitrary(100000, 1000000)` and stringifying the result. `getRandomArbitrary` excludes its upper bound, so the call passes `1000000` to make `'999999'` possible. Through 11.0.0 it passed `999999`, so `'999999'` could never be produced and the space was 899,999 values instead of 900,000.
 
-**Returns:** `string` — a 6-digit numeric OTP (as a string, no leading zeros possible since the range starts at `100000`).
+**Returns:** `string` — a 6-digit numeric OTP (as a string, no leading zeros possible since the range starts at `100000`), uniform over `'100000'` to `'999999'`.
 
 ### `getRandomArbitrary(min, max)`
 
@@ -297,6 +318,8 @@ makeLink(link: string, linkText: string = ''): string
 
 Builds an HTML anchor tag opening in a new tab: `<a target='_blank' href='${link}'>${linkText === '' ? link : linkText}</a>`. If `linkText` is omitted (or an empty string), the link URL itself is used as the visible text.
 
+**Not safe for untrusted input.** Neither argument is escaped and the URL scheme is not checked. `makeLink("x' onmouseover='alert(1)")` gives `<a target='_blank' href='x' onmouseover='alert(1)'>…</a>`, `makeLink('javascript:alert(1)', 'click')` keeps the `javascript:` URL, and markup in `linkText` stays markup. Pass only values you built yourself, or encode them first (and allow only `http:` / `https:` URLs). The mails of this package call it only through a helper that escapes both values first.
+
 **Parameters:**
 
 | Name | Type | Description |
@@ -304,7 +327,7 @@ Builds an HTML anchor tag opening in a new tab: `<a target='_blank' href='${link
 | link | string | URL to use as the `href`. |
 | linkText | string | Visible link text; defaults to `''`, which falls back to displaying `link` itself. |
 
-**Returns:** `string` — an `<a target='_blank' href="...">...</a>` HTML string.
+**Returns:** `string` — an `<a target='_blank' href='...'>...</a>` HTML string, with `link` and `linkText` inserted as they are.
 
 ## `buildPrefixedRedisKey`
 
@@ -325,3 +348,184 @@ A standalone function (not a class member). Builds a Redis session key by adding
 | token | string | A raw uuid, or a token that may already carry `prefix`. |
 
 **Returns:** `string` — `token` unchanged if it already starts with `prefix`, otherwise `` `${prefix}${token}` ``.
+
+## Session revocation: the per-user mark
+
+Three functions in `src/lib/Redis/` end the sessions of one user, or let your own code take part in the check. They share one idea. Each user has one Redis string, the **mark**. Every session hash (`access:<uuid>` and `refresh:<uuid>`) carries a copy of the mark as its `stamp` field. A session is valid only while its stamp still matches the mark, and **a revoke** writes a new random mark in one command, so every session issued before it stops matching. No list of session keys is kept, no key is scanned and none is deleted: the dead hashes expire by their own TTL.
+
+Terms used on this page and in the rest of the docs:
+
+|Term|Meaning|
+|---|---|
+|mark|The value of `<REDIS_KEY>stamp:<id>`. One per user.|
+|seed|A mark that starts with `s` plus 32 hex digits. `ensureUserStamp` writes it when the user has no mark (first login, or the mark expired).|
+|revoke mark|A mark that starts with `r` plus 32 hex digits. `revokeUserSessions` writes it.|
+|stamp|The `stamp` field of a session hash: the mark as it was when the session was issued.|
+|legacy session|A session hash with no `stamp` field (written before revocation existed, or by your own code).|
+|revoke|One call of `revokeUserSessions`.|
+
+**Keys.** `<P>` is `process.env.REDIS_KEY`, read at call time. `<id>` is the user `_id` as 24 lower-case hex digits.
+
+|Key|Type|Value|TTL|
+|---|---|---|---|
+|`<P>stamp:<id>`|string|the mark|7862400 s (the refresh lifetime plus one day)|
+|`<P>access:<uuid>`|hash|`id`, `stamp`, plus whatever you add|30 to 90 minutes (`accessTokenExpiry()`)|
+|`<P>refresh:<uuid>`|hash|`id`, `access`, `stamp`|7776000 s (`REFRESH_TOKEN_EXPIRY`)|
+
+The mark is renewed by every login and every refresh (`ensureUserStamp`) and rewritten by every revoke, so it outlives every session issued under it. Each new mark is `randomBytes(16)` in hex, never a counter: a counter that restarted after a key loss would make revoked sessions valid again. The field name `stamp` is reserved in the session hashes, like `id` and `access`. It shows up in `ctx.state.user.stamp`. Cost: about 100 bytes per user who logged in within 91 days, plus 33 bytes per session hash.
+
+**The rule** is `isStampCurrent(sessionStamp, mark)` (see [`isStampCurrent`](./lib-access.md#isstampcurrent), pure, no peer):
+
+- a stamped session is valid only while its stamp equals the mark. An absent mark never matches, so a lost mark fails closed;
+- a legacy session is valid while the mark is absent or a seed, and the first revoke of that user ends it.
+
+**Where the package applies it:**
+
+- `authenticatedResourceHandler`: after the `HGETALL`, one `GET` of the mark. A stale session answers the 498 of an expired token. The `GET` is not cached, on purpose: a cache would reopen a window in which a revoked session still works.
+- `authenticatedAuthorizationHandler`: after the `HGETALL`, `ensureUserStamp`, then the compare (498 when stale). It sets `ctx.state.user.stamp` to the mark it validated.
+- `login4Ever`, `loginRememberme`, `loginAdmin`: `ensureUserStamp` inside the Mongo transaction, after the credentials and before the `lastLogin` write; both hashes are written with that stamp after the commit.
+- `refresh`: copies the stamp of `ctx.state.user` into the successor session and **never reads the mark**. A revoke that lands after the guard validated the session leaves the successor with the older stamp, so it is dead at its first use. Reading the mark in the resolver would stamp it with the new one and keep a revoked lineage alive.
+- `logout` never reads the mark: logging out a revoked session still deletes its keys.
+- `updatePassword`: revokes twice, see [`revokeSessions`](./lib-access.md#ending-sessions-on-a-reset--revokesessions).
+
+### `revokeUserSessions`
+
+**Import:** `import { revokeUserSessions } from '@axiumine/koa-utils/lib/Redis/revokeUserSessions'`
+
+**Signature:**
+```ts
+export async function revokeUserSessions(userId: string | { toHexString(): string }): Promise<void>
+```
+
+Ends every session of the user that was issued before the call: access and refresh, stamped or legacy. It is one command, `SETEX <P>stamp:<id> 7862400 r<32 hex digits>`, so it is atomic, O(1), unconditional (it works when the mark is absent, a seed or an earlier revoke mark), idempotent and touches one key. It deletes no session key. After it returns, every session of that user issued before it fails at its next check. A request whose check already passed its `GET` may finish: that request was in flight, it is not "again".
+
+Call it after you write `disabled` or `deleted` on an account, and after any event that must log a user out everywhere. **Nothing in the package notices a disabled or deleted account by itself**: `refresh` never reads the user. Writing the flag and then calling this function is what closes the hole; see the recipe below and [security.md](../security.md) R3.
+
+**Parameters:**
+
+| Name | Type | Description |
+|---|---|---|
+| userId | `string \| { toHexString(): string }` | The user `_id`: an `ObjectId`, or 24 hexadecimal digits in any case. It is lower-cased, so `'ABC...'` and the `ObjectId` of the same bytes give one key. |
+
+**Returns:** `Promise<void>`.
+
+**Throws:** `TypeError` for any other `userId`, before Redis is called (a typo never revokes nothing silently). It rejects with the node-redis error when Redis refuses or does not answer; the call is idempotent, so retry it.
+
+**Notes:** Needs `RedisConnect()` called in the process and the same `REDIS_KEY` and Redis instance as the process that serves the sessions; the package cannot check either. Imports no `mongoose`, and its `.d.mts` names no peer. Loading it loads `redis` (through `dataSources/Redis`). The Redis user needs `SETEX` on `<P>stamp:*`.
+
+### `ensureUserStamp`
+
+**Import:** `import { ensureUserStamp } from '@axiumine/koa-utils/lib/Redis/ensureUserStamp'`
+
+**Signature:**
+```ts
+export async function ensureUserStamp(userId: string | { toHexString(): string }): Promise<string>
+```
+
+Creates the user's mark when it is absent (a seed), renews its TTL, and returns the current mark. One round trip on one key: `MULTI`, `SETNX <P>stamp:<id> s<32 hex digits>`, `EXPIRE <P>stamp:<id> 7862400`, `GET <P>stamp:<id>`, `EXEC`, routed by the key (`redisClient.multi(key)`), so it works on a Redis Cluster. The answer is the third reply, the `GET`.
+
+For your own login code, which writes its own `access:` and `refresh:` hashes: write the result as the field `stamp` of both. Without it, after the first revoke of that user every new session of that user answers 498. Call it in one of the two orders of the recipes below. Any other order can leave a session made with an old password alive after a reset. Recipe A also depends on the second revoke of the reset succeeding; Recipe B does not.
+
+**Parameters:** `userId`, as for `revokeUserSessions`.
+
+**Returns:** `Promise<string>` — the current mark (a seed, or the revoke mark that is already there).
+
+**Throws:** `TypeError` for an invalid `userId` (before Redis is called), or `TypeError('Redis did not answer the user stamp as a string')` when the third reply is not a string. A refused `MULTI` rejects. It sets no deadline of its own: inside a Mongo transaction wrap it in one (the package logins cut it at 3000 ms, so a hung Redis fails the login before `lastLogin` is written).
+
+**Notes:** Needs `MULTI`, `EXEC`, `SETNX`, `EXPIRE` and `GET` on `<P>stamp:*`. The Redis documentation marks `SETNX` as deprecated (use `SET` with `NX`), but it still works in Redis 8, the server the maintainers test against. It is used because the options of `SET` differ between the versions of the npm package `redis` (node-redis) that the peer range `<7` allows, and `setNX` takes no options.
+
+### `readUserStamp`
+
+**Import:** `import { readUserStamp } from '@axiumine/koa-utils/lib/Redis/readUserStamp'`
+
+**Signature:**
+```ts
+export async function readUserStamp(userId: string | { toHexString(): string }): Promise<string | null>
+```
+
+The current mark of a user, or `null` when none exists. One `GET`, read only. For your own guard: pass the answer and the `stamp` field of the session hash to `isStampCurrent`, and treat a `false` as an expired session.
+
+**Parameters:** `userId`, as for `revokeUserSessions`.
+
+**Returns:** `Promise<string | null>`.
+
+**Throws:** `TypeError` for an invalid `userId`, before Redis is called.
+
+**Notes:** Read it from the primary: do not set `useReplicas` on a cluster client, or a lagging replica can answer the mark from before a revoke. Needs `GET` on `<P>stamp:*`.
+
+### Redis commands and ACL
+
+Key patterns: `~<P>access:* ~<P>refresh:* ~<P>stamp:*`. The mark key, `access:<uuid>` and `refresh:<uuid>` are never in one transaction (they sit in different slots of a Cluster), so no hash tags are needed.
+
+|Role|Commands|
+|---|---|
+|Resource service (`authenticatedResourceHandler` only)|`+hgetall +get`|
+|Login|`+multi +exec +hset +expire +del +setnx +get`|
+|Refresh (guard and resolver)|the login set plus `+hgetall`|
+|Logout (as before)|`+hget +multi +exec +del`|
+|Caller of `revokeUserSessions` (the reset flow, your own code)|`+setex` on `~<P>stamp:*`|
+
+Without these commands login, refresh and the resource middleware answer `500`. The maintainers test this package against Redis 8 only; older servers are not tested. The client is the npm package `redis` (node-redis), not the server: 6.3.1 is the version in this repository's `devDependencies`, and the peer range `<7` also allows 4.x and 5.x, which were not run here (see L27 of `docs/security.md`). No Lua, no `WATCH`, no `SCAN`, no `EVAL`. A proxy that refuses `MULTI` already broke login and refresh; the ensure adds `MULTI` to the refresh guard. A resource-only service (the middleware without refresh) needs only `HGETALL` and `GET`. The new commands were checked against `redis` 6.3.1 only. The code uses `setNX`, `setEx`, `expire`, `get` and `multi(routing)` only, and `ensureUserStamp` throws when its `GET` reply is not a string, whatever shape a failed `exec()` takes.
+
+Eviction: no `maxmemory-policy` except `noeviction` protects a mark, because a mark has a TTL and so every `allkeys-*` and every `volatile-*` policy (`volatile-ttl` too) can evict it. Under any of them a stamped session of that user whose mark was evicted fails closed: it answers `498` and the user logs in again. A legacy session (no `stamp` field), or a hash your own code wrote without a `stamp`, whose revoke mark was evicted is valid again until its own TTL (L23 of `docs/security.md`), and a refresh of it while the mark is absent seeds a new mark and renews the lineage. Use `noeviction` for the Redis that holds the marks, where a refused `SETEX`, `SETNX` or `HSET` fails closed (login, refresh and the reset answer `500`), and run step P of the upgrade so that no legacy hash exists.
+
+### Recipe: your own guard
+
+A guard of yours that reads the session hashes of this package must apply the same rule, or it keeps accepting revoked sessions. The test on `id` matters: `readUserStamp` throws a `TypeError` for anything but 24 hexadecimal digits (an ObjectId or its text), so a hash with a missing or malformed `id` would answer `500` instead of the answer of an expired token:
+
+```ts
+import { redisClient } from '@axiumine/koa-utils/dataSources/Redis'
+import { isStampCurrent } from '@axiumine/koa-utils/lib/access/isStampCurrent'
+import { readUserStamp } from '@axiumine/koa-utils/lib/Redis/readUserStamp'
+
+const session = await redisClient.hGetAll(`${process.env['REDIS_KEY']}${key}`) // key: 'access:<uuid>'
+const id = session['id']
+if (id === undefined || !/^[0-9a-f]{24}$/i.test(id)) throw new Error('no session') // unknown or malformed session: answer as for an expired token
+const mark = await readUserStamp(id)
+if (!isStampCurrent(session['stamp'], mark)) throw new Error('revoked') // treat as expired
+```
+
+A custom refresh guard must also set `ctx.state.user.stamp` to the mark it validated the session against (`ensureUserStamp`, then `isStampCurrent`): `refresh` answers `499` unless it is a non-empty string.
+
+### Recipe: your own login
+
+If your code writes its own `access:` and `refresh:` hashes, it must put the mark in both as the field `stamp`. There are two orders that keep a reset from leaving a session made with the old password alive. Recipe A needs the second revoke of the reset to succeed, Recipe B does not.
+
+**Recipe A, a login that does not write the user document.**
+
+1. Read only the `_id` by email.
+2. `const stamp = await ensureUserStamp(_id)`.
+3. Read the credentials and verify them.
+4. Write both session hashes with `stamp`.
+
+Recipe A depends on the second revoke of the reset. A login that ensures after the first revoke and before the commit gets the first revoke's mark, and the old password still verifies for it because the reset has not committed, so its session is stamped with that mark. Only the second revoke, after the commit, replaces the mark and ends that session. If the second revoke fails (Sentry only, the reset still answers `true`) or the process dies, that session made with the old password stays live until the next revoke of the user. Recipe B does not depend on it, because the write conflict aborts the login.
+
+**Recipe B, what the package logins do.** Inside one MongoDB transaction:
+
+1. Read and verify the credentials (the transaction snapshot is taken here).
+2. `const stamp = await ensureUserStamp(user._id)`, under a deadline.
+3. Write the user document (for example `login.lastLogin`).
+4. After the commit, write both session hashes with that stamp.
+
+In Recipe B the write of step 3 conflicts with the write a concurrent password reset makes to the same document, so MongoDB aborts the login and the driver re-runs it against the new password. That conflict is what protects the order. It needs the reset flow and the login to write the same collection. A login that reads the mark after the credentials and writes nothing to the user document is the one case the package cannot protect: use Recipe A for it, and watch the Sentry events of the second revoke of the reset.
+
+### Recipe: end the sessions of a disabled or deleted account
+
+The package cannot see your database write. Write the flag, then revoke:
+
+```ts
+import { revokeUserSessions } from '@axiumine/koa-utils/lib/Redis/revokeUserSessions'
+
+await Account.updateOne({ _id: user._id }, { $set: { 'account.disabled': true } })
+await revokeUserSessions(user._id)
+```
+
+If the process dies between the two calls, the account is blocked in the database but its live sessions keep working. Each `refresh` writes the successor refresh hash with a fresh 90 days and reads no user, so a session that is used renews itself and does not expire while it is used at least once every 90 days. A periodic sweep makes that safe. Revoke is O(1) and needs no index, so the sweep can revoke every disabled and deleted account on each run:
+
+```ts
+for await (const account of Account.find({ $or: [{ 'account.disabled': true }, { 'account.deleted': true }] }).select('_id').cursor()) {
+	await revokeUserSessions(account._id)
+}
+```
+
+Run it from a process that called `RedisConnect()` and uses the same `REDIS_KEY`. Once you clear the flag the sweep no longer selects the account, and its next login gets a session stamped with the mark that is then current. The filter matches a stored boolean `true` only. A database that still holds the string `'true'` in `account.disabled` or `account.deleted` (the schema was `type: String` through 5.0.3) is skipped by the sweep, so run `scripts/migrate-account-disabled-to-boolean.mjs` once first.

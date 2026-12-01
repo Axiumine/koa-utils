@@ -1,6 +1,6 @@
 import { escapeHtml } from './escapeHtml.mjs'
 import type { IEmailContent } from './IEmailContent.mjs'
-import { fixName, htmlLink, httpLinkBase } from './messageParts.mjs'
+import { fixName, htmlLink, httpLinkBase, linkRoot } from './messageParts.mjs'
 
 /** Registration confirmation. `link` is the finished confirmation URL. */
 export function verifyMessage(platformName: string, link: string, name: string): IEmailContent {
@@ -42,7 +42,7 @@ export function welcomeMessage(platformName: string, linkBase: string): IEmailCo
 /** Subscription confirmation with the activation code. */
 export function subscriptionMessage(platformName: string, linkBase: string, otp: string): IEmailContent {
 	const base = httpLinkBase(linkBase)
-	const url = `${base}/x/emailVerify`
+	const url = `${linkRoot(base)}/x/emailVerify`
 	return {
 		subject: `Activate your ${platformName} account`,
 		textBody: `To confirm your subscription on ${platformName}, open the following link in your browser

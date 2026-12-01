@@ -1,3 +1,6 @@
+import { envInt } from '@private/dataSources/envInt.mjs'
+import { envString } from '@private/dataSources/envString.mjs'
+import { errorMessage } from '@private/dataSources/errorMessage.mjs'
 import { loadEnv } from '@private/lib/loadEnv.mjs'
 import * as Sentry from '@private/lib/sentry.mjs'
 import pg from 'pg'
@@ -6,22 +9,27 @@ const { Client, Pool } = pg
 
 loadEnv()
 
-export const pgClient = new Client({
-	user: `${process.env['POSTGRESQL_USER']}`,
-	password: `${process.env['POSTGRESQL_PWD']}`,
-	host: `${process.env['POSTGRESQL_HOST']}`,
-	port: parseInt(`${process.env['POSTGRESQL_PORT']}`, 10),
-	database: `${process.env['POSTGRESQL_DBNAME']}`
-})
+// An unset POSTGRESQL_* variable stays undefined, so pg falls back to its own defaults (PGUSER, PGHOST, ...).
+const connection = {
+	user: envString(process.env['POSTGRESQL_USER']),
+	password: envString(process.env['POSTGRESQL_PWD']),
+	host: envString(process.env['POSTGRESQL_HOST']),
+	port: envInt(process.env['POSTGRESQL_PORT']),
+	database: envString(process.env['POSTGRESQL_DBNAME'])
+}
+
+/**
+ * A single `pg.Client`, for transactions and single-connection use. It cannot be reconnected: `pg` refuses a second
+ * `connect()` on a client, and a client whose connection dropped (restart, failover, proxy reset) stays unqueryable
+ * until the process restarts. `pgPool` is no way around that: when an idle pooled client fails, its error listener
+ * below ends the process. Run the service under a process manager that restarts it.
+ */
+export const pgClient = new Client(connection)
 
 export const pgPool = new Pool({
-	user: `${process.env['POSTGRESQL_USER']}`,
-	password: `${process.env['POSTGRESQL_PWD']}`,
-	host: `${process.env['POSTGRESQL_HOST']}`,
-	port: parseInt(`${process.env['POSTGRESQL_PORT']}`, 10),
-	database: `${process.env['POSTGRESQL_DBNAME']}`,
-	max: parseInt(`${process.env['POSTGRESQL_POOL_MAX']}`, 10),
-	idleTimeoutMillis: parseInt(`${process.env['POSTGRESQL_IDLE_TIMEOUT']}`, 10)
+	...connection,
+	max: envInt(process.env['POSTGRESQL_POOL_MAX']),
+	idleTimeoutMillis: envInt(process.env['POSTGRESQL_IDLE_TIMEOUT'])
 })
 
 // the pool will emit an error on behalf of any idle clients
@@ -37,7 +45,10 @@ pgPool.on('error', (err) => {
  * Client, for transaction and single connection
  */
 
-// Setting up a connection
+/**
+ * Connects `pgClient`. Call it once: a second call, after a failed connect or on a connected client, makes `pg` throw
+ * `Client has already been connected. You cannot reuse a client.`, which this function reports as `{ shutdown: true }`.
+ */
 export const PostgreSQLClientConnect = async () => {
 	console.info('[PostgreSQL Client] Try connect to database... ')
 
@@ -51,7 +62,7 @@ export const PostgreSQLClientConnect = async () => {
 				Sentry.captureException(e, {
 					extra: { detail: catchMex }
 				})
-				console.error(catchMex)
+				console.error(catchMex, errorMessage(e))
 			})
 		}
 		if (!pgClient.listenerCount('notification')) {

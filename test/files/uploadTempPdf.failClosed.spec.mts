@@ -11,6 +11,7 @@ import { uploadTempPdf } from '../../dist/files/uploadTempPdf.mjs'
 import { VirusScanError } from '../../dist/files/VirusScanError.mjs'
 import { dumpPdf, newLoadedPdf, newPlainPdf, saveCopy } from '../helpers/pdfFixtures.mjs'
 import { ISentryProbe, startSentryProbe } from '../helpers/sentryProbeS2.mjs'
+import { newXrefBombPdf } from '../helpers/xrefBombPdf.mjs'
 
 describe('uploadTempPdf — fail closed', () => {
 	let dir: string
@@ -134,6 +135,7 @@ describe('uploadTempPdf — fail closed', () => {
 
 		const dump = dumpPdf(readFileSync(result.tempFile))
 		expect(dump).to.not.include('SECRET-DOC-JS')
+		expect(dump).to.not.include('SECRET-JS-URI')
 		expect(dump).to.include('secret-link.example')
 		expect(scanFile.args).to.deep.equal([[result.tempFile], [result.tempFile]])
 	})
@@ -169,6 +171,15 @@ describe('uploadTempPdf — fail closed', () => {
 
 	it('a file that cannot be re-encoded is refused and deleted', async () => {
 		writeFileSync(source, saveCopy(newPlainPdf(), 'encrypt=aes-256,user-password=u,owner-password=o'))
+
+		const err = await failure(uploadTempPdf(upload(), { reEncode: true }))
+
+		expect(err.message).to.equal('Error storing pdf')
+		expect(existsSync(storedPath())).to.equal(false)
+	})
+
+	it('SECURITY: a file that declares more objects than its size allows is refused and deleted', async () => {
+		writeFileSync(source, newXrefBombPdf(1_000_000))
 
 		const err = await failure(uploadTempPdf(upload(), { reEncode: true }))
 

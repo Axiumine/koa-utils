@@ -38,6 +38,7 @@
 	],
 	"./files/IGlbContainer": [],
 	"./files/IGlbSanitiseResult": [],
+	"./files/IReEncodeLimits": [],
 	"./files/IUploadTemp": [],
 	"./files/VirusScanError": [
 		"VirusScanError"
@@ -647,8 +648,17 @@
 	"./lib/Redis/buildPrefixedRedisKey": [
 		"buildPrefixedRedisKey"
 	],
+	"./lib/Redis/ensureUserStamp": [
+		"ensureUserStamp"
+	],
 	"./lib/Redis/fromRedisBooleanValue": [
 		"fromRedisBooleanValue"
+	],
+	"./lib/Redis/readUserStamp": [
+		"readUserStamp"
+	],
+	"./lib/Redis/revokeUserSessions": [
+		"revokeUserSessions"
 	],
 	"./lib/Redis/toRedisBooleanValue": [
 		"toRedisBooleanValue"
@@ -671,6 +681,9 @@
 	],
 	"./lib/access/createVerifyEmailFlow": [
 		"createVerifyEmailFlow"
+	],
+	"./lib/access/isStampCurrent": [
+		"isStampCurrent"
 	],
 	"./lib/access/resetPwdMailer": [
 		"createResetPwdMailer",
@@ -700,7 +713,9 @@
 		"logThrow"
 	],
 	"./lib/db/login/ILoginSet": [],
+	"./lib/db/login/ILoginSetPaths": [],
 	"./lib/db/login/ILoginUnset": [],
+	"./lib/db/login/ILoginUnsetPaths": [],
 	"./lib/db/registerNewUser": [
 		"registerNewUser"
 	],

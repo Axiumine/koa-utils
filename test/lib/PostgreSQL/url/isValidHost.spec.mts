@@ -42,6 +42,19 @@ describe('isValidHost', () => {
 		'127.1',
 		'01.2.3.4',
 		'8080',
+		// hex last label: inet_aton read these as 127.0.0.1 and 222.173.190.239
+		'0x7f000001',
+		'0X7F000001',
+		'0x7f.0.0.0x1',
+		'0xdeadbeef',
+		'0xDEADBEEF',
+		'0xdEaDbEeF',
+		'0xABCDEF',
+		'host.0x7f',
+		'a.b.0xA',
+		// '0x' with no digit is a hex label too
+		'0x',
+		'host.0x',
 		'a b',
 		'',
 		`${'a'.repeat(64)}.example`,
@@ -59,5 +72,17 @@ describe('isValidHost', () => {
 		expect(isValidHost('host.123')).to.equal(false)
 		expect(isValidHost('host.12a')).to.equal(true)
 		expect(isValidHost('host.a12')).to.equal(true)
+	})
+
+	it('refuses a name whose last label is hex, but not one whose hex-looking label is not the last or not hex', () => {
+		// first label hex-like, last label a name → name, not address
+		expect(isValidHost('0x7f.example')).to.equal(true)
+		expect(isValidHost('0x7f000001.example.com')).to.equal(true)
+		// 0x inside a label, or a letter before it, or a non-hex digit after it → not the hex form
+		expect(isValidHost('host.a0x1')).to.equal(true)
+		expect(isValidHost('host.x0')).to.equal(true)
+		expect(isValidHost('host.0xg')).to.equal(true)
+		expect(isValidHost('host.0x1g')).to.equal(true)
+		expect(isValidHost('0xhost')).to.equal(true)
 	})
 })

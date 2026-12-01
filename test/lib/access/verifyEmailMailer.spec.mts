@@ -5,6 +5,8 @@
  * - socketLabsVerifyEmailMailer forward each of the 6 methods to the matching SocketLabs
  * template, args untouched. Wrong mapping → wrong copy from every guard at once.
  * - throttleMailer debounce per template AND per address, pass the delivery result through.
+ * - throttle key = <method>:<address lower-cased + trimmed>; mail still go to the address as given.
+ *   Case variants of one address shared no window → R6 "no mail-bomb" held for one spelling only.
  * - sendWelcome never debounced: fire once per account, on the one path already requiring
  * a valid hash → suppress it = a real user lose their welcome mail.
  */
@@ -142,6 +144,42 @@ describe('throttleMailer', () => {
 			'hashReqTooOld:a@test.com',
 			'accountDisabled:a@test.com'
 		])
+	})
+
+	// Router passed the raw URL spelling to the guards → every case variant of one address = own key = own mail.
+	// Key normalised here too: custom flow / direct caller of the exported guards covered, not only the router.
+	describe('SECURITY: case and padding variants of one address share one window', () => {
+		it('keys on the lower-cased, trimmed address', async () => {
+			const seen: string[] = []
+			const mailer = throttleMailer(inner, (key) => {
+				seen.push(key)
+				return true
+			})
+
+			await mailer.emailAlreadyValid('  Alice@X.COM \t')
+			await mailer.wrongHash('ALICE@x.com', 2)
+
+			expect(seen).to.deep.equal(['emailAlreadyValid:alice@x.com', 'wrongHash:alice@x.com'])
+		})
+
+		it('six spellings of one address mail once; the mail goes to the address as given', async () => {
+			const mailer = throttleMailer(inner, createMailThrottle({ windowMs: 1000 }))
+
+			for (const spelling of ['Alice@x.com', 'ALICE@x.com', 'aLICE@x.com', 'alice@X.com', ' alice@x.com', 'alice@x.com ']) {
+				await mailer.accountDisabled(spelling)
+			}
+
+			expect(inner.accountDisabled.calledOnceWithExactly('Alice@x.com')).to.equal(true)
+		})
+
+		it('different addresses still get their own window', async () => {
+			const mailer = throttleMailer(inner, createMailThrottle({ windowMs: 1000 }))
+
+			await mailer.tooMuchVerifyRequests('alice@x.com')
+			await mailer.tooMuchVerifyRequests('bob@x.com')
+
+			expect(inner.tooMuchVerifyRequests.calledTwice).to.equal(true)
+		})
 	})
 
 	it('never debounces sendWelcome', async () => {

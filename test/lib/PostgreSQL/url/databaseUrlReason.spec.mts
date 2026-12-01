@@ -47,6 +47,9 @@ describe('databaseUrlReason', () => {
 			// a host that is not a host
 			[`postgres://${ROLE}@db_internal:5432/app_dev?${FULL}`, 'url_host'],
 			[`postgres://${ROLE}@127.1:5432/app_dev?${FULL}`, 'url_host'],
+			// hex spelling of 127.0.0.1: inet_aton read both as the loopback address
+			[`postgres://${ROLE}@0x7f000001:5432/app_dev?${FULL}`, 'url_host'],
+			[`postgres://${ROLE}@0x7f.0.0.0x1:5432/app_dev?${FULL}`, 'url_host'],
 			[`postgres://${ROLE}@db%41.internal:5432/app_dev?${FULL}`, 'url_host'],
 			// scheme and syntax
 			[`mysql://${ROLE}@db.internal:5432/app_dev?${FULL}`, 'url_scheme'],

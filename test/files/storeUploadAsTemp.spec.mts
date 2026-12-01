@@ -285,6 +285,41 @@ describe('storeUploadAsTemp — options object', () => {
 		})
 	}
 
+	it('SECURITY: the number form refuses NaN before the upload is read, as the options form does', async () => {
+		// NaN = unset env var through Number(). `size > NaN` always false → before the fix no cap at all.
+		let read = false
+		const upload = Promise.resolve({
+			createReadStream: () => {
+				read = true
+				return createReadStream('/dev/null')
+			},
+			filename: 'a.png',
+			mimetype: 'image/png',
+			encoding: '7bit'
+		})
+
+		const err = await failure(storeUploadAsTemp(upload, Number.NaN))
+
+		expect(err).to.be.instanceOf(TypeError)
+		expect(err.message).to.equal('Invalid maxFileSize: expected a number, not NaN')
+		expect(read).to.equal(false)
+	})
+
+	it('the number form keeps its other values: Infinity is no limit, a negative one refuses every byte', async () => {
+		const big = await storeUploadAsTemp(makeUploadFromBuffer(Buffer.alloc(100), 'a.png'), Number.POSITIVE_INFINITY)
+		createdFiles.push(big.filePath)
+		expect(statSync(big.filePath).size).to.equal(100)
+
+		const err = await failure(storeUploadAsTemp(makeUploadFromBuffer(Buffer.alloc(1), 'a.png'), -1))
+
+		expect(err.message).to.equal('File size exceeds the limit of -1 bytes')
+
+		// size checked per 'data' chunk only → empty upload has none → accepted, as with 0 (docs say so)
+		const empty = await storeUploadAsTemp(makeUploadFromBuffer(Buffer.alloc(0), 'a.png'), -1)
+		createdFiles.push(empty.filePath)
+		expect(statSync(empty.filePath).size).to.equal(0)
+	})
+
 	it('the number form is used as it is: 0 accepts an empty upload only', async () => {
 		const ok = await storeUploadAsTemp(makeUploadFromBuffer(Buffer.alloc(0), 'a.png'), 0)
 		createdFiles.push(ok.filePath)

@@ -16,6 +16,10 @@ import { Types } from 'mongoose'
 import sinon from 'sinon'
 
 import { fakeVerifyEmailMailer } from '../../helpers/fakeVerifyEmailMailer.mjs'
+import { flushDetached } from '../../helpers/flushDetached.mjs'
+
+/** What mongo would receive: JSON drops the `trusted()` marker symbol mongoose puts on operator objects. */
+const plain = (value: unknown): unknown => JSON.parse(JSON.stringify(value))
 
 const EMAIL = 'user@example.com'
 const HASH = 'the-stored-verify-hash'
@@ -38,6 +42,7 @@ const PATHS = {
 type TFakeModel = TAccessModel & {
 	query: { selected: string }
 	findOne: sinon.SinonStub
+	find: sinon.SinonStub
 	updateOne: sinon.SinonStub
 	countDocuments: sinon.SinonStub
 	deleteOne: sinon.SinonStub
@@ -54,13 +59,26 @@ function makeModel(doc: unknown, qty = 0) {
 		lean: () => Promise.resolve(doc),
 		exec: () => Promise.resolve(doc)
 	}
+	// `find().select().limit().lean()` → rows, for the email-change lookup. No `sort`: resolver must not call one → TypeError if it does
+	const findQuery = {
+		select(fields: string) {
+			query.selected = fields
+			return findQuery
+		},
+		limit: () => findQuery,
+		lean: () => Promise.resolve(doc === null ? [] : [doc])
+	}
+	// awaited directly by enableEmailAccess (reads matchedCount), through .exec() by the others
 	const updateQuery = {
 		session: () => updateQuery,
-		exec: () => Promise.resolve({ modifiedCount: 1 })
+		exec: () => Promise.resolve({ modifiedCount: 1 }),
+		matchedCount: 1,
+		modifiedCount: 1
 	}
 	return {
 		query,
 		findOne: sinon.stub().returns(query),
+		find: sinon.stub().returns(findQuery),
 		updateOne: sinon.stub().returns(updateQuery),
 		countDocuments: sinon.stub().resolves(qty),
 		deleteOne: sinon.stub().resolves({ deletedCount: 1 })
@@ -160,6 +178,8 @@ describe('createVerifyEmailFlow', () => {
 
 			await flow.routerVerifyEmail()(ctx)
 
+			await flushDetached()
+
 			const [, update] = model.updateOne.firstCall.args
 			expect(update).to.deep.equal({ $inc: { 'verification.requestTimes': 1 } })
 			expect(wrongHash.calledOnceWithExactly(EMAIL, 2)).to.equal(true)
@@ -174,8 +194,16 @@ describe('createVerifyEmailFlow', () => {
 
 			await flow.routerVerifyEmail()(ctx)
 
+			await flushDetached()
+
 			expect(tooMuchVerifyRequests.calledOnceWithExactly(EMAIL)).to.equal(true)
-			expect(model.deleteOne.calledOnceWithExactly({ mail: EMAIL })).to.equal(true)
+			// reason 'strikes' → delete only a row still unverified and still at 5 strikes or more
+			expect(model.deleteOne.calledOnce).to.equal(true)
+			expect(plain(model.deleteOne.firstCall.args[0])).to.deep.equal({
+				mail: EMAIL,
+				verified: { $ne: true },
+				'verification.requestTimes': { $gte: 5 }
+			})
 			expect(sendWelcome.called).to.equal(false)
 		})
 
@@ -187,8 +215,15 @@ describe('createVerifyEmailFlow', () => {
 
 			await flow.routerVerifyEmail()(ctx)
 
+			await flushDetached()
+
 			expect(hashReqTooOld.calledOnceWithExactly(EMAIL)).to.equal(true)
-			expect(model.deleteOne.calledOnceWithExactly({ mail: EMAIL })).to.equal(true)
+			// reason 'expired' → delete only a row still unverified and still last requested before the cutoff
+			expect(model.deleteOne.calledOnce).to.equal(true)
+			const filter = model.deleteOne.firstCall.args[0] as Record<string, unknown>
+			expect(Object.keys(filter)).to.deep.equal(['mail', 'verified', 'verification.dateLastReq'])
+			expect(plain(filter['verified'])).to.deep.equal({ $ne: true })
+			expect((filter['verification.dateLastReq'] as { $lt: Date }).$lt).to.be.instanceOf(Date)
 			expect(sendWelcome.called).to.equal(false)
 		})
 
@@ -213,7 +248,7 @@ describe('createVerifyEmailFlow', () => {
 			const ret = await flow.emailChangeHashVerify.resolve(null, { email: EMAIL, hash: HASH })
 
 			expect(ret).to.equal(true)
-			expect(model.findOne.calledOnceWithExactly({ 'verification.pending': EMAIL })).to.equal(true)
+			expect(model.find.calledOnceWithExactly({ 'verification.pending': EMAIL })).to.equal(true)
 			expect(model.query.selected).to.equal(
 				'_id verification.hash verification.dateLastReq verification.requestTimes flags.deleted flags.disabled'
 			)
@@ -236,9 +271,12 @@ describe('createVerifyEmailFlow', () => {
 			const flow = createVerifyEmailFlow({ model, paths: PATHS })
 
 			expect(await flow.emailChangeHashVerify.resolve(null, { email: EMAIL, hash: 'wrong' })).to.equal(false)
+			await flushDetached()
+
 			const [, update] = model.updateOne.firstCall.args
 			expect(update).to.deep.equal({ $inc: { 'verification.requestTimes': 1 } })
-			expect(wrongHash.calledOnceWithExactly(EMAIL, 1)).to.equal(true)
+			// stored counter 1 + this attempt = strike 2
+			expect(wrongHash.calledOnceWithExactly(EMAIL, 2)).to.equal(true)
 		})
 	})
 
@@ -254,7 +292,8 @@ describe('createVerifyEmailFlow', () => {
 
 			await flow.routerVerifyEmail()(makeCtx().ctx)
 
-			expect(model.deleteOne.calledOnceWithExactly({ mail: EMAIL })).to.equal(true)
+			expect(model.deleteOne.calledOnce).to.equal(true)
+			expect((model.deleteOne.firstCall.args[0] as Record<string, unknown>)['mail']).to.equal(EMAIL)
 		})
 
 		it("'soft-delete' writes the deleted path and never calls deleteOne", async () => {
@@ -272,6 +311,12 @@ describe('createVerifyEmailFlow', () => {
 			expect(model.deleteOne.called).to.equal(false)
 			expect(model.updateOne.calledOnce).to.equal(true)
 			expect(model.updateOne.firstCall.args[1]).to.deep.equal({ $set: { 'flags.deleted': true } })
+			// same conditional filter as the hard delete: only a row still at 5 strikes, still unverified
+			expect(plain(model.updateOne.firstCall.args[0])).to.deep.equal({
+				mail: EMAIL,
+				verified: { $ne: true },
+				'verification.requestTimes': { $gte: 5 }
+			})
 			// disposal policy never decide whether the link is honoured
 			expect(redirects).to.deep.equal(['/x/email-check'])
 		})
@@ -317,7 +362,7 @@ describe('createVerifyEmailFlow', () => {
 
 			await flow.routerVerifyEmail()(makeCtx().ctx)
 
-			expect(custom.calledOnceWithExactly(EMAIL)).to.equal(true)
+			expect(custom.calledOnceWithExactly(EMAIL, 'strikes')).to.equal(true)
 			expect(model.deleteOne.called).to.equal(false)
 			expect(model.updateOne.called).to.equal(false)
 			// Returned member = the same writer the guards hold → report the policy in force,
@@ -344,6 +389,7 @@ describe('createVerifyEmailFlow', () => {
 			const flow = createVerifyEmailFlow({ model, paths: PATHS, mailer })
 
 			await flow.routerVerifyEmail()(makeCtx().ctx)
+			await flushDetached()
 
 			expect(mailer.emailAlreadyValid.calledOnceWithExactly(EMAIL)).to.equal(true)
 			// nothing reach the real client
@@ -356,6 +402,7 @@ describe('createVerifyEmailFlow', () => {
 
 			await flow.routerVerifyEmail()(makeCtx().ctx)
 			await flow.routerVerifyEmail()(makeCtx().ctx)
+			await flushDetached()
 
 			// Same address, same template, same window: the 2nd GET must not mail the owner
 			// again. Unauthenticated callers used to get 1 mail per request, unbounded.
@@ -368,6 +415,7 @@ describe('createVerifyEmailFlow', () => {
 
 			await first.routerVerifyEmail()(makeCtx().ctx)
 			await second.routerVerifyEmail()(makeCtx().ctx)
+			await flushDetached()
 
 			expect(alreadyValid.calledTwice).to.equal(true)
 		})
@@ -378,6 +426,7 @@ describe('createVerifyEmailFlow', () => {
 
 			await flow.routerVerifyEmail()(makeCtx().ctx)
 			await flow.routerVerifyEmail()(makeCtx().ctx)
+			await flushDetached()
 
 			expect(alreadyValid.calledTwice).to.equal(true)
 		})

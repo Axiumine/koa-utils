@@ -10,6 +10,7 @@ import sinon from 'sinon'
 import { Types } from 'mongoose'
 
 import { fakeVerifyEmailMailer } from '../../../helpers/fakeVerifyEmailMailer.mjs'
+import { flushDetached } from '../../../helpers/flushDetached.mjs'
 
 function build(dateLastReq: Date) {
 	const user = {
@@ -21,7 +22,7 @@ function build(dateLastReq: Date) {
 		}
 	}
 	const model = {
-		findOne: () => ({ select: () => ({ lean: () => Promise.resolve(user) }) }),
+		find: () => ({ select: () => ({ limit: () => ({ lean: () => Promise.resolve([user]) }) }) }),
 		countDocuments: sinon.stub().resolves(0)
 	}
 	const mailer = fakeVerifyEmailMailer()
@@ -74,6 +75,7 @@ describe('emailChangeHashVerify — mutation guards', () => {
 		const { mutation, mailer, confirmNewEmail } = build(new Date(cutoff.getTime() - 1))
 
 		const result = await mutation.resolve(null, { email: 'new@test.com', hash: 'correctHash' })
+		await flushDetached()
 
 		expect(result).to.equal(false)
 		expect(mailer.hashReqTooOld.calledOnceWithExactly('new@test.com')).to.equal(true)

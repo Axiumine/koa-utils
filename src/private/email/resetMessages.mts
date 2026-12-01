@@ -1,7 +1,7 @@
 import { escapeHtml } from './escapeHtml.mjs'
 import { FALLBACK_FOOTER, standaloneHeader } from './htmlFrame.mjs'
 import type { IEmailContent } from './IEmailContent.mjs'
-import { fixName, htmlLink, httpLinkBase } from './messageParts.mjs'
+import { fixName, htmlLink, httpLinkBase, linkRoot } from './messageParts.mjs'
 
 /** Password-reset request. `link` is the finished reset URL. */
 export function resetMessage(platformName: string, link: string, name: string): IEmailContent {
@@ -35,13 +35,23 @@ interface ILegacyRecipient {
 }
 
 /**
+ * A value in the query string of the legacy reset link. `encodeURI` is for a whole URL and leaves `+` (read back as a
+ * space), `&` and `#` (cut the value), `=` and `?` in place; `encodeURIComponent` escapes them. `@` is put back
+ * because a query allows it and the link of an ordinary address then stays as `encodeURI` always wrote it.
+ */
+function queryValue(value: string): string {
+	return encodeURIComponent(value).replaceAll('%40', '@')
+}
+
+/**
  * Legacy confirmation mail whose HTML part is a full standalone document. The reset URL carries the hash and
- * the `encodeURI`d address in its query string; it only appears in the HTML part, so it is escaped there.
+ * the address in its query string, each through {@link queryValue}; it only appears in the HTML part, so it is
+ * escaped there. The path is joined to the base with a single slash, whatever the base ends in.
  */
 export function resetConfirmationHashMessage(platformName: string, linkBase: string, to: ILegacyRecipient): IEmailContent {
 	const base = httpLinkBase(linkBase)
 	const subject = `Password change confirmation for ${platformName}`
-	const linkReset = base + '/index.php?q=reset&hash=' + to.hash + '&email=' + encodeURI(to.email)
+	const linkReset = `${linkRoot(base)}/index.php?q=reset&hash=${queryValue(to.hash)}&email=${queryValue(to.email)}`
 	return {
 		subject,
 		textBody: 'Hi ' + to.name + ', you have confirmed your new password. You can now log in at: ' + base + ' . ',

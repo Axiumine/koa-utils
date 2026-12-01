@@ -267,7 +267,7 @@ export const RefreshType = new GraphQLObjectType({
 })
 ```
 
-Return shape for the token `refresh` mutation: a success flag plus the newly-issued access token (paired with a rotated refresh token set via cookie, per the auth flow's rotate-both-tokens behavior).
+Return shape for the token `refresh` mutation: a success flag plus the newly-issued access token (paired with a new refresh token set via cookie; the previous access token is not revoked and stays valid until its own TTL, unless the user is revoked (`revokeUserSessions`, or a password reset), which ends it at once).
 
 **Fields:**
 

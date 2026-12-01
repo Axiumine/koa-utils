@@ -1,4 +1,5 @@
 import { assertFolder } from '@private/files/assertFolder.mjs'
+import { assertImageLimits } from '@private/files/assertImageLimits.mjs'
 import { assertWholeNumber } from '@private/files/assertWholeNumber.mjs'
 import { reEncode } from '@private/files/reEncode.mjs'
 import { replaceExtension } from '@private/files/replaceExtension.mjs'
@@ -21,8 +22,19 @@ export interface IUploadTempImageOptions {
 	tempDir?: string | undefined
 	/** limit of the upload in bytes. Default 5 MiB */
 	maxFileSize?: number | undefined
-	/** limit of width × height of the image (sharp `limitInputPixels`). Default: the limit of sharp */
+	/**
+	 * limit of width × height of the image (sharp `limitInputPixels`): a larger image is refused. Default 50 331 648, that is
+	 * 8192 × 6144, the full-resolution file of most 50 megapixel sensors (48 megapixel files of 8064 × 6048 pass too). A 51
+	 * megapixel medium-format file (8256 × 6192 = 51 121 152) needs a `maxPixels` of at least its pixel count. A value above
+	 * the default is used as it is
+	 */
 	maxPixels?: number | undefined
+	/**
+	 * images that may wait for a turn to be re-encoded. An upload that finds this many waiting is refused, but only after it
+	 * was stored and scanned: the waiting uploads keep their temp file (up to `maxFileSize` each) on disk, and the line of
+	 * ClamAV scans is not bounded by this option. Default 100
+	 */
+	maxWaiting?: number | undefined
 	/** WebP encoder of the result. Default `{ lossless: true, quality: 100 }`. A `quality` given without `lossless` makes the output lossy */
 	webp?: { lossless?: boolean | undefined; quality?: number | undefined } | undefined
 }
@@ -30,12 +42,12 @@ export interface IUploadTempImageOptions {
 
 // A wrong option is a programming error: it is thrown as it is, before the upload is read
 function assertOptions(options: IUploadTempImageOptions) {
-	assertKnownKeys(options, ['tempDir', 'maxFileSize', 'maxPixels', 'webp'], 'options')
-	const { tempDir, maxFileSize, maxPixels, webp = {} } = options
+	assertKnownKeys(options, ['tempDir', 'maxFileSize', 'maxPixels', 'maxWaiting', 'webp'], 'options')
+	const { tempDir, maxFileSize, webp = {} } = options
 	assertKnownKeys(webp, ['lossless', 'quality'], 'webp')
 	if (tempDir !== undefined) assertFolder(tempDir, 'tempDir')
 	if (maxFileSize !== undefined) assertWholeNumber(maxFileSize, 'maxFileSize')
-	if (maxPixels !== undefined) assertWholeNumber(maxPixels, 'maxPixels')
+	assertImageLimits(options)
 	if (webp.quality !== undefined) assertWholeNumber(webp.quality, 'webp.quality', 100)
 }
 
@@ -53,7 +65,10 @@ async function removeTempFiles(filePath: string) {
 }
 
 // Everything done to the stored upload (steps as in Readme.md). Whatever refuses it, no temp file stays behind
-async function checkAndReEncode({ fileName, filePath }: IStoreFile, { maxPixels, webp = {} }: IUploadTempImageOptions) {
+async function checkAndReEncode(
+	{ fileName, filePath }: IStoreFile,
+	{ maxPixels, maxWaiting, webp = {} }: IUploadTempImageOptions
+) {
 	try {
 		await validateJpgPngExtension(fileName, filePath)
 		await validateJpgPngMimeType(filePath)
@@ -62,7 +77,7 @@ async function checkAndReEncode({ fileName, filePath }: IStoreFile, { maxPixels,
 		// step 3
 
 		const { quality, webpLossless } = encoderOf(webp)
-		return await reEncode(filePath, 'webp', quality, { webpLossless, maxPixels })
+		return await reEncode(filePath, 'webp', quality, { webpLossless, maxPixels, maxWaiting })
 		// await checkForNSFW(filePath)
 		// step 4 - safe file name (ok)
 		// step 5 - rate limit (ok)
@@ -81,6 +96,12 @@ async function checkAndReEncode({ fileName, filePath }: IStoreFile, { maxPixels,
  * Validate file extension, Mime Type, scan with ClamAV, re encode to webp, rename final file
  *
  * Fails closed: the upload is refused unless ClamAV said it is clean. A refused upload leaves no file behind.
+ *
+ * An image of more than `maxPixels` (default 50 331 648) is refused before it is decoded: the limit of `sharp` itself would
+ * let a small upload take gigabytes of memory. Even at the default one image can take up to about 2.1 GB, and at most four
+ * images (one per core on a smaller machine) are decoded at once in a process, so a process can hold about 8.5 GB; a smaller
+ * host passes a lower `maxPixels`. The other uploads wait, `maxWaiting` of them at most (default 100). An upload that finds the
+ * line full is refused, and that happens after it was stored and scanned, not when it arrives.
  * @todo log uploaded file
  * @param img
  * @param options

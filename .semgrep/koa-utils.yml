@@ -28,7 +28,7 @@
 
 rules:
   # --- NoSQL injection (Mongoose) ---------------------------------------------------
-  # STATUS: fires on 7 real lines today, all suppressed inline with nosemgrep and a reason:
+  # STATUS: fires on 6 real lines today, all suppressed inline with nosemgrep and a reason:
   # the computed key is a field name from the access factory `paths` argument (trusted
   # startup config, never request data). Kept as a regression guard: the sink category
   # (Mongoose findOne/find/update*/delete*/countDocuments filters) genuinely exists all
@@ -82,7 +82,7 @@ rules:
     metadata:
       category: security
       confidence: MEDIUM
-      status: regression-guard (7 findings on real code, all suppressed with a reason; detection proven by `yarn semgrep:canary`)
+      status: regression-guard (6 findings on real code, all suppressed with a reason; detection proven by `yarn semgrep:canary`)
       cwe: 'CWE-943: Improper Neutralization of Special Elements in Data Query Logic'
       references:
         - https://www.mongodb.com/docs/manual/faq/security/#how-can-i-prevent-injection-attacks-in-mongodb-

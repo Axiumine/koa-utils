@@ -1,6 +1,7 @@
 import { defaultVerifyEmailMailer, IVerifyEmailMailer } from '@lib/access/verifyEmailMailer.mjs'
 
 import { EMAIL_CHECK_LINK } from './Constants.mjs'
+import { notify } from './notify.mjs'
 
 /**
  * The account carries the lockout flag.
@@ -9,14 +10,16 @@ import { EMAIL_CHECK_LINK } from './Constants.mjs'
  * template for both states. Kept as two guards so the chain reads as the two distinct conditions it checks.
  *
  * Counter-less like the rest, so the mailer is injected and the default one is debounced. See
- * `createMailThrottle`.
+ * `createMailThrottle`. The send is detached (`notify`), so the response time does not depend on the mail
+ * provider.
  */
 export const createHandleIfAccountDisabled = (mailer: IVerifyEmailMailer) =>
-	async function handleIfAccountDisabled(email: string, disabled: boolean = false) {
+	function handleIfAccountDisabled(email: string, disabled: boolean = false): Promise<void> {
 		if (disabled) {
-			await mailer.accountDisabled(email)
-			throw new Error(EMAIL_CHECK_LINK)
+			notify(() => mailer.accountDisabled(email))
+			return Promise.reject(new Error(EMAIL_CHECK_LINK))
 		}
+		return Promise.resolve()
 	}
 
 /** Signature of the bound guard, for the modules that take it as a dependency. */

@@ -8,7 +8,7 @@ A library, not a service. It has no process, port or scheduler of its own. A con
 
 ## Structure
 
-There is no barrel. Each public symbol lives in its own file and is reachable only through its own `exports` subpath (302 of them). That is a design decision with a consequence: a consumer that never imports a subpath never loads the optional peer behind it.
+There is no barrel. Each public symbol lives in its own file and is reachable only through its own `exports` subpath (309 of them). That is a design decision with a consequence: a consumer that never imports a subpath never loads the optional peer behind it.
 
 ```mermaid
 flowchart LR
@@ -43,8 +43,8 @@ flowchart LR
 |---|---|---|
 | `koa/` | Middleware that authenticates a request (`authenticatedResourceHandler`, `authenticatedAuthorizationHandler`, `authenticatedLogoutHandler`), the top-level error handler (`createKoaErrorHandler`, a factory with no peer, and `tdwKoaErrorHandler`, its GraphQL + Sentry wrapper), the verify-email router | Redis, Keygrip |
 | `graphQL/` | Mutation definitions (`signUp`, `login*`, `refresh`, `logout`, `resetPwd`, `updatePassword`, `emailChangeHashVerify`), object and input types, `throw*` error helpers, Mongoose models | MongoDB, Redis, SocketLabs |
-| `lib/access/` | Model-agnostic factories (`createResetPwdFlow`, `createVerifyEmailFlow`) that bind the reset and verification flows to any Mongoose model and field layout | MongoDB |
-| `lib/` | Token generation, bcrypt helpers, cookie options, input validators, redirect allowlist, small utility classes, and `lib/db/` (user registration and lookup, request and error logs) | MongoDB (through `lib/db/` only) |
+| `lib/access/` | Model-agnostic factories (`createResetPwdFlow`, `createVerifyEmailFlow`) that bind the reset and verification flows to any Mongoose model and field layout, and `isStampCurrent`, the pure check of a session against the user's mark | MongoDB; Redis, lazily, to end the sessions after a reset |
+| `lib/` | Token generation, bcrypt helpers, cookie options, input validators, redirect allowlist, small utility classes, `lib/db/` (user registration and lookup, request and error logs), and `lib/Redis/` (key prefixing, and `revokeUserSessions`, `ensureUserStamp`, `readUserStamp`, the helpers of the per-user session mark) | MongoDB (through `lib/db/` only), Redis (through `lib/Redis/` session helpers only) |
 | `dataSources/` | Connect and disconnect helpers for the four stores, and the module-level connection objects (`redisClient`, `sequelize`, `pgPool`). `REDIS_TLS` is read here (through `private/dataSources/`) | MongoDB, Redis, PostgreSQL, MariaDB |
 | `files/` | Upload pipeline: stream to a temp file, extension and MIME check, ClamAV scan, image re-encode, move; and the GLB sanitiser, which checks a 3D model against a policy and writes a clean copy | local disk, ClamAV |
 | `email/` | Transactional email through SocketLabs: `SocketLabsLib` (the library's own mails) and `createSocketLabsSender` (a sender for a mail you composed, which `SocketLabsLib` also sends through) | SocketLabs HTTPS API |
@@ -55,21 +55,33 @@ flowchart LR
 
 **Sign-up and verification.** `signUp` writes a user with `account.email.valid = false` and an `account.email.hash`, then mails a link. The verify-email router checks email and hash through a chain of `handleIf*` guards, enables the account and redirects to a path on an allowlist.
 
-**Login.** `login*` compares the password with bcrypt, creates a random access token and a random refresh token, stores both in Redis with a TTL, sets a signed `refresh_token` cookie and returns the access token in the response body.
+**Login.** `login*` compares the password with bcrypt inside a MongoDB transaction, then reads the user's mark in Redis (`ensureUserStamp`, under a 3000 ms deadline) and writes `login.lastLogin`. After the commit it creates a random access token and a random refresh token, stores both in Redis with a TTL and the `stamp` field, sets a signed `refresh_token` cookie and returns the access token in the response body. The conflict that keeps a login that checked an old password from committing next to a password reset comes from the `lastLogin` write that follows the credential read in the same transaction, because the reset writes the same document. The mark is read before that write so that the write lock of the user document is not held during the Redis call, and it is read inside the transaction: a mark read after the commit would reopen the hole.
 
-**Authenticated request.** `authenticatedResourceHandler` reads `Authorization: Bearer access:<uuid>`, checks the UUID shape, looks the key up in Redis, rejects a blocked or deleted account and fills `ctx.state.user`. Nothing is cached between requests.
+**Authenticated request.** `authenticatedResourceHandler` reads `Authorization: Bearer access:<uuid>`, checks the UUID shape, looks the key up in Redis, rejects a blocked or deleted account, then reads the user's mark with one more `GET` and rejects a session whose `stamp` is no longer current (498, the answer of an expired token), and fills `ctx.state.user`. Nothing is cached between requests, the mark included.
 
-**Refresh and logout.** `authenticatedAuthorizationHandler` verifies the signed refresh cookie with the consumer's Keygrip instance and reads the refresh entry; `refresh` rotates both tokens and deletes the old entry. `logout` deletes the Redis keys and clears the cookie.
+**Refresh and logout.** `authenticatedAuthorizationHandler` verifies the signed refresh cookie with the consumer's Keygrip instance, reads the refresh entry, ensures the user's mark and compares it with the session (498 when stale), and puts the mark it validated into `ctx.state.user.stamp`; `refresh` issues a new access token and a new refresh token that inherit that stamp, and deletes the old refresh entry; the resolver never reads the mark itself, so a revoke that lands after the guard leaves the successor with an older stamp, dead at its first use. The previous access token stays valid until its own TTL (a revoke ends it), and a call is refused (`499`) unless `ctx.state.user` exists, its `refreshToken` is a non-empty string, its `id` is neither `undefined` nor `null` and its `stamp` is a non-empty string: of this package's middleware only `authenticatedAuthorizationHandler` sets all three. `logout` clears the cookie, then deletes the refresh entry, the access token that entry names and the access token the client sent (if the Redis user may not run `MULTI`, `EXEC` or `HGET`, it falls back to a plain `DEL` of the refresh entry and the access token that entry names is not revoked). Login and `refresh` write each session hash and its TTL in one `MULTI`/`EXEC`, so the Redis user, and any proxy, must allow `MULTI` and `EXEC`: without them login and `refresh` answer `500`.
 
-**Password reset.** `resetPwd` stores a random `account.resetHash` and mails a link; `updatePassword` accepts it only within its window and only if the hash matches. It never reads or writes the email-verification hash.
+**Password reset.** `resetPwd` stores a random `account.resetHash` and mails a link; `updatePassword` accepts it only within its window and only if the hash matches. It never reads or writes the email-verification hash. A committed reset ends every session of the account: the last step of the transaction writes a new mark for the user (a failure aborts the reset), and a second write follows the commit, before the confirmation mail (a failure goes to Sentry only).
 
-**Upload.** The stream is capped (5 MB by default), written to a temp file, checked by extension and by magic number, scanned by ClamAV and, for images, re-encoded with sharp without metadata. `uploadTempImage` and `uploadTempPdf` reject a file that fails a step, one the scan could not check included, and delete it. A PDF is re-encoded only when asked (`uploadTempPdf(pdf, { reEncode })`): MuPDF writes it again, in a worker thread, without its active content ([security.md](security.md) L13).
+**Upload.** The stream is capped (5 MB by default), written to a temp file, checked by extension and by magic number, scanned by ClamAV and, for images, re-encoded with sharp without metadata. `uploadTempImage` and `uploadTempPdf` reject a file that fails a step, one the scan could not check included, and delete it. A PDF is re-encoded only when asked (`uploadTempPdf(pdf, { reEncode })`): MuPDF writes it again, in a worker thread, without its scripts and actions (links stay by default), and a file that would cost too much is refused ([security.md](security.md) L13).
 
 **Direct upload to object storage.** The server signs a `PUT` URL with the content type and length (`presignPutUrl`), the browser uploads to the bucket, and a worker of the consumer downloads the object under a size limit (`getObjectToFile`), checks it and stores the result under another key (`putObject`).
 
+## Sessions in Redis
+
+A session is two Redis hashes plus the user's mark. `<P>` is `REDIS_KEY`, read at call time.
+
+|Key|Type|Value|TTL|
+|---|---|---|---|
+|`<P>stamp:<id>`|string|the mark: `s` (a seed) or `r` (a revoke mark) plus 32 random hex digits|7862400 s (91 days)|
+|`<P>access:<uuid>`|hash|`id`, `stamp`, and any field you add|30 to 90 minutes|
+|`<P>refresh:<uuid>`|hash|`id`, `access`, `stamp`|90 days|
+
+A session is valid only while its `stamp` equals the mark of its user (`isStampCurrent`). `revokeUserSessions` writes a new random mark in one `SETEX`, which ends every session issued before it, with no index, no scan and no key deleted: the dead hashes expire by their own TTL. A session with no `stamp` field (made before this existed, or by your own code) is valid until the first revoke of its user. A lost mark fails closed for a stamped session. No Redis transaction holds two of these keys, so the design works on a Redis Cluster. The cost is one `GET` per authenticated request, not cached on purpose. The Redis commands each role needs are in [lib-utilities.md](code/lib-utilities.md#redis-commands-and-acl); the limits are in [security.md](security.md).
+
 ## Configuration and state
 
-The library keeps no persistent state of its own. In memory it holds module-level connection objects, the ClamAV scanner created by `initClamScan()` and, per verify-email flow, a small map used to debounce notification mails. Configuration is environment variables (see the table in [README.md](../README.md#environment-variables)), read from `process.env`, which each module fills through the internal `loadEnv` (`dotenv` when it is installed, nothing when it is not), plus the arguments the consumer passes in (the Keygrip instance, the `paths` of the access factories, custom mailers). Persistent state is in the consumer's MongoDB (users, logs) and Redis (sessions).
+The library keeps no persistent state of its own. In memory it holds module-level connection objects, the ClamAV scanner created by `initClamScan()` and, per verify-email flow, a small map used to debounce notification mails. Configuration is environment variables (see the table in [README.md](../README.md#environment-variables)), read from `process.env`, which each module fills through the internal `loadEnv` (`dotenv` when it is installed, nothing when it is not), plus the arguments the consumer passes in (the Keygrip instance, the `paths` of the access factories, custom mailers). Persistent state is in the consumer's MongoDB (users, logs) and Redis (sessions and the per-user mark).
 
 ## Build and release
 

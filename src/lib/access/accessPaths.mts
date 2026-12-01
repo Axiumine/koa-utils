@@ -1,16 +1,37 @@
-import { Model } from 'mongoose'
+import { Model, Types } from 'mongoose'
 
 /**
  * Any mongoose model an access flow can be pointed at.
  *
- * Deliberately `Model<any>`: the flows only ever call `findOne`, `updateOne`, `countDocuments` and
+ * Deliberately `Model<any>`: the flows only ever call `findOne`, `find`, `updateOne`, `countDocuments` and
  * `deleteOne` with computed field paths, so nothing here can be typed against a concrete document
  * shape without forcing every consumer to describe theirs. The `paths` map below is what pins the
  * contract instead — a wrong path is a runtime no-op, which is why the defaults are exported and the
  * flows are tested against them.
+ *
+ * `any` also means a model double or wrapper is not checked against the calls, so what the flows read back is
+ * stated here. `findOne(filter).select(projection)` (with `.session(session)` in the reset reader) ends in
+ * `.lean()` and resolves a plain object or `null`. `find(filter).select(projection).limit(n).lean()` resolves an array
+ * (`emailChangeHashVerify`; it calls no `.sort()`). `updateOne` returns a mongoose query: `confirmNewEmail` calls
+ * `.exec()` on it and `removeResetReq` calls `.session(session).exec()`, the other writers await it. What it
+ * resolves matters in two places: `enableEmailAccess` reads `matchedCount` (activation needs exactly 1, so a
+ * double that resolves nothing makes every activation fail), and the password writer treats a falsy result as a
+ * failed write (500). `deleteOne` resolves the delete result, whose `deletedCount` the default `deleteUserByEmail`
+ * reads. `countDocuments` resolves a number.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- deliberate Model<any>: the flows use computed field paths, see the doc above
 export type TAccessModel = Model<any>
+
+/**
+ * Ends every session of one account. Passed as `revokeSessions` to `createResetPwdFlow` and `createUpdatePasswordMutation`;
+ * it receives the `_id` of the account whose password was reset. Its result is ignored, a rejection is not.
+ *
+ * It runs at least twice per reset: inside the database transaction (a rejection aborts the reset, the password stays
+ * unchanged and the link stays valid), and again after the commit (a rejection only goes to Sentry). The transaction
+ * callback can be re-run by the driver, and every run calls it again. So it must be idempotent and fast: each call is cut
+ * off after 3 seconds.
+ */
+export type TRevokeSessions = (userId: Types.ObjectId) => Promise<unknown>
 
 /**
  * Field paths the password-reset flow reads and writes.
@@ -150,3 +171,14 @@ export function resolveVerifyEmailPaths(paths?: Partial<IVerifyEmailPaths>): IVe
  * survives, and disposing of it becomes the caller's job.
  */
 export type TOnAbandon = 'delete' | 'soft-delete' | 'keep'
+
+/**
+ * Why a guard is disposing of a pending registration, passed to the disposal writer as its optional second
+ * argument.
+ *
+ * `'strikes'` is the fifth wrong hash and `'expired'` a link older than 3 days. The default writers use it to
+ * delete only a row that still deserves it when the write runs: the guard judged a snapshot read earlier, and
+ * a row re-armed, re-created or activated since is left alone. A writer you supply may ignore the argument,
+ * and one called without it (`flow.deleteUserByEmail(email)`) matches on the address alone, as before.
+ */
+export type TAbandonReason = 'strikes' | 'expired'

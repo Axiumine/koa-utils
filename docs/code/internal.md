@@ -1,6 +1,93 @@
 # Internal Helpers (private/)
 
-Everything under `src/private/**` is **INTERNAL** — none of it appears in `package.json` `exports`, and per `CLAUDE.md` it must never be added there or imported by consumers. These modules exist purely to back the *public* surface (mutations like `signUp`, `loginRememberme`, `login4Ever`, `loginAdmin`, the `routerVerifyEmail` Koa router, and the image-upload wrappers `reEncodeToJpeg`/`reEncodeToPng`/`reEncodeToWebp`). This doc is for maintainers only: the Redis connection-scheme helpers, image re-encode/MIME sniffing internals, the `UserAdminKoaUtils` Mongo model, GraphQL context shapes used by internal resolvers, the login-check pipeline (Mongo + SQL variants, Redis session write), and the `handleIf*`/`db/*` chain that backs email verification. Every symbol below has **Import:** `_internal — not exported_` since none of it is reachable from outside the package.
+Everything under `src/private/**` is **INTERNAL** — none of it appears in `package.json` `exports`, and per `CLAUDE.md` it must never be added there or imported by consumers. These modules exist purely to back the *public* surface (mutations like `signUp`, `loginRememberme`, `login4Ever`, `loginAdmin`, the `routerVerifyEmail` Koa router, and the image-upload wrappers `reEncodeToJpeg`/`reEncodeToPng`/`reEncodeToWebp`). This doc is for maintainers only: the Redis connection-scheme helpers, the environment and error helpers of the legacy data sources, image re-encode/MIME sniffing internals, the `UserAdminKoaUtils` Mongo model, GraphQL context shapes used by internal resolvers, the login-check pipeline (Mongo + SQL variants, Redis session write), the helpers of the per-user session mark (the check every guard runs and the revoke of the reset flow), and the `handleIf*`/`db/*` chain that backs email verification. Every symbol below has **Import:** `_internal — not exported_` since none of it is reachable from outside the package.
+
+## `dataSources/` — environment and error helpers
+
+Five helpers backing `dataSources/MariaDB.mts`, `dataSources/PostgreSQL.mts` and `dataSources/Redis.mts`. They exist so the unset-variable and error-text rules of the legacy data sources live in one place and stay under coverage.
+
+### `envString`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export const envString = (value: string | undefined): string | undefined
+```
+
+Turns the value of one connection setting into what the driver expects: `value || undefined`. An unset or empty variable is `undefined`, never the string `'undefined'` that an interpolated template literal (`` `${process.env.X}` ``) gives. `pg` and Sequelize fall back to their own defaults (the `PG*` variables, `localhost`, no password) only for a falsy setting, so the truthy `'undefined'` string used to switch the fallback off and produce a connection attempt as role `'undefined'` on host `'undefined'`. The call site passes `process.env['NAME']` itself, so the variable is read at module load and stays a literal key.
+
+| Name | Type | Description |
+|---|---|---|
+| value | string \| undefined | `process.env['POSTGRESQL_USER']`, `process.env['MARIADB_IP']`, ... |
+
+**Returns:** `string | undefined` — `value`, or `undefined` for `undefined` and `''`.
+
+### `envInt`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export const envInt = (value: string | undefined): number | undefined
+```
+
+Turns the value of one connection setting into a whole number: `parseInt(value, 10)`, kept only when `Number.isSafeInteger`, else `undefined`. Unset, empty, `'abc'` and a number too large to be exact all give `undefined`, never `NaN`: this matters to `pg-pool` for `idleTimeoutMillis`: it applies its 10 s default only for `undefined` and keeps a `NaN`, which switched the idle eviction off. `max` already fell back to 10 clients for any falsy value (`NaN` and `0` included), so routing `POSTGRESQL_POOL_MAX` through `envInt` changes nothing for the pool. An explicit `'0'` is `0`, and a negative value is returned as it is, for the caller to judge (`MARIADB_RETRY` clamps it to 1). Leading digits are read as `parseInt` always did (`'12abc'` is `12`).
+
+| Name | Type | Description |
+|---|---|---|
+| value | string \| undefined | `process.env['POSTGRESQL_IDLE_TIMEOUT']`, `process.env['MARIADB_RETRY']`, ... |
+
+**Returns:** `number | undefined`.
+
+### `envDigits`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export const envDigits = (value: string | undefined): number | undefined
+```
+
+The strict twin of `envInt`, used for `MARIADB_TIMEOUT` only. Only a string made of decimal digits counts (`'5000'`, `'0'`, `'007'` is `7`); it is turned into a number with `Number`, and kept only when it is a safe integer. Everything else is `undefined`, as if the variable were unset: empty, `'30s'`, `'1e3'`, `'1.5'`, `'-5'`, `'+5'`, `' 5 '`, `'0x10'`, a non-ASCII digit, and a run of digits too large to be exact. It is not `envInt` on purpose: `envInt` reads leading digits as `parseInt` always did, which suits the settings that were parsed that way before, but `MARIADB_TIMEOUT` did nothing until it was wired to the server's `max_statement_time`, and read by prefix `'30s'` would become a real 30 ms limit and `'1e3'` a 1 ms one, so the server would abort every statement where a malformed value used to be ignored.
+
+| Name | Type | Description |
+|---|---|---|
+| value | string \| undefined | `process.env['MARIADB_TIMEOUT']` |
+
+**Returns:** `number | undefined`.
+
+### `errorMessage`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export const errorMessage = (error: unknown): string
+```
+
+The text the `error` listeners of `pgClient` and `redisClient` log next to their fixed line, never empty. A value that is not an `Error` is the fixed text `'not an Error'`. An `Error` is its `message`; when that is empty, the messages of the errors it holds (an `AggregateError`, joined with `'; '`), then its string `code`, then its string `name`. The fallbacks matter because since Node 20 a connect to a host with more than one address (`localhost`, any dual-stack name) fails with an `AggregateError` whose own `message` is `''` and whose `code` is `ECONNREFUSED`: the Redis listener then logs `connect ECONNREFUSED ::1:6379; connect ECONNREFUSED 127.0.0.1:6379` (node-redis reports that failure through its `error` event; `pg` rejects `connect()` with it and emits no `error` event, so the `pgClient` listener sees only the failures of an established connection). A `message`, `code` or `name` that is not a string counts as missing.
+
+An `Error` is recognised across realms: `value instanceof Error` or the internal Error brand (`Error.isError`, available from Node 24), so an `Error` created in a `vm` context or a Jest sandbox, which is not an `instanceof Error` here, still gives its message; an `AggregateError` is read through its `errors` array (`Array.isArray`), not `instanceof AggregateError`, for the same reason. An object that merely looks like an error (a `message` property and nothing more) is not one and gives `'not an Error'`.
+
+It never prints the value itself, because a driver error can carry connection settings and a non-`Error` value could be anything. It never throws either, since it runs inside an event listener: a value that cannot be read (a `message` getter that throws, a revoked `Proxy`) gives the fixed text `'unreadable error'`, which is also what an `Error` with an empty message, no code and an empty name gives.
+
+**Returns:** `string`.
+
+### `isRetryableConnectionError`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export const isRetryableConnectionError = (error: unknown): boolean
+```
+
+The one entry of `retry.match` of the `sequelize` instance in `dataSources/MariaDB.mts`. `true` for an instance of Sequelize's `ConnectionError`, which the mariadb dialect throws only while it opens a connection (refused, host not found or not reachable, invalid, any other connect failure), except `AccessDeniedError` (the credentials; a retry cannot fix them) and `ConnectionAcquireTimeoutError` (the pool stayed exhausted for the whole `acquire` period; a retry would queue for another period, `max` times over). `false` for everything else, in particular every `DatabaseError` (duplicate key, data too long, syntax error, deadlock, a connection lost while the statement runs): those either fail the same way again or may already be committed.
+
+It never throws and answers `false` for any value, so a `null` or `undefined` rejection (only a consumer hook such as `beforeQuery` can produce one; the dialect never does) and a hostile object (a `Proxy` whose prototype lookup throws) are not retried and reach the caller as they are, after one attempt. That takes two things, both about how `retry-as-promised` 7 calls a `match` function. It first tries `error instanceof match` and uses `match(error)` as a predicate only when that throws. `instanceof` throws for an arrow function (no `prototype`) when the error is an object, but not for `null`, `undefined` or any other primitive: it answers `false`, the library goes on to `err.toString()` inside its own `.catch` handler, throws there, and the query never settles with an unhandled `TypeError` (with the old empty `match` such a rejection reached the caller). So the function carries a `Symbol.hasInstance` that throws for every value, defined with `Object.defineProperty` because `Function.prototype[Symbol.hasInstance]` is not writable, and the library always takes the predicate path. The body is wrapped in `try` / `catch` returning `false`, so a throw of the filter itself cannot reach the same handler. The `Symbol.hasInstance` also means the function cannot be used with `instanceof` yourself: it throws a `TypeError` for every operand. The spec of `dataSources/MariaDB.mts` drives a real `sequelize.query` with a `null`, an `undefined` and a hostile rejection through it, so a change in that behaviour of the library shows up as a failing test. The module imports `sequelize`, so `./dataSources/MariaDB` is listed under `sequelize` in `test/__snapshots__/peer-reach.json`.
+
+**Returns:** `boolean`.
 
 ## `dataSources/` — Redis connection scheme
 
@@ -97,8 +184,9 @@ The only escaping helper of the mail templates. Converts the value with `String(
 
 - `fixName(name: string): string` — `` ` ${name}` `` or `''` for the empty name (raw; callers escape it for the HTML part).
 - `htmlLink(link: string, linkText = ''): string` — `StringLib.makeLink(escapeHtml(link), escapeHtml(linkText))`: the URL is escaped as an attribute value and as visible text, so a quote, `<` or `&` in the address, hash or base cannot leave the `href`.
-- `httpLinkBase(linkBase: string): string` — returns `linkBase` exactly as given when it is an absolute `http:` / `https:` URL, otherwise throws `throwInternalError()` (500 `Internal Server Error`, `Error reported to Dev Team.`). Judged on the URL the WHATWG parser returns (`URL.parse`), not on a prefix: the scheme must be `http:` or `https:`, the user name and password must be empty, and the string must hold no control character, whitespace or backslash (the parser would strip or rewrite them, and the base is emitted as written). Every builder that takes a `linkBase` calls it first, and `SocketLabsLib.sendEmailChangeVerify` calls it on `APP_DOMAIN`; see [Link base validation](./email.md#link-base-validation).
-- `confirmationLink(linkBase, linkPath, emailTo, hash): string` — `<base><path>/<encodeURI(emailTo)>/<hash>`; every trailing slash of the base and every leading slash of the path are dropped, one leading slash is added to the path. `linkBase` goes through `httpLinkBase` first. The trailing-slash strip is a loop on `endsWith`, because `/\/+$/` backtracks quadratically on long slash runs.
+- `httpLinkBase(linkBase: string): string` — returns `linkBase` exactly as given when it is an absolute `http:` / `https:` URL, otherwise throws `throwInternalError()` (500 `Internal Server Error`, `Error reported to Dev Team.`). Judged on the URL the WHATWG parser returns (`URL.parse`), not on a prefix: the scheme must be `http:` or `https:`, the user name and password must be empty, and the string must hold no control character, whitespace or backslash (the parser would strip or rewrite them, and the base is emitted as written). Every builder that takes a `linkBase` calls it first, and `SocketLabsLib.sendEmailChangeVerify` reaches it on `APP_DOMAIN` through `confirmationLink`; see [Link base validation](./email.md#link-base-validation).
+- `linkRoot(linkBase: string): string` — `httpLinkBase(linkBase)` with every trailing slash dropped: the base a path is joined to, so `<root>/path` has one slash however `APP_DOMAIN` was spelled (`https://app.example.com/` and `https://app.example.com` give the same link). Slashes inside the base are kept. Used by `confirmationLink`, `subscriptionMessage` and `resetConfirmationHashMessage`; every place that shows the base itself, as a link or as text, keeps it as written: the home link of `welcomeMessage` and `resetConfirmationMessage`, the platform-name link of `subscriptionMessage`, the "log in at" text of `resetConfirmationHashMessage`. The trailing-slash strip is a loop on `endsWith`, because `/\/+$/` backtracks quadratically on long slash runs.
+- `confirmationLink(linkBase, linkPath, emailTo, hash): string` — `<root><path>/<email>/<hash>`; the root is `linkRoot(linkBase)` (so `linkBase` goes through `httpLinkBase` first), every leading slash of the path is dropped and one is added. The address goes through `encodeURI` and then `#`, `?` and `/` are escaped (`%23`, `%3F`, `%2F`, a module-private `encodeEmailSegment`): `encodeURI` leaves those three, and a URL parser reads them as a fragment, a query or another segment, so the route `/check/verify-email/:email/:hash` never matched `a#b@x.com`. `@` and `+` stay as written, so an address without `#`, `?` or `/` gives the bytes `encodeURI` always gave. The hash is appended as given.
 
 ### `htmlFrame`
 
@@ -106,7 +194,7 @@ The only escaping helper of the mail templates. Converts the value with `String(
 
 ### `accountMessages`, `resetMessages`, `noticeMessages`
 
-Builders, one per mail: `verifyMessage`, `changeVerifyMessage`, `welcomeMessage`, `subscriptionMessage`, `otpMessage` (account); `resetMessage`, `resetConfirmationMessage`, `resetConfirmationHashMessage` (reset); `ACCOUNT_DISABLED`, `ACCOUNT_BANNED`, `EMAIL_ALREADY_VALID`, `HASH_REQ_TOO_OLD`, `TOO_MUCH_VERIFY_REQUESTS` (constants), `wrongHashMessage`, `alertDevMessage`, `postReportedMessage` (notice). Builders that take a link receive the finished URL and show it raw in `textBody` and escaped in `htmlBody`. The builders that take a `linkBase` (`welcomeMessage`, `subscriptionMessage`, `resetConfirmationMessage`, `resetConfirmationHashMessage`) run it through `httpLinkBase` before using it, and throw `throwInternalError()` for a base that is not an absolute `http(s)` URL. `wrongHashMessage(times)` throws `throwInternalError()` when `times > 5`, as `SocketLabsLib.wrongHash` always did. A new interpolated value in any builder must go through `escapeHtml` (or `htmlLink` for a URL) in the HTML part.
+Builders, one per mail: `verifyMessage`, `changeVerifyMessage`, `welcomeMessage`, `subscriptionMessage`, `otpMessage` (account); `resetMessage`, `resetConfirmationMessage`, `resetConfirmationHashMessage` (reset); `ACCOUNT_DISABLED`, `ACCOUNT_BANNED`, `EMAIL_ALREADY_VALID`, `HASH_REQ_TOO_OLD`, `TOO_MUCH_VERIFY_REQUESTS` (constants), `wrongHashMessage`, `alertDevMessage`, `postReportedMessage` (notice). Builders that take a link receive the finished URL and show it raw in `textBody` and escaped in `htmlBody`. The builders that take a `linkBase` (`welcomeMessage`, `subscriptionMessage`, `resetConfirmationMessage`, `resetConfirmationHashMessage`) run it through `httpLinkBase` before using it, and throw `throwInternalError()` for a base that is not an absolute `http(s)` URL. `subscriptionMessage` and `resetConfirmationHashMessage` join their path to `linkRoot(base)`, so a trailing slash on `APP_DOMAIN` does not give `//x/emailVerify` or `//index.php`. `resetConfirmationHashMessage` puts the hash and the address in a query string, each through a module-private `queryValue` (`encodeURIComponent`, then `%40` written back as `@`): `encodeURI` left `+`, `&`, `#` and `=`, so `john+tag@gmail.com` was read back as `john tag@gmail.com`. An ordinary address and hash give the same bytes as before. `wrongHashMessage(times)` throws `throwInternalError()` when `times > 5`, as `SocketLabsLib.wrongHash` always did. A new interpolated value in any builder must go through `escapeHtml` (or `htmlLink` for a URL) in the HTML part.
 
 ### `orFalse`
 
@@ -147,9 +235,8 @@ Type-only interface `{ subject: string; textBody: string; htmlBody: string }`, e
 ```ts
 type AvailableFormatInf = 'jpeg' | 'png' | 'webp' | 'avif'
 
-export interface IReEncodeOptions {
+export interface IReEncodeOptions extends IReEncodeLimits {
 	webpLossless?: boolean | undefined
-	maxPixels?: number | undefined
 }
 
 export async function reEncode(
@@ -160,7 +247,7 @@ export async function reEncode(
 )
 ```
 
-Re-encodes an image file to `ext` via `sharp` and returns the new file path. It swaps the extension in `filePath` (`replaceExtension`) to compute `finalFilepath`, reads the source into a `Buffer`, and runs `sharp(input, { limitInputPixels: maxPixels }).rotate().jpeg/png/webp/avif(...).toFile(finalFilepath)` depending on `ext`. `rotate()` without an angle applies the EXIF orientation (it is `autoOrient()`, and also exists in `sharp` releases older than 0.34, which the open-ended `sharp` peer range allows). No call asks `sharp` to keep metadata, so the output has no EXIF, XMP, IPTC or ICC profile and is in sRGB. `jpeg`/`png` use `{ quality, progressive: true }`; `webp` uses `{ quality, lossless: webpLossless }` (default `true`); `avif` uses `{ quality, lossless: true }`. Any `sharp` failure, a pixel count over `maxPixels` included, is captured via `Sentry.captureException` and re-thrown as a plain `Error('Error processing the image')`. If the original file's extension differs from `ext`, the source file is `fs.unlink`ed afterward (failure there is captured and re-thrown as `throwInternalError()`).
+Re-encodes an image file to `ext` via `sharp` and returns the new file path. It swaps the extension in `filePath` (`replaceExtension`) to compute `finalFilepath`, then, in a turn of a module-level limiter (`createLimiter(Math.min(4, availableParallelism()), 'Too many images are waiting to be re-encoded')`, called with `maxWaiting`), reads the source into a `Buffer`, and runs `sharp(input, { limitInputPixels: maxPixels }).rotate().jpeg/png/webp/avif(...).toFile(finalFilepath)` depending on `ext`. `rotate()` without an angle applies the EXIF orientation (it is `autoOrient()`, and also exists in `sharp` releases older than 0.34, which the open-ended `sharp` peer range allows). No call asks `sharp` to keep metadata, so the output has no EXIF, XMP, IPTC or ICC profile and is in sRGB. `jpeg`/`png` use `{ quality, progressive: true }`; `webp` uses `{ quality, lossless: webpLossless }` (default `true`); `avif` uses `{ quality, lossless: true }`. `maxPixels` defaults to 50 331 648, that is 8192 × 6144, the full-resolution file of most 50 MP sensors (48 MP files of 8064 × 6048 pass too; a 51 MP medium-format file of 8256 × 6192 = 51 121 152 pixels is over it and needs a `maxPixels` of at least its pixel count). The limit of `sharp`, 268 402 689, let a 3.5 MB PNG take 2.6 GB; even at the default one image takes up to about 2.1 GB (see `docs/code/files.md`). `maxWaiting` defaults to 100. The limiter is one `createLimiter` per process for images, separate from the one of `files/reEncodePdf`: the two lines share no place and no waiting call. The image line has no time limit per image (`files/reEncodePdf` has `timeout`): a JPEG of 4.3 MB with 8192 × 6144 pixels of random noise held a place for about 27 s (lossless WebP, default options, one call), so a few such uploads can hold all places, and a full line of 100 then needs more than ten minutes to drain. Any `sharp` failure, a pixel count over `maxPixels` included, is captured via `Sentry.captureException` and re-thrown as a plain `Error('Error processing the image')`. A call that finds `maxWaiting` others waiting is refused with `Error('Too many images are waiting to be re-encoded')` before the file is read, and is not reported to Sentry. If the original file's extension differs from `ext`, the source file is `fs.unlink`ed afterward (failure there is captured and re-thrown as `throwInternalError()`).
 
 **Parameters:**
 
@@ -170,11 +257,12 @@ Re-encodes an image file to `ext` via `sharp` and returns the new file path. It 
 | ext | keyof FormatEnum \| AvailableFormatInf | Target format; only `'jpeg' \| 'png' \| 'webp' \| 'avif'` are actually handled |
 | quality | number | Encode quality, default `100` |
 | options.webpLossless | boolean | WebP only, default `true` |
-| options.maxPixels | number | `sharp` `limitInputPixels`; unset keeps the limit of `sharp` |
+| options.maxPixels | number | `sharp` `limitInputPixels`; default 50 331 648 |
+| options.maxWaiting | number | Calls that may wait for a turn of the limiter; default 100 |
 
 **Returns:** `Promise<string>` — the new file path (`finalFilepath`), with the original extension replaced by `ext`.
 
-**Throws:** Plain `Error('Error processing the image')` if `sharp` fails; `throwInternalError()` if the post-conversion `unlink` of the original file fails.
+**Throws:** Plain `Error('Error processing the image')` if `sharp` fails or the image is over `maxPixels`; `Error('Too many images are waiting to be re-encoded')` for a full line; `throwInternalError()` if the post-conversion `unlink` of the original file fails. The options are not validated here: `reEncodeToJpeg`, `reEncodeToPng`, `reEncodeToWebp` and `uploadTempImage` check them first.
 
 **Notes:** The type signature admits any `keyof FormatEnum`, but the if/else chain only encodes `jpeg`/`png`/`webp`/`avif` — passing any other format key silently writes nothing, yet the function still proceeds to unlink the original file (if extensions differ) and returns a path to a file that was never written. Callers must restrict `ext` to the four handled values.
 
@@ -198,7 +286,33 @@ Swaps the last extension of the file name in a path (`ext` without the dot). A p
 export function assertWholeNumber(value: number, name: string, max: number = Number.MAX_SAFE_INTEGER)
 ```
 
-Throws `TypeError('Invalid <name>: expected a whole number from 1 to <max>')` unless `value` is an integer in that range. It guards the limits of `storeUploadAsTemp`, `uploadTempImage`, `createS3Client`, `getObjectToFile` and `presignPutUrl`: a `NaN` or a `0` would switch such a check off (`sharp` reads `limitInputPixels: 0` as no limit).
+Throws `TypeError('Invalid <name>: expected a whole number from 1 to <max>')` unless `value` is an integer in that range. It guards the limits of `storeUploadAsTemp`, `uploadTempImage` (through `assertImageLimits` for `maxPixels` and `maxWaiting`), `createS3Client`, `getObjectToFile` and `presignPutUrl`: a `NaN` or a `0` would switch such a check off (`sharp` reads `limitInputPixels: 0` as no limit).
+
+### `IReEncodeLimits`
+
+Not private: the type-only interface `{ maxPixels?: number | undefined; maxWaiting?: number | undefined }` lives in `src/files/IReEncodeLimits.mts` and is exported as `@axiumine/koa-utils/files/IReEncodeLimits`, because `reEncodeToJpeg`, `reEncodeToPng` and `reEncodeToWebp` name it in their signatures (a public `.d.mts` must not reach into `dist/private`). It is documented in `docs/code/files.md`. The private `IReEncodeOptions` extends it, and `assertImageLimits` and `assertReEncodeOptions` take it, each through a relative `import type` from `../../files/IReEncodeLimits.mjs` (the way `private/pdf/resolvePdfOptions` imports `IReEncodePdfOptions`).
+
+### `assertImageLimits`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export function assertImageLimits({ maxPixels, maxWaiting }: IReEncodeLimits)
+```
+
+Throws `TypeError('Invalid maxPixels: ...')` or `TypeError('Invalid maxWaiting: ...')` (`assertWholeNumber`, 1 to `Number.MAX_SAFE_INTEGER`) for a limit that is given and is not a whole number from 1; an `undefined` is skipped. Used by `uploadTempImage` and `assertReEncodeOptions`.
+
+### `assertReEncodeOptions`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export function assertReEncodeOptions(options: IReEncodeLimits)
+```
+
+The check of the third argument of `reEncodeToJpeg`, `reEncodeToPng` and `reEncodeToWebp`, before the file is read: `assertKnownKeys(options, ['maxPixels', 'maxWaiting'], 'options')` (`TypeError('Unknown key in options: <key>')`, so a misspelt limit does not pass in silence and the default applies unnoticed), then `assertImageLimits`.
 
 ### `assertFolder`
 
@@ -210,6 +324,33 @@ export function assertFolder(value: unknown, name: string)
 ```
 
 Throws `TypeError('Invalid <name>: expected the path of a folder')` for anything but a non-empty string. `storeUploadAsTemp` (`dir`) and `uploadTempImage` (`tempDir`) use it: `path.join('', name)` is relative to the working folder of the process.
+
+### `copyStreamToFile`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export function copyStreamToFile(
+	source: NodeJS.ReadableStream,
+	target: WriteStream,
+	filePath: string,
+	maxFileSize: number
+): Promise<void>
+```
+
+The copy loop of `storeUploadAsTemp`: pipes the upload `source` into the write stream `target` of `filePath`, counting the bytes. It resolves when `target` closes with the file complete. It rejects, after removing `filePath`, with `Error('File size exceeds the limit of <maxFileSize> bytes')` when the count passes the limit, with the error of `target` or of `source` when either fails, and with `Error('Upload stream closed before the end')` when `source` closes without `end` and without an error (`pipe` ends `target` on `end` only, so that case left the promise pending for ever). A `source` that is destroyed already when it is handed over has emitted its `error` and `close` and would never be heard: it is not started, `target` is destroyed at once with the error `source` was destroyed with (`errored`), else with that same `Error`, and a destroyed `source` that had ended is left to `pipe` as before. The single settle point is the `close` of `target`; every failure only records its cause and stops the streams. After a failure `source` is released: its counting `data` listener is removed (the clean-up of `pipe` resumes a source that still has a `data` listener, which then reads to its end) and `destroySource` destroys it; a source that cannot be destroyed is left paused. Covered by `test/private/files/copyStreamToFile.spec.mts`, and through `storeUploadAsTemp` by `test/files/storeUploadAsTemp.spec.mts` and `test/files/storeUploadAsTemp.source.spec.mts`.
+
+### `destroySource`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export function destroySource(source: NodeJS.ReadableStream)
+```
+
+Calls `source.destroy()` when the stream has one, so that what its owner keeps for it (the spool file of a `graphql-upload` stream) is freed; a stream without `destroy` (the type `NodeJS.ReadableStream` allows one) is left alone. Used by `copyStreamToFile` after a failure and by `storeUploadAsTemp` when `createWriteStream` throws. It adds no listener of its own: a stream can emit `error` while it is destroyed (it was destroyed with one, or its own clean-up fails), so a caller that destroys a stream that nothing listens to yet adds an `error` listener first, as `storeUploadAsTemp` does there (`copyStreamToFile` has its own).
 
 ### `_validateMimeType`
 
@@ -259,25 +400,30 @@ Internal modules behind `files/sanitiseGlb`, `files/sanitiseGlbFile` and `files/
 
 | Module | Role |
 |---|---|
-| `jsonAccess` | `isObject`, `listOf`, `countOf` (a safe integer, floored at 0, else 0), `field` (own-property read only), `itemOf`, `childOf`. The one place that indexes by a key from the file. |
+| `jsonAccess` | `isObject`, `listOf`, `isCount` (a non-negative safe integer number), `countOf` (`isCount` value, else 0), `field` (own-property read only), `itemOf` (the object at an `isCount` index only: a fraction or a string is no position), `childOf`. The one place that indexes by a key from the file. |
 | `glbReason` | `limitReasons(limit, label, value, max)` (a value equal to `max` passes), `MAX_REASONS = 20`, `tooLargeReason`. |
 | `glbStats` | `emptyStats(inputBytes)` (all zero) and `rejected(reasons, stats)`, which cuts the list to `MAX_REASONS`. |
 | `glbExtensions` | `GLB_FORBIDDEN_EXTENSIONS` (`KHR_interactivity`) and `GLB_SUPPORTED_EXTENSIONS` (the defaults plus `KHR_lights_punctual` and `KHR_materials_variants`: the names glTF Transform can rewrite). |
 | `resolveGlbPolicy` | Merges options over `GLB_POLICY_DEFAULTS` and validates: unknown key, a limit that is not a positive safe integer, `textureQuality` outside 1 to 100 and a non-array list are `TypeError`; a name outside the supported list is `RangeError`. |
-| `parseGlbJson` | Strict UTF-8 decode, `JSON.parse`, the result must be an object (`JSON_INVALID` otherwise). |
+| `parseGlbJson` | Strict UTF-8 decode, then the depth bound (`exceedsJsonDepth`, 64 levels, `JSON_INVALID` "the JSON chunk is nested deeper than 64 levels"), then `JSON.parse`, and the result must be an object (`JSON_INVALID` otherwise) holding no number that is not finite (`hasNonFiniteNumber`, `JSON_INVALID` "the JSON chunk holds a number outside the range of a double"). The depth is measured before the parse, so a hostile chunk never becomes a deep structure in memory (4 MiB of `[` parses to about 170 MiB), and before any recursive consumer: the Khronos validator recurses on arrays and overflows its stack, outside any `try`, about 8000 levels down. |
+| `hasNonFiniteNumber` | `hasNonFiniteNumber(value)`: true when a number anywhere in the parsed JSON value is not finite. `JSON.parse` turns `1e400` into `Infinity`, which the Khronos validator cannot read: it throws `Infinity.toInt()` from an async callback outside any `try`, which ends the host process (every integer-typed field of the file reaches it, `componentType`, `target`, `wrapS`, `textures[].source` and the node `children` included, and `checkGlbIntegers` reads only some of them). An explicit stack, so no recursion; the children of a value are pushed one by one, because spreading a multi-million element array into `push` overflows the call stack. Values of `undefined`, strings, booleans and `null` are skipped. The walk covers the whole value, `extras` included, because the check cannot tell which fields the validator reads as indices (and a validator of another version may read others); a file with `1e400` inside `extras` was accepted before this check and is refused now. |
+| `exceedsJsonDepth` | `exceedsJsonDepth(text, max)`: true when the text nests arrays and objects deeper than `max` levels, the outermost being level 1. One pass over the characters with a small state (depth, in a string, after a backslash), no recursion, no allocation per level. Brackets inside strings and escaped quotes do not count. Exact for valid JSON, only a bound for text that is not JSON (the parser refuses that anyway). |
+| `checkGlbIntegers` | Every size, offset and index listed under Fields that is present and is not a non-negative safe integer number is a `JSON_INVALID` reason with the pointer of the field (`/accessors/3/count`), at most `MAX_REASONS`. Run first, because `countOf` and `itemOf` turn such a value into `0` or an empty object while the glTF reader coerces `"100000"` or `[7]` to a number and allocates or resolves it: the limits saw `0`, the reader a real size. Fields: `accessors[]` `count`, `byteOffset`, `sparse.count`, `sparse.indices.byteOffset`, `sparse.values.byteOffset`; `buffers[]` `byteLength`; `bufferViews[]` `buffer`, `byteOffset`, `byteLength`, `byteStride` and the same four of `extensions.EXT_meshopt_compression` plus `count`; `images[]` `bufferView`; `nodes[]` `mesh`; `meshes[].primitives[]` `mode`, `indices`, `attributes.POSITION`. A field that is missing is fine; a step that is not an object leaves nothing to read. |
 | `checkGlbUris` | Any `uri` on a buffer or an image: `URI_DATA` for `data:` (any case), else `URI_EXTERNAL`; pointer `/<collection>/<i>/uri`. An empty `uri` counts. |
-| `checkGlbExtensions` | The union of `extensionsUsed`, `extensionsRequired` and the keys of the root `extensions`: forbidden first, then not in the allowlist. |
+| `checkGlbExtensions` | The union of `extensionsUsed`, `extensionsRequired` and the keys of the root `extensions`: forbidden first, then not in the allowlist. An entry that is an object or an array is read as the label `<not a name>` and refused as `EXTENSION_NOT_ALLOWED`: `String()` on it would run a `toString` that the file chose (`{"toString":0}` throws) or recurse on a nested array. A number, a boolean and `null` keep their JSON text. |
+| `checkGlbNodeDepth` | `longestChain(nodes)` and `checkGlbNodeDepth(json, policy)`: the depth of the node hierarchy (nodes on the longest chain through `children`, 0 without nodes, 1 without children) against `maxNodeDepth`. An explicit stack, a height per finished node and a set of the nodes on the stack: linear in nodes plus edges, a chain of 100 000 nodes and a ladder of diamonds with 2^60 paths both finish at once. A `children` entry that is not an index of the file is no edge (the validator reports it). A node that is its own descendant (a loop, also a self reference) makes `longestChain` return `{ loop }`, the index of a node on the loop, and `checkGlbNodeDepth` refuses it as `VALIDATOR_ERROR` (message "nodes[i] is part of a node loop (NODE_LOOP)", pointer `/nodes/i`, the code the validator's own `NODE_LOOP` has) whatever the limit, and not as a limit. A loop is refused here and not left to the validator because no depth measured on a file with a loop bounds the validator's walk: it follows `children` from a scene root with a visited set, so its recursion is as deep as the longest path it finds through the loops, and a depth that skips the edges closing a loop under-counts it (spec: 90 nodes in a row, each with a side chain of 100 that ends at the node above it, 9090 nodes, depth 190 with the loop edges skipped, overflow the validator's stack when the scene lists the last of the 90). A file with more nodes than `maxNodes` is not measured (it is refused for the count, and a 4 MiB chunk of empty nodes would cost a million map entries). Run in `inspectGlbJson`, before the validator and the reader. |
+| `checkGlbSceneRoots` | `checkGlbSceneRoots(json)`: a scene whose `nodes` list repeats an earlier entry gives one `VALIDATOR_ERROR` reason (message "scenes[i].nodes[j] repeats an earlier entry (DUPLICATE_ELEMENTS)", pointer `/scenes/i/nodes/j`), for the first repeat of the file only. The validator reports the repeat as `DUPLICATE_ELEMENTS`, but it walks the whole subtree below the node again for every entry (a root of 10 000 nodes listed 20 000 times, 119 KB, keeps the loop busy for about 9 s), so the file is refused from the JSON, with the code the validator's message has. One `Set` per scene, linear in the entries. **Not optional:** `validateKhronos` asks the validator for 20 000 messages, every repeat is one message, and the same file that the validator gave up on after 22 ms at a limit of 100 messages runs for about 9 s at 20 000 (measured on `gltf-validator` 2.0.0-dev.3.10, 119 KB). The check is what keeps that limit affordable; drop it only together with the limit. A node that is the root of several scenes, or a child of several parents or roots, is not checked here and stays a cost: the validator walks the subtree below such a node once per root and refuses the second parent only afterwards (5000 roots over one child with 4900 leaves, 163 KB, 1.2 to 1.6 s; the same roots in 20 scenes, 617 KB, 23 to 29 s). Run in `inspectGlbJson`, before the validator and the reader. |
 | `checkGlbCounts` | Nodes, meshes, materials, textures (images count against `maxTextures`), animations, accessors; `checkGlbAccessors` (biggest `count`, the sum of `sparse.count` and the bytes of all accessors together against `maxAccessorBytes`; an unknown `type` counts as 16 components and an unknown `componentType` as 8 bytes); `checkGlbBuffers` (declared bytes plus `count * byteStride` of every `EXT_meshopt_compression` view, because the decoder allocates that up front). |
 | `checkGlbGeometry` | Triangles and vertices per node instance, with a per-mesh memo, for modes 4, 5 and 6; an indexed primitive counts its index accessor. |
-| `IImageSize`, `readImageHeader`, `readJpegSize`, `readKtx2Size` | `detectImageFormat` (magic number) and `readImageSize` (width and height from the header, `null` for a cut or malformed header or a side of 0 or 2^31 and over; the `DataView` reads that run past the end are caught). PNG needs an `IHDR` of 13 bytes first; JPEG walks segments to a start-of-frame marker; WebP reads `VP8 `, `VP8L` and `VP8X`; KTX2 needs 1 to 32 levels that all end inside the file. |
+| `IImageSize`, `readImageHeader`, `readJpegSize`, `readKtx2Size` | `detectImageFormat` (magic number) and `readImageSize` (width and height from the header, `null` for a cut or malformed header or a side of 0 or 2^31 and over; the `DataView` reads that run past the end are caught). PNG needs an `IHDR` of 13 bytes first; JPEG walks segments to a start-of-frame marker; WebP reads `VP8 `, `VP8L` and `VP8X`; KTX2 needs 1 to 32 levels (the specification allows 0 only for formats that are not block-compressed) and a plain 2D header: `pixelDepth` 0, `layerCount` 0 or 1, `faceCount` 1 (`KHR_texture_basisu` allows nothing else, and the size limits read width and height only, so a header with depth, layers or cube faces would claim a texture far over them). The data format descriptor, key/value data and global data ranges and every level must end inside the file (BigInt sums: a 32 or 64 bit offset and length that wrap are no escape). Each level's `uncompressedByteLength` is bounded from the KTX 2.0 specification: with no supercompression it is at most `byteLength` (the specification says equal), with BasisLZ it is 0, with Zstandard, ZLIB or any other scheme it is at most 32 bytes (the largest texel of any `vkFormat`) times the texels of the level (each side the header's, halved per level, rounded down, at least 1). A viewer sizes the inflate buffer from this field, so 2^63 is the same texture bomb as a header with layers. All of these give `null`, so `IMAGE_UNREADABLE`. |
 | `checkGlbImages` | Reads each embedded image from the BIN chunk and checks the format against the claimed `mimeType`, each side against `maxTextureSide`, the pixel total against `maxTexturePixels` and the byte total against `maxImageBytes` (each image counted, shared views included); fills `stats.maxTextureSide`. An image with a `uri` is left to `checkGlbUris`. |
-| `inspectGlbJson` | Runs the checks above in a fixed order (uris, extensions, counts, accessors, buffers, geometry, images). |
-| `validateKhronos` | `gltf-validator` through a replaceable `validate` argument (the tests pass fakes); `maxIssues: 100`, severity 0 becomes `VALIDATOR_ERROR` (up to 20), a crash `VALIDATOR_FAILED`, a counted error with no message a generic reason. The library has no types: `src/types/gltf-validator.d.ts`. |
+| `inspectGlbJson` | Runs the checks above in a fixed order (integers, uris, extensions, counts, node depth, scene roots, accessors, buffers, geometry, images). |
+| `validateKhronos` | `gltf-validator` through a replaceable `validate` argument (the tests pass fakes); `maxIssues: 20000` (messages of every severity share that list, so 100 let a hundred warnings push an error out of it), severity 0 becomes `VALIDATOR_ERROR` (up to 20), a crash `VALIDATOR_FAILED`, a counted error with no message a generic reason. A report is cut short when `truncated` is true or the list holds 20000 messages (a validator without the flag is not read as complete). A cut-short report with no error is not a pass and not yet a refusal: the file is validated again with `ignoredIssues` set to the distinct codes of the first list (a skinned mesh with a zero-weight joint gives one warning per vertex component, 10 000 empty unused nodes give 20 000 infos), and only a second report that is still cut short is refused as `VALIDATOR_ERROR` ("the glTF Validator stopped at 20000 issues and did not check the whole file"): the messages of the kinds the first list did not hold reach 20000 together, in whatever mix of kinds. The second run needs a `gltf-validator` that supports `ignoredIssues` (the peer range `>=2.0.0-0 <3` allows older prereleases): one that does not ignores the option, so the second report is as cut short as the first and the file is refused, never accepted. An error listed or counted by either run is reported as an error. The two reasons that do not come from a message (`VALIDATOR_FAILED`, the cut-short `VALIDATOR_ERROR`) are built per call: a reason reaches the caller in `result.reasons`, and one the caller edits must not change the next result. At most two runs; the same function checks the output in `verifyGlbOutput`, so the output gets the same protection. The library has no types: `src/types/gltf-validator.d.ts`. |
 | `glbIo` | A silent glTF Transform `WebIO` with only the allowed extensions registered and the meshopt decoder and encoder ready. |
-| `stripExtras` | `setExtras({})` on the root and on every property reachable from the graph. |
+| `stripExtras` | `setExtras({})` on the root and on every property reachable from the graph, and `delete asset.extras`: `asset` is a plain object that glTF Transform reads (`copyright` and `extras`) and writes back as it is, so `setExtras` does not reach it. `asset.copyright` is kept. A morph target name that is not a string becomes the index of its target (`String(index)`): the reader names a target from `extras.targetNames` of its mesh, any JSON the validator does not check, and the writer writes `extras.targetNames` again from the names, so without this step an object or array in that list went through; a string name stays, as the names of all other objects do. |
 | `reEncodeImage`, `reencodeTextures` | `sharp` decode and encode in the same format (PNG lossless, JPEG progressive, WebP lossy at `textureQuality`), `limitInputPixels` of `maxTextureSide` squared and `failOn: 'warning'` so a cut file is refused, not repaired. A texture that fails is `IMAGE_DECODE_FAILED`; KTX2 passes through. |
-| `rewriteGlb` | Read (a meshopt failure is `MESHOPT_DECODE_FAILED`, any other read error `READ_FAILED`), `stripExtras`, `prune` (with `keepLeaves`, `keepAttributes` and `keepSolidTextures`, so empty nodes, unused attributes and solid-colour textures stay), `reencodeTextures`, mark meshopt required when it was used, write. |
-| `verifyGlbOutput` | The written file through the validator (errors become `OUTPUT_INVALID`) and through `io.readBinary` again. |
+| `rewriteGlb` | Read (a meshopt failure is `MESHOPT_DECODE_FAILED`, any other read error `READ_FAILED`), `stripExtras`, `prune` (with `keepLeaves`, `keepAttributes` and `keepSolidTextures`, so empty nodes, unused attributes and solid-colour textures stay), `reencodeTextures`, mark meshopt required when it was used, write. The whole write phase is in one `try`: a throw from any of those steps (the meshopt encoder asserts on a `TRIANGLES` primitive whose index count is not a multiple of 3, which the validator only warns about) is `REWRITE_FAILED` with a fixed message, never a throw and never the text of the error. |
+| `verifyGlbOutput` | The written file through the validator (errors, and a report still cut short after the second run, become `OUTPUT_INVALID`) and through `io.readBinary` again. |
 
 Rules that the tests pin: the first stage that finds a problem ends the run; a hostile file never throws; `sanitiseGlb` works on a private copy of its input, because glTF Transform reads from offset 0 of the underlying buffer and a pooled `Buffer` or a view would fail; a texture no material uses is pruned and therefore never decoded; the `gltf-validator` peer range is `>=2.0.0-0 <3` because every release is a `2.0.0-dev.*` prerelease.
 
@@ -289,10 +435,19 @@ Internal modules behind `files/reEncodePdf` (public reference: `docs/code/files.
 |---|---|
 | `resolvePdfOptions` | `resolvePdfOptions(options)` checks the options and answers `{ strip, timeout, maxWaiting }`: the set of categories to remove (`TPdfStrip`), the time limit in milliseconds and the number of calls that may wait for a turn, defaults applied. |
 | `pdfStripRules` | The tables: action type (`/S`) → category, annotation `/Subtype` → category (any other one but `Link` is `annotations`), keys removed from any dictionary, from the catalog, from its name trees and from the trailer. |
-| `pdfDictionary` | `clearDictionary` removes every entry. `visitDictionaries(root, visit)` walks the dictionaries written inside an object, without following references and without recursion. |
-| `stripPdf` | `stripPdf(document, strip)`: removed annotations are taken off the page and emptied (a structure tree can still reference them); removed actions are emptied wherever they are; keys go by the tables. Every entry of the cross-reference table is visited. |
-| `rewritePdf` | Opens the bytes, refuses a password protected file and one without pages, strips, saves with `garbage=yes,compress,encrypt=none,objstms` (the last one packs the objects that are not streams into compressed object streams and renumbers nothing) and answers the new bytes. Unreferenced objects leave the file and the other objects keep their numbers. `garbage=compact` is left out because its renumbering copies an object that has more than one reference and whose dictionary holds a reference, and the copy loses its stream: with the extra reference `mupdf` 1.28.6 leaves on every object handed to JavaScript, images (one with a soft mask, for example) left the file whenever none of `javaScript`, `embeddedFiles` and `metadata` was stripped. `deduplicate` renumbers too, and it, `clean` and `sanitize` each changed how pages of real files render. |
-| `runInWorker` | `runInWorker(script, workerData, timeout)` runs a script once in a worker thread and answers its one message, then ends the thread; rejects with the error it throws, when it ends without a message or when it takes longer than `timeout` ms. It settles only once the thread is gone (a failing `terminate()` aside). |
+| `assertObjectCount` | `assertObjectCount(declared, size)` throws `Error('The PDF declares too many objects')` when the file declares more objects than `maxObjects(size)` allows. `stripPdf` calls it with `countObjects()` before each object it walks, the first one included: MuPDF takes every number up to the declared size as an object, free entries included, and a Flate table of free entries is about 1000:1, so 31 KB declared 8 million objects (2.6 to 2.8 GB and 10 s for one worker); and the count grows when MuPDF rebuilds the table (an object with a wrong offset, then an `N 0 obj` far out in the file), so a count read once proves nothing. The check bounds the table and the number of objects the walk visits, not what they hold: the memory of MuPDF is bounded by `limitWasmMemory` and the values the walk reads by `createValueCounter` (see `docs/code/files.md`). A limit on the heap of the thread alone would not do: the table is in the memory of the WebAssembly module. |
+| `maxObjects` | `maxObjects(size)` answers the number of objects a file of `size` bytes may declare: 10 000 plus one for each 4 bytes, 500 000 at most. The densest real files measured hold one object per 70 bytes. `assertObjectCount` refuses above it and `limitWasmMemory` sizes its budget from it: a file the count lets in is refused for its memory only when it needs more than the 512 MiB ceiling of that budget (some 500 000 objects together with millions of values, a plain file of about 106 MB, or a file of some 60 to 80 MB with tens of thousands of objects). |
+| `limitWasmMemory` | `limitWasmMemory(size)` makes every `WebAssembly.Memory.prototype.grow` of the thread refuse, with a `RangeError`, a growth that takes the total grown since the call over a budget, and answers `{ exceeded(), release() }`. The budget is 128 MiB, plus 32 bytes for each byte of the file (`size`), plus 1 KiB for each object the file may declare (`maxObjects`) and 256 bytes for each value it may hold (`maxValues`), and never more than a ceiling of 512 MiB: about 300 MiB for a file of 31 KB, 385 MiB for 100 KB and 512 MiB from 200 KB on. The ceiling is what no padding can raise: the sum grows with the size of the file, which a hostile file chooses, and without the ceiling 5 MB of random bytes made it 1.7 GiB (one thread took up to 1.8 GB, four 6.9 GB). The ceiling bounds the module only: measured (Node 26.13.1), one thread took up to 1.1 GiB of the process and four at once up to 3.6 GiB, refused files included (budget 4.5 GiB for four: `docs/code/files.md` has the files). A file is refused for its memory whatever it holds from about 106 MB when it has a few objects (105.5 MB passes), and from some 60 to 80 MB when it has tens of thousands (10 000 pages of one image: 72.4 MB passes, 78.4 MB is refused), the file being held several times and each object costing memory too. The ceiling is applied at the first refused growth, not at the total: the module asks for the room it needs and up to a fifth more, asks again for less when that is refused, and one refusal refuses the file even when the smaller request is granted, so a plain file of 106.0 MB, granted 496 MiB in all, is refused. A flat 128 MiB plus 32 bytes for each byte refused well-formed, object-dense files that were written by a program (100 000 annotations in a 2.4 MB file took 215 MiB against 201 MiB): measured on files of the densest kind (annotations and structure elements in compressed object streams, up to 251 000 objects in one file, and 3.4 million values, in 211 000 objects, in another), a re-encode took at most 840 bytes for each object and 250 for each value, the module growing in jumps, so below the ceiling the sum leaves room for them (497 483 objects in 6 MB took 377 MiB, a flat budget is 313 MiB). A file that the limits of objects and values let in and that needs more than the ceiling is refused for its memory. The module of Emscripten that MuPDF is built with grows its memory through that method and answers a refusal with a failed allocation, which MuPDF raises as an `Error` (or reads as a damaged file, for a table it cannot hold). It bounds what a small hostile file can ask of MuPDF (8 million declared objects, a chain of cross-reference sections, an object of millions of dictionaries) before anything counts it, and sees what a limit on the heap of the thread (`resourceLimits`) does not. The method is replaced on the prototype, so it is for a thread that runs nothing else with a memory, and `rewritePdf` awaits nothing between the call and `release`. A process started with `--frozen-intrinsics` freezes `WebAssembly`: the call then throws `Error('The memory limit of the PDF re-encode cannot be set: WebAssembly.Memory.prototype.grow is read only')` (the `TypeError` is its `cause`) and replaces nothing, so every re-encode is refused there rather than run with no bound on a hostile file. A spec runs it on the installed `mupdf`, so a version that grows its memory some other way fails the suite. |
+| `createValueCounter` | `createValueCounter(size)` answers a function (`TCount`) that counts one value, or `weight` of them when called with one, and throws `Error('The PDF holds too many values')` at the first call that takes the total over `maxValues(size)`. `stripPdf` makes one for each walk and passes it down to every read of the entries of a dictionary or an array: MuPDF hands each value to JavaScript as a wrapper of about 130 bytes, and an array of millions of names is a few kilobytes of a compressed file (29 KB held 10 million: 1.1 GB). `createScriptUriCheck` and `readNameOrString` call it with a weight for a string they read whole. |
+| `maxValues` | `maxValues(size)` answers the number of values a walk may read in a file of `size` bytes: 500 000 plus 4 for each byte, 4 000 000 at most. The densest real files hold 0.07 values for each byte. `createValueCounter` refuses above it and `limitWasmMemory` sizes its budget from it. |
+| `createScriptUriCheck` | `createScriptUriCheck(base, count)` answers the function that tells whether the `/URI` value of an action is a `javascript:` address: control characters and white space are taken out and the case is ignored. `base` is the `/URI` `/Base` entry of the catalog: an address with no scheme of its own is read the way a viewer builds it, base first, so `/Base (javascript)` with `/URI (:alert(1))` is a script address. An address that starts, as written, with lower case letters and a colon has a scheme of its own and the base is not put in front of it (MuPDF tells it the same way, `fz_is_external_link`, and asks for one letter more): an `https:` action of a file whose `/Base` starts like a script address stays, a scheme in upper case or after a space does not count as one, which keeps the check on the side of removing. Each string is read as bytes (every control character stays as written) and as text (a string in UTF-16 or UTF-8 is decoded); a name is read once, as a name (it is read as well as a string, fail closed: `/URI /javascript#3Aalert#281#29`; MuPDF answers `asName()` for a name and `asByteString()` for a string only); a value that is neither is not a script address and no base. A string of more than 64 KiB (bytes, counted before the test) is copied out of MuPDF once, as bytes, and is not decoded, lower-cased or searched: it reads as a script address, and as a base it makes every address with no scheme of its own one (fail closed). Each further copy of a string of 230 MiB took memory that neither the heap limit nor the limit of the WebAssembly module sees: one thread peaked at 1.5 GB, and 0.8 GB with one copy. Each read is counted before anything is done with it: `count` is called with the number of bytes divided by 64, so a string of megabytes that is read again for each action cannot go on (an action that thousands of objects of one reference each lead to is visited once for each of them, and a string written inside it was read each time: 2000 aliases of a 40 KB address ended by the value limit, not by the timeout). The base is read, counted and normalized once, and nothing of it is copied again for each action (a counted spec pins it). An address that is an indirect object is read, and counted, once for each object number, so a string of megabytes that thousands of actions share is read once; an object that holds only a reference to the string is another number. One function for each walk, with the counter of that walk. |
+| `createAnnotationStripper` | `createAnnotationStripper(strip, count)` answers the function that takes the removed annotations off the `/Annots` list of a dictionary and empties them (a structure tree can still reference them). A list that is an indirect object is cleaned once for each object number that points at it: without that, many direct dictionaries (a few bytes each) that point at one list of thousands of entries would walk it once each. An object that holds only a reference to the list (an alias) is another number, so a list with many aliases is cleaned once for each of them, as the walk of the objects already visits it once for each (the timeout is the bound there). `count` is called for each entry read, and for each annotation taken off a list with a weight of `ceil(entries after it / 4096)`: MuPDF moves those entries (about 0.025 ns each, against 0.4 us for the read of a value), so a list of dead entries in front of kept ones, which is quadratic, is charged for and refused after some 49 000 removals (300 000 dead entries in front of 300 000 kept ones: 49 371 removals, 0.97 s). An entry with no entry after it costs no weight, only its read. The subtype is read as a name or as a string and counted (`readNameOrString`). One function for each walk of the document. |
+| `readNameOrString` | `readNameOrString(object, count)` answers the text of a name or of a string, and an empty text for any other value (a missing entry included). MuPDF answers `asName()` for a name only and `asString()` for a string only, so a rule that reads one kind only is bypassed by writing the other: `/S (URI)` is read like `/S /URI`. That is hardening that fails closed, not what a viewer is known to do (the specification asks for a name), and a change from 11.0.0, which read names only. `stripPdf` reads `/S` through it and `createAnnotationStripper` reads `/Subtype` through it. Each read is counted, as `createScriptUriCheck` counts its own: the entry behind a reference is read each time something points at it, and 60 MiB behind 1 000 `/S` entries (a file of 67 KB) held a worker for the whole `timeout`, decoded 1 000 times without being counted. A name is at most 4 095 bytes (MuPDF cuts a longer one when it reads the file) and counts 1 for each 64 characters; a string is copied out of MuPDF once, as bytes, and counts 1 for each 64 bytes; `count` is not called for a read under 64, which is every ordinary type. A string of more than 64 bytes is no type (the longest, `RichMediaExecute`, takes 34 bytes in UTF-16): it is not decoded and reads as empty, whatever its first bytes say. The count may throw, and then nothing is decoded. |
+| `pdfDictionary` | `clearDictionary(dictionary, count)` removes every entry, and counts the work: MuPDF deletes a key by searching the dictionary, so a dictionary of 200 000 keys took 32 s to clear. The keys are read first (1 each), then each removal counts `ceil(keys / 64)`, 1 at least: a dictionary of tens of keys counts as it did, and one of 200 000 hits the value limit after a thousand or so removals, in less than a second. `visitDictionaries(root, visit, count)` walks the dictionaries written inside an object, without following references and without recursion, and keeps in its list only the dictionaries and arrays: a name, a number or a string holds nothing to visit. `count` is called for each entry read. |
+| `createRebuildProbe` | `createRebuildProbe(pdf)` puts a mark in the catalog (`getTrailer().get('Root')`: a random key with a random string, an UUID each) and answers `wasRebuilt()`, which reads the mark back, takes it off the catalog and tells whether it is gone. MuPDF reads the objects from the file again when it rebuilds its table, and a mark that exists in memory only is lost then. The mark cannot go in the trailer: `getTrailer()` of a file with a cross-reference stream answers a copy each call, so a mark put there is always lost and every file would count as rebuilt (a spec reads it on such a file). `wasRepaired()` of MuPDF is not used because it stays true once it flips, which cannot tell a second rebuild from the first. |
+| `stripPdf` | `stripPdf(document, strip, size)`: removed annotations are taken off the `/Annots` list of every dictionary that has one (`createAnnotationStripper`), so a page that the root `/Count` leaves out is cleaned too; removed actions are emptied wherever they are (the type `/S` is read as a name or as a string), and a URI action with a `javascript:` address, read with the catalog `/Base` in front of it, is one of them whenever `javaScript` is stripped, `links` or not; keys go by the tables. Every entry of the cross-reference table is read first, once each, before any rule runs (the load pass: an object stream that MuPDF cannot load to its end answers null to the first read of an object it kept before the broken one, and the object to the next, and so does every read of a rule through a reference to such an object, the type of an action, the subtype of an annotation, a list of annotations, an address, the names of the catalog, so without the load pass a rule would read null and do nothing, and take an annotation read as null off its list), an entry that answers null is read once more in that pass, and every entry is then visited with one read; the number of objects is checked against `size` (`assertObjectCount`) before each, and the values read are counted (`createValueCounter`). MuPDF rebuilds the document from the bytes of the file when it meets an object whose offset is wrong, and what was removed before would be back: the load pass reads every object before any rule runs, so that rebuild comes inside it, where nothing is removed yet (34 shapes of damaged files were tried and every one was rebuilt there, and came out clean after one walk). The walk plants a mark all the same (`createRebuildProbe`) and runs again, once, when the mark is gone after it, over the document as MuPDF holds it then: a safeguard for a rebuild after the load pass, which no known file causes, so that every rebuilt file pays a second walk and only call counts and a simulated rebuild pin it (no content spec can tell one walk from two). A file that is rebuilt again during the second walk is refused with `Error('The PDF was rebuilt again while it was cleaned')`; MuPDF 1.28.6 repairs a document once at most (ten shapes of damage were tried), so a spec reaches that refusal by simulating it. A rebuilt file costs a second walk, and the load pass adds a read of each object to each walk (a damaged file of 954 KB took 68 ms against 34 to 36 ms intact, 62 to 63 ms before the load pass; 68 real files took 5% longer in all); a file that is not rebuilt is walked once. The bounds above are checked in each walk. |
+| `rewritePdf` | Sets the memory limit (`limitWasmMemory`: an `Error('The PDF needs too much memory')` when a growth was refused, whether MuPDF raised an error or went on without the memory, and the limit is taken off before it returns or throws), opens the bytes, refuses a password protected file and one without pages, strips (which refuses a file that declares too many objects or holds too many values, `assertObjectCount` and `createValueCounter`, or is rebuilt again in the second walk), saves with `garbage=yes,compress,encrypt=none,objstms` (the last one packs the objects that are not streams into compressed object streams and renumbers nothing) and answers the new bytes. Unreferenced objects leave the file and the other objects keep their numbers. `garbage=compact` is left out because its renumbering copies an object that has more than one reference and whose dictionary holds a reference, and the copy loses its stream: with the extra reference `mupdf` 1.28.6 leaves on every object handed to JavaScript, images (one with a soft mask, for example) left the file whenever none of `javaScript`, `embeddedFiles` and `metadata` was stripped. `deduplicate` renumbers too, and it, `clean` and `sanitize` each changed how pages of real files render. |
+| `runInWorker` | `runInWorker(script, workerData, timeout, resourceLimits)` runs a script once in a worker thread, with `resourceLimits` on the heap of JavaScript of the thread (`reEncodePdf` gives it 256 MB of old generation: the walk's wrappers live there; the memory of the WebAssembly module is not part of it, `limitWasmMemory` bounds that one), and answers its one message, then ends the thread; rejects with the error it throws, when it ends without a message, when it takes longer than `timeout` ms, or with `Error('The worker needs more memory than it may take')` (the error of the thread, `ERR_WORKER_OUT_OF_MEMORY`, is its `cause`) when it needs more of the heap than its limit. It settles only once the thread is gone (a failing `terminate()` aside). |
 | `rewritePdfWorker` | The worker entry: `rewritePdf` on `workerData`, the result posted back. No logic of its own, so that every rule is tested in the test process. |
 
 ## `graphQL/Consts`
@@ -420,8 +575,8 @@ Internal building blocks consumed by the public login mutations (`loginRememberm
 
 **Signature:**
 ```ts
-interface ISet { login?: { firstLogin?: Date; lastLogin?: Date }; account?: { rememberMe: boolean } }
-interface IUnset { account?: { rememberMe: number } }
+import { ILoginSetPaths } from '@lib/db/login/ILoginSetPaths.mjs'
+import { ILoginUnsetPaths } from '@lib/db/login/ILoginUnsetPaths.mjs'
 
 export function _buildLoginStatsUpdate(lastLogin: null | Date, rememberMe: boolean)
 ```
@@ -435,7 +590,7 @@ Pure helper that builds the `$set`/`$unset` payload shared by `updateAdminLoginS
 | lastLogin | null \| Date | The user's previously recorded last-login date, or `null` if this is their first login |
 | rememberMe | boolean | Whether the "remember me" flag should be persisted |
 
-**Returns:** `{ dbSet: ISet, dbUnset: IUnset }` — ready to spread into a Mongoose `updateOne`'s `$set`/`$unset`.
+**Returns:** `{ dbSet: ILoginSetPaths, dbUnset: ILoginUnsetPaths }` — ready to spread into a Mongoose `updateOne`'s `$set`/`$unset`. Both are the public dotted-key types (`docs/code/lib-db.md`), so the helper needs no `@ts-expect-error` for its `'login.lastLogin'`-style keys.
 
 ### `_finalizeLoginCheck`
 
@@ -584,31 +739,128 @@ MariaDB equivalent of the Mongo `updateLoginStats*` helpers: runs `UPDATE user S
 
 **Notes:** Same parameterized-`replacements` pattern as `infoUserForLoginSQL`: the query is built with named placeholders (`UPDATE user SET lastlogin = :timestamp WHERE id = :id`) and `id`/`timestamp` are passed via `sequelize.query`'s `replacements` object, never interpolated into the SQL string.
 
+### `issueLoginSession`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export async function issueLoginSession(ctx: IContextLogin, userId: Types.ObjectId, stamp: string): Promise<string>
+```
+
+Creates the login session of an authenticated user and returns its access token: generates an access token and a refresh token (uuid v4 each) and an `accessTokenExpiry()` (30–90 minute jitter), stores them with `setRedisLoginSession(userId, { accessToken, accTokenExp, refreshToken, stamp })`, then sets the `refresh_token` cookie with `setLoginCookies(ctx, refreshToken)`. `stamp` is the user's mark as the login transaction read it (`ensureLoginStamp`), taken from the last run of the transaction callback. Both hashes carry it. Never read the mark again here: a revoke that landed after the transaction read it must leave this session stamped with the older mark, dead at its first use. The cookie is set only after the Redis write succeeded; a failed write throws `throwInternalError()` (see `setRedisLoginSession`) and sets no cookie. `loginRememberme`, `login4Ever` and `loginAdmin` call it once per login, **after** their transaction has committed. The MongoDB driver re-runs a `withTransaction` callback when the commit fails with a `TransientTransactionError`, so a session created inside the callback would be created once per run: one token pair and one `Set-Cookie` header each, with the earlier Redis keys left behind, and a commit that finally failed would still leave a live session and a cookie behind a `500`.
+
+**Parameters:**
+
+| Name | Type | Description |
+|---|---|---|
+| ctx | IContextLogin | The Koa context; only `cookies.set` is used |
+| userId | Types.ObjectId | The authenticated user's Mongo `_id` |
+| stamp | string | The user's mark, from `ensureLoginStamp` |
+
+**Returns:** `Promise<string>` — the new access token.
+
+**Throws:** `throwInternalError()` — when `setRedisLoginSession` fails.
+
 ### `setRedisLoginSession`
 
 **Import:** _internal — not exported_
 
 **Signature:**
 ```ts
-export async function setRedisLoginSession(id: Types.ObjectId, accessToken: string, accTokenExp: number, refreshToken: string)
+export async function setRedisLoginSession(
+	id: Types.ObjectId,
+	tokens: { accessToken: string; accTokenExp: number; refreshToken: string; stamp: string }
+): Promise<void>
 ```
 
-Writes both halves of a login session into Redis. Builds `keyAccess = ${process.env.REDIS_KEY}access:${accessToken}` and `keyRefresh = ${process.env.REDIS_KEY}refresh:${refreshToken}`, `hSet`s `{ id }` under `keyAccess` and `{ id, access: accessToken }` under `keyRefresh`, then sets `EXPIRE keyAccess accTokenExp` (seconds) and `EXPIRE keyRefresh REFRESH_TOKEN_EXPIRY` (imported from `@lib/tokens.mjs`). If any step throws, **both** keys are deleted (best-effort cleanup) before re-throwing `throwInternalError()`.
+Writes both halves of a login session into Redis. Builds `keyAccess = ${process.env.REDIS_KEY}access:${accessToken}` and `keyRefresh = ${process.env.REDIS_KEY}refresh:${refreshToken}`, then writes `{ id, stamp }` under `keyAccess` with `EXPIRE accTokenExp` (seconds) and `{ id, stamp, access: accessToken }` under `keyRefresh` with `EXPIRE REFRESH_TOKEN_EXPIRY` (imported from `@lib/tokens.mjs`). Each key goes through [`storeRedisSessionKey`](#storeredissessionkey), so its hash and its TTL are one `MULTI`/`EXEC`; the two keys are written in parallel. The `access` field of the refresh hash is the link from a refresh session to the access token issued with it: `logout` reads it to revoke that token, and `refresh` writes it again at each rotation. If any step throws, the original error is reported to Sentry first, then **both** keys are deleted (best effort: a cleanup `del` that fails is ignored and cannot replace the original error) before re-throwing `throwInternalError()`.
 
 **Parameters:**
 
 | Name | Type | Description |
 |---|---|---|
 | id | Types.ObjectId | The logged-in user's Mongo `_id` |
-| accessToken | string | The newly generated access token (uuid) |
-| accTokenExp | number | Access-token TTL in seconds (the 30–90 min jittered value from `accessTokenExpiry()`) |
-| refreshToken | string | The newly generated refresh token (uuid) |
+| tokens.accessToken | string | The newly generated access token (uuid) |
+| tokens.accTokenExp | number | Access-token TTL in seconds (the 30–90 min jittered value from `accessTokenExpiry()`) |
+| tokens.refreshToken | string | The newly generated refresh token (uuid) |
+| tokens.stamp | string | The user's mark, written as the field `stamp` of both hashes |
 
 **Returns:** `Promise<void>`.
 
-**Throws:** `throwInternalError()` — if either `hSet`/`expire` call fails; both Redis keys are deleted first.
+**Throws:** `throwInternalError()` — if either `MULTI`/`EXEC` write fails; both Redis keys are deleted first.
 
 **Notes:** Confirms the `${REDIS_KEY}access:<uuid>` / `${REDIS_KEY}refresh:<uuid>` key convention from `CLAUDE.md`; calls `loadEnv()` at module load (`dotenv.config()` when `dotenv` is installed) to ensure `process.env.REDIS_KEY` is populated.
+
+### `storeRedisSessionKey`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export function storeRedisSessionKey(key: string, data: Record<string, string>, ttlSeconds: number)
+```
+
+Writes one session hash and its TTL as a single transaction: `redisClient.multi(key).hSet(key, data).expire(key, ttlSeconds).exec()`. A hash can therefore never exist without its expiry: a dropped connection or a killed process between two separate `hSet` and `expire` commands used to leave `access:<uuid>` / `refresh:<uuid>` with no TTL for good, outside `volatile-*` eviction. One call per key, because on a Redis cluster the two session keys sit in different slots and cannot share a transaction; the key is also passed to `multi()` as the routing argument of the cluster client (the single-node client ignores it). Returns the promise of `exec()`, which rejects if the connection fails or any command of the transaction answers an error (node-redis `MultiErrorReply`). **Redis requirement:** the Redis user, and any proxy in front of Redis, must be allowed to run `MULTI` and `EXEC`. Without them `exec()` rejects, so every login (`setRedisLoginSession`) and every `refresh` answers `500`, with no fallback; only `logout` falls back to a plain `DEL` (see [`deleteRefreshSession`](#deleterefreshsession)). Every value of `data` must already be a string: from the npm client package `redis` (node-redis) 4.2 on (5.x and 6.x included) only numbers are stringified and the encoder throws a `TypeError` for anything else, an `ObjectId` included (node-redis 4.0 and 4.1 called `toString()` on every value, so they never failed), so callers convert first (`setRedisLoginSession` does `id.toString()`, `refresh` stringifies every field).
+
+**Parameters:**
+
+| Name | Type | Description |
+|---|---|---|
+| key | string | The full Redis key, `REDIS_KEY` prefix included |
+| data | Record<string, string> | The hash fields, every value a string |
+| ttlSeconds | number | TTL in seconds, set in the same transaction |
+
+**Returns:** the promise of the `exec()` call.
+
+**Used by:** `setRedisLoginSession` (login) and `refresh`.
+
+### `deleteRefreshSession`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export async function deleteRefreshSession(refreshKey: string): Promise<unknown>
+```
+
+Deletes a refresh session hash and returns the value of its `access` field, the access token issued with it. One `MULTI`: `redisClient.multi(refreshKey).hGet(refreshKey, 'access').del(refreshKey).exec()`, so the field is read before the hash goes. The access lookup is optional, revoking the refresh session is not: if the `MULTI` is refused (a Redis ACL user that may not run `MULTI`, `EXEC` or `HGET`, or a proxy without transaction support), `exec()` rejects, the error is reported to Sentry and the hash is deleted with a plain `redisClient.del(refreshKey)`, as `logout` did before it read the `access` field. What the server ran before the rejection depends on the refusal: if `HGET` is refused, `EXEC` answers `EXECABORT` and nothing in the transaction runs; if `MULTI` itself is refused, no transaction is open, so the `HGET` and the `DEL` run at once, un-queued, and `EXEC` then fails (the plain `DEL` finds the key already gone). Either way the result is `undefined` (the `HGET` reply, if it ran, is discarded with the rejected `exec()`), so the access token that hash named stays valid until its own TTL. The reply is Redis data, not a trusted value: the caller has to validate it (`logout` accepts a v4 uuid only) before it becomes a key.
+
+**Parameters:**
+
+| Name | Type | Description |
+|---|---|---|
+| refreshKey | string | The full Redis key, `REDIS_KEY` prefix included; also the routing argument of the cluster client |
+
+**Returns:** `Promise<unknown>` — the `access` field (a string, or `null` when the field is absent) when the `MULTI` ran, `undefined` after the fallback.
+
+**Throws:** nothing of its own. It rejects only when the fallback `del` rejects too; `logout` swallows that and reports it to Sentry.
+
+**Used by:** `logout`.
+
+### `ensureLoginStamp`
+
+**Import:** _internal — not exported_ (`src/private/graphQL/schema/mutations/ensureLoginStamp.mts`)
+
+**Signature:**
+```ts
+export async function ensureLoginStamp(userId: Types.ObjectId): Promise<string>
+```
+
+The user's mark for a login, ensured under a deadline: `withDeadline(ensureUserStamp(userId), 3000, 'Redis stamp read timed out')`. The three login resolvers call it inside the Mongo transaction, after the credentials were checked and before the `lastLogin` write. Redis is not left to wait for ever while the transaction is open, and no write lock is held yet. A failure or a timeout rejects, so the login answers `500` and writes nothing: no stats, no session, no cookie. The callback can run more than once, and each run calls it again. The deadline does not stop the command; a late ensure (`SETNX`, `EXPIRE`, `GET`) only seeds a mark or renews its TTL, and a late revoke only ends sessions, so none of them revives a session.
+
+**Parameters:** `userId` (`Types.ObjectId`), the account that is logging in. **Returns:** `Promise<string>`, the current mark.
+
+### `readRefreshState`
+
+**Import:** _internal — not exported_ (`src/private/graphQL/schema/mutations/readRefreshState.mts`)
+
+**Signature:**
+```ts
+export function readRefreshState(ctx: IContextRefresh): { oldRefresh: string; userId: string; stamp: string }
+```
+
+The 499 check of the `refresh` resolver, moved out to keep `refresh.resolve` inside the complexity and 50-line caps. Throws `throwRefreshTokenRequired()` (499) unless `ctx.state.user` exists, `refreshToken` is a non-empty string, `id` is neither `undefined` nor `null`, and `stamp` is a non-empty string. Returns the key of the session being rotated, the user id as text, and the stamp the successor inherits. Of this package's middleware only `authenticatedAuthorizationHandler` sets all three. A missing or empty `stamp` gets the same 499: a successor without a stamp would be a legacy session, valid again after a revoke.
 
 ### `updateAdminLoginStats`
 
@@ -629,12 +881,12 @@ Applies `_buildLoginStatsUpdate(lastLogin, rememberMe)`'s `$set`/`$unset` to `Us
 
 **Signature:**
 ```ts
-interface ISet { login?: { firstLogin?: Date; lastLogin?: Date } }
+import { ILoginSetPaths } from '@lib/db/login/ILoginSetPaths.mjs'
 
 export async function updateLoginStats4ever(id: Types.ObjectId, lastLogin: null | Date, session: ClientSession)
 ```
 
-Login-stats updater for the "log in forever" (`login4Ever`) flow against `UserBase`. Always sets `login.lastLogin`; sets `login.firstLogin` too when `lastLogin === null`. Unlike `updateLoginStatsRememberme`/`updateAdminLoginStats`, it has **no `rememberMe` handling** — it does not touch `account.rememberMe` at all, since the "4ever" flow has no remember-me toggle.
+Login-stats updater for the "log in forever" (`login4Ever`) flow against `UserBase`. Always sets `login.lastLogin`; sets `login.firstLogin` too when `lastLogin === null` (the `$set` payload is typed `ILoginSetPaths`). Unlike `updateLoginStatsRememberme`/`updateAdminLoginStats`, it has **no `rememberMe` handling** — it does not touch `account.rememberMe` at all, since the "4ever" flow has no remember-me toggle.
 
 **Returns:** `Promise<void>`.
 
@@ -677,23 +929,43 @@ Reads walk the configured dotted paths out of the `.lean()` documents with `read
 
 | Symbol | Signature | Description |
 |---|---|---|
-| `createAbandonUser` (`abandonUser.mts`) | `({ model, paths, mode, deletedValue }: ICreateAbandonUserArgs) => TDeleteUserByEmail` | Factory only — no bound default, since the default policy *is* `deleteUserByEmail`. Picks the writer the two disposal guards run: `mode: 'delete'` returns `createDeleteUserByEmail(model, paths)`; `'soft-delete'` returns a writer doing `updateOne({ [paths.email]: email }, { $set: { [paths.deleted]: value } }, { runValidators: true })`, where `value` is `deletedValue` — called if it is a function, so a timestamp column gets the time of its own write — defaulting to `true`; `'keep'` returns a no-op resolving `undefined`. Nothing is `$unset` alongside the tombstone: derived unset lists break a required-members subdocument, which is `verifyClear`'s whole reason for being caller-supplied. Reached from [`createVerifyEmailFlow`](./lib-access.md)'s `onAbandon`. |
+| `createAbandonUser` (`abandonUser.mts`) | `({ model, paths, mode, deletedValue }: ICreateAbandonUserArgs) => TDeleteUserByEmail` | Factory only — no bound default, since the default policy *is* `deleteUserByEmail`. Picks the writer the two disposal guards run: `mode: 'delete'` returns `createDeleteUserByEmail(model, paths)`; `'soft-delete'` returns a writer doing `updateOne({ [paths.email]: email }, { $set: { [paths.deleted]: value } }, { runValidators: true })`, where `value` is `deletedValue` — called if it is a function, so a timestamp column gets the time of its own write — defaulting to `true`; `'keep'` returns a no-op resolving `undefined`. The writer takes an optional second argument `reason?: TAbandonReason` (`'strikes'` or `'expired'`, which the guards pass); both `'delete'` and `'soft-delete'` build their filter through [`buildAbandonFilter`](#buildabandonfilter) from it, so a guard only disposes of a row that still matches what it judged. Nothing is `$unset` alongside the tombstone: derived unset lists break a required-members subdocument, which is `verifyClear`'s whole reason for being caller-supplied. Reached from [`createVerifyEmailFlow`](./lib-access.md)'s `onAbandon`. |
+| `buildAbandonFilter` (`abandonFilter.mts`) | `(paths: IVerifyEmailPaths, email: string, reason: TAbandonReason \| undefined) => Record<string, unknown>` | The filter the default disposal writers run. With no `reason` (a direct `flow.deleteUserByEmail(email)` call) it is `{ [paths.email]: email }`, as it always was. With `'strikes'` it adds `[paths.valid]: { $ne: true }` and `[paths.requestTimes]: { $gte: 5 }`; with `'expired'`, `[paths.valid]: { $ne: true }` and `[paths.dateLastReq]: { $lt: <3 days ago> }`, the two tests `handleIfTooMuchRequestsTimes` and `handleIfMoreThan3DaysPassed` made. A guard decides from a snapshot it read before the write, so a row re-armed (`setEmailHash` resets the counter and the date), re-created or activated in between no longer matches and is not disposed of by a decision made about its predecessor. The operators are wrapped in `mongoose.trusted()`: `MongoDBConnect` turns on `sanitizeFilter`, which would otherwise rewrite `{ $ne: true }` into `{ $eq: { $ne: true } }`, a filter that matches nothing, and no abandoned row would ever be disposed of. |
 | `confirmNewEmail` (default) | `(_id: ObjectId, email: string) => Promise<...>` | Finalizes an email-change: `$set`s `login.email` to the new address and `$unset`s every path in `emailChangeClear` — by default `account.email.hash`/`dateLastReq`/`requestTimes`/`newEmailTmp`. |
-| `deleteUserByEmail` (default) | `(email: string) => Promise<void>` | Deletes the user document matching `login.email`. Reports `deletedCount === 0` to Sentry (`captureMessage('[deleteUserByEmail] no document matched …', 'warning')`) and resolves anyway — a guard's redirect must not depend on the delete having matched. The `@todo` and the commented-out check it replaced are gone. |
-| `enableEmailAccess` | `(_id: ObjectId, email: string) => Promise<void>` | Sets `account.email.valid = true`, `$unset`s every path in `verifyClear` — by default `hash`/`dateLastReq`/`requestTimes` — with `runValidators: true`, then sends the welcome email through its mailer. The send happens after the update has committed, so a welcome that rejects or throws (for example `sendWelcome` rejecting with the 500 because `APP_DOMAIN` is not an absolute `http(s)` URL) is reported to Sentry (`captureException`) and swallowed: the function still resolves, `routerVerifyEmail` still redirects to `/x/registration-done`, and only the welcome mail is lost. An error from the `updateOne` itself still rejects. `createEnableEmailAccess(model, paths, mailer)` takes the mailer as a third parameter (`IVerifyEmailMailer`, [`verifyEmailMailer`](./lib-access.md#verifyemailmailer)); the bound default passes `defaultVerifyEmailMailer`, i.e. SocketLabs. This is the `enableEmailAccess` step in the `routerVerifyEmail` auth-flow cheat sheet. |
-| `getResetPwd` | `(session: ClientSession, email: string) => Promise<{ _id, resetDateReq, resetHash, name } \| null>` | Looks up password-reset state (`account.resetDateReq`, `account.resetHash`, `personalData.name`, plus the `account.deleted` / `account.disabled` flags) via a `.lean()` read. Returns `null` for a deleted or disabled account — the same answer an unknown address gets, so `resetPwd` sends nothing and still returns `true`, and `updatePassword` answers the same `403`. The flags are read raw, as in `assertVerifyEmailAllowed`: `.lean()` bypasses Mongoose casting, so an un-migrated `'false'` is a truthy string and blocks the reset (the fix is `scripts/migrate-account-disabled-to-boolean.mjs`, not a coercion here). `resetHash` is populated only when `resetDateReq` is defined **and** the stored hash is a string; any other case yields `null`, never a coerced value and never a fallback to `account.email.hash`. The "reset pending, hash gone" orphan state must fail closed. Returns `null` if no user matches. Note that `resetHash === null` is the ordinary state for any account that has simply never requested a reset, not an error condition — `updatePassword` therefore answers it with the same `403` it gives an unknown address (a `500` there was an enumeration oracle, fixed after 5.1.1) and reports the genuinely malformed records to Sentry instead. |
+| `deleteUserByEmail` (default) | `(email: string, reason?: TAbandonReason) => Promise<void>` | Deletes the user document matching the filter [`buildAbandonFilter`](#buildabandonfilter) builds: `login.email` alone when called without a `reason`, plus the unverified-and-still-over-the-limit conditions when a guard passes `'strikes'` or `'expired'`. Called without a `reason`, it reports `deletedCount === 0` to Sentry (`captureMessage('[deleteUserByEmail] no document matched …', 'warning')`); called with one, matching nothing is the expected outcome of a row that changed under the guard, so nothing is reported. Either way it resolves — a guard's redirect must not depend on the delete having matched. `TDeleteUserByEmail` is `(email: string, reason?: TAbandonReason) => Promise<void>`: a writer you supply that takes only the address keeps working. |
+| `enableEmailAccess` | `(_id: ObjectId, email: string) => Promise<void>` | Sets `account.email.valid = true`, `$unset`s every path in `verifyClear` — by default `hash`/`dateLastReq`/`requestTimes` — with `runValidators: true`, then sends the welcome email through its mailer. The write is conditional: its filter is `{ _id, [paths.valid]: { $ne: true } }` (the operator `mongoose.trusted()`, see [`buildAbandonFilter`](#buildabandonfilter)), and its result is read. When `matchedCount !== 1` — another request with the same valid link activated the row first, or the row was removed between the guard chain's read and this write — it throws `Error(EMAIL_CHECK_LINK)` before any mail, so the router redirects as for any other refused link and only the request that flipped the flag sends the welcome. The send happens after the update has committed, so a welcome that rejects or throws (for example `sendWelcome` rejecting with the 500 because `APP_DOMAIN` is not an absolute `http(s)` URL) is reported to Sentry (`captureException`) and swallowed: the function still resolves, `routerVerifyEmail` still redirects to `/x/registration-done`, and only the welcome mail is lost. An error from the `updateOne` itself still rejects. `createEnableEmailAccess(model, paths, mailer)` takes the mailer as a third parameter (`IVerifyEmailMailer`, [`verifyEmailMailer`](./lib-access.md#verifyemailmailer)); the bound default passes `defaultVerifyEmailMailer`, i.e. SocketLabs. This is the `enableEmailAccess` step in the `routerVerifyEmail` auth-flow cheat sheet. |
+| `getResetPwd` | `(session: ClientSession, email: string) => Promise<{ _id, resetDateReq, resetHash, name } \| null>` | Looks up password-reset state (`account.resetDateReq`, `account.resetHash`, `personalData.name`, plus the `account.deleted` / `account.disabled` flags) via a `.lean()` read. Returns `null` for a deleted or disabled account — the same answer an unknown address gets, so `resetPwd` sends nothing and still returns `true`, and `updatePassword` answers the same `403`. The flags are read raw, as in `assertVerifyEmailAllowed`: `.lean()` bypasses Mongoose casting, so an un-migrated `'false'` is a truthy string and blocks the reset (the fix is `scripts/migrate-account-disabled-to-boolean.mjs`, not a coercion here). `resetHash` is populated only when `resetDateReq` is defined **and** the stored hash is a **non-empty** string; any other case yields `null`, never a coerced value and never a fallback to `account.email.hash`. An empty string is no secret: `safeEqualSecret('', '')` is `true` and the GraphQL `hash: String!` argument accepts `''`, so a layout default or a migration that stored `''` would let an anonymous caller reset the password by sending `''`. The "reset pending, hash gone" orphan state must fail closed. Returns `null` if no user matches. Note that `resetHash === null` is the ordinary state for any account that has simply never requested a reset, not an error condition — `updatePassword` therefore answers it with the same `403` it gives an unknown address (a `500` there was an enumeration oracle, fixed after 5.1.1) and reports to Sentry only a record where a reset is pending but its hash is unusable (see [`assertResetAllowed`](#assertresetallowed)). |
 | `incReqTimes` | `(_id: ObjectId) => Promise<UpdateWriteOpResult>` | `$inc`s `account.email.requestTimes` by 1 (`runValidators: true`). |
 | `removeResetReq` (default) | `(session: ClientSession, email: string) => Promise<UpdateWriteOpResult>` | `$unset`s every path in the flow's `resetClear` list, by `email` — by default `account.resetDateReq`/`account.resetHash`, and nothing under `account.email.`. The list is **caller-supplied, not derived** from the pair `saveResetReq` writes: a layout holding the request in one required-members subdocument can only be cleared by unsetting the container, since unsetting a member leaves a document that fails validation and the write is rejected. Passes **no** options object: an email matching no document is a no-op. It used to pass `{ upsert: true }`, which inserted a row keyed by `login.email` instead, and since `updateOne` runs no validators that row satisfied none of the schema's required fields. |
 | `saveResetReq` | `(session: ClientSession, _id: Types.ObjectId, now: Date, hash: string) => Promise<void>` | `$set`s `account.resetDateReq = now` and `account.resetHash = hash` (`runValidators: true`). Never writes `account.email.hash`: that slot belongs to the verification flows, and clobbering it here broke pending activation links. Catches errors and rethrows via `throwMongoDBErrors(e as IMongoDBError)`. |
 | `setEmailHash` | `(session: ClientSession, userId: Types.ObjectId) => Promise<string>` | Generates a hash via `emailHash()`, `$set`s `account.email.hash`, resets `account.email.requestTimes = 1`, sets `account.email.dateLastReq = now` (`runValidators: true`); returns the generated hash. `updateOne` rejects on a driver or validator error, so a returned hash means the write was accepted; a `userId` that matches no document is not an error and the hash is still returned. |
 | `updatePassword` (default, file `updatePasswordDb.mts`) | `(session: ClientSession, _id: mongoose.Types.ObjectId, password: string) => Promise<UpdateWriteOpResult>` | Hashes `password` via `hash(password, SALT_ROUNDS)` and `$set`s `login.password` (`runValidators: true`). Note the default export is named `updatePassword`, not `updatePasswordDb` — the file name and the export name differ. Imported by the public mutation `updatePassword` (`src/graphQL/schema/mutations/updatePassword.mts`). |
-| `userData4VerifyEmail` | `(uEmail: string) => Promise<user projection>` | `.lean()` read of `_id`, `account.email.hash/valid/dateLastReq/requestTimes`, `account.deleted/disabled` by `login.email` — the projection is built from the same path map the guard chain reads through, so a field cannot go missing from one and not the other. If no user matches, calls `Sentry.captureMessage` then throws a plain `Error(EMAIL_CHECK_LINK)` (not a GraphQL error). |
+| `userData4VerifyEmail` | `(uEmail: string) => Promise<user projection>` | `.lean()` read of `_id`, `account.email.hash/valid/dateLastReq/requestTimes`, `account.deleted/disabled` by `login.email` — the projection is built from the same path map the guard chain reads through, so a field cannot go missing from one and not the other. If no user matches, throws a plain `Error(EMAIL_CHECK_LINK)` (not a GraphQL error) and reports **nothing**: the route is unauthenticated and unthrottled, an unknown address is ordinary input (a typo, a scanner, a bot), and the `User <address> not exist` event it used to send let anyone spend the consumer's Sentry quota and plant text of their choosing in its monitoring data. A real fault on a real account is still reported, by `handleBadDB`. |
+
+### `buildAbandonFilter`
+
+**Import:** _internal — not exported_ (`src/private/lib/access/db/abandonFilter.mts`)
+
+**Signature:**
+```ts
+export function buildAbandonFilter(
+	paths: IVerifyEmailPaths,
+	email: string,
+	reason: TAbandonReason | undefined
+): Record<string, unknown>
+```
+
+The filter the default disposal writers (`deleteUserByEmail`, and `abandonUser` in `'delete'` and `'soft-delete'` mode) pass to `deleteOne` / `updateOne`. Without a `reason` it is `{ [paths.email]: email }`. With `'strikes'` it adds `[paths.valid]: { $ne: true }` and `[paths.requestTimes]: { $gte: 5 }`; with `'expired'`, `[paths.valid]: { $ne: true }` and `[paths.dateLastReq]: { $lt: <3 days ago> }` (the same date arithmetic as `handleIfMoreThan3DaysPassed`). A guard decides from a snapshot it read before the write, so a row re-armed, re-created or activated in between no longer matches and survives, while the guard still throws. The three operators are wrapped in `mongoose.trusted()` because `MongoDBConnect` turns on `sanitizeFilter` (see the table row above). Only `email` is request data, and it stays a plain string.
+
+The keys are computed (`paths.valid`, `paths.requestTimes`, …) and come from the `paths` map fixed when the flow is built. They are built here and handed to the model as one object, so the Semgrep rule `dynamic-filter-key`, which matches a computed key written inline in a model call, does not see them; this function is the place to review them (`docs/security.md`, section 8).
 
 ## `lib/access/` — verification guard chain (`handleIf*`, `handleBadDB`)
 
 `routerVerifyEmail` no longer calls these guards directly. It fetches the user via `userData4VerifyEmail`, then delegates the whole check to `assertVerifyEmailAllowed(user, email, hash)` (`src/private/lib/access/assertVerifyEmailAllowed.mts`), which is the function that actually calls the guards below in sequence — `handleIfEmailAlreadyValid`, `handleBadDB`, `handleIfTooMuchRequestsTimes`, `handleIfHashBad`, `handleIfMoreThan3DaysPassed`, `handleIfAccountDeleted`, `handleIfAccountDisabled` — and returns the user's `_id` once every guard has passed. The router then calls `enableEmailAccess` on that id. On failure the guards all throw a plain `Error` whose `.message` is a redirect path (`EMAIL_CHECK_LINK = '/x/email-check'`, now `handleBadDB` included) rather than a `GraphQLError`; the router is expected to catch it and redirect using `e.message`. Maintainers adding a new guard must preserve this convention — including the target: a guard with its own redirect path tells an unauthenticated caller which branch it hit.
 
 Every guard that mails does so through an injected `IVerifyEmailMailer` ([`verifyEmailMailer`](./lib-access.md#verifyemailmailer)) rather than constructing `SocketLabsLib` inline, and the bound defaults pass `defaultVerifyEmailMailer` — SocketLabs behind a **15-minute per-address, per-template debounce**. Three of these guards (`handleIfEmailAlreadyValid`, `handleIfAccountDeleted`, `handleIfAccountDisabled`) have no counter of their own and are reachable from an unauthenticated GET, so through 5.6.1 they mailed the address once per request.
+
+**The mail is detached.** All six guards send it through [`notify`](#notify) instead of awaiting it. Awaiting made an unknown address answer at once and a registered one wait for an HTTP send with a long timeout and retries, so the response time told an unauthenticated caller which addresses have an account (`resetPwd` closed the same oracle by not awaiting, and says so). The database writes stay awaited — the strike in `handleIfHashBad`, the disposal in the two abandonment guards — which leaves a residual gap of about one database write, for any account that is not yet verified, whatever its `deleted` or `disabled` flag: the verified check runs first and the deleted and disabled checks run last, so a pending account that is also deleted or disabled still reaches the strike (wrong hash) and the disposal (five strikes, or a link older than 3 days). A soft-deleted abandoned row (`onAbandon: 'soft-delete'`) keeps its five strikes and its unverified flag, so `buildAbandonFilter` still matches it and every probe writes it again, and sends `tooMuchVerifyRequests` again once the debounce lapses. Only an unknown address, or a verified one, has no such write, so a caller timing requests closely can still tell an unverified account that is struck or disposed of from an unknown address (the same order as the ~millisecond `resetPwd` accepts; see R6 in [security.md](../security.md)). What is gone is the mail provider's latency. A mailer that rejects, throws before it returns a promise, or never settles no longer changes the redirect either: a registered address used to answer `/x/error` while the provider was down and `/x/email-check` otherwise.
 
 ### `assertVerifyEmailAllowed`
 
@@ -747,12 +1019,12 @@ Since 5.3.0 the document is read through `paths` with `readPath` rather than by 
 | Symbol | Signature | Description |
 |---|---|---|
 | `handleBadDB` | `(requestTimes?: number, dateLastReq?: Date) => void` | Invariant guard: if either argument is `undefined` (a hash present without `requestTimes`/`dateLastReq` should never happen), logs via `Sentry.captureMessage('[handleBadDB] DB ERROR', 'error')` and throws `Error(EMAIL_CHECK_LINK)`. Through 5.6.1 it threw a hardcoded `'/x/error'` instead, which made a corrupt record on a **real** account distinguishable from an unknown address: the same URL answered `/x/error` for one and `/x/email-check` for the other, an account-existence oracle out of an unauthenticated GET. The distinction is kept in Sentry, where it belongs. |
-| `handleIfAccountDeleted` | `(email: string, deleted: boolean = false) => Promise<void>` | If `deleted`, sends `mailer.accountDisabled(email)`, then throws `Error(EMAIL_CHECK_LINK)`. `accountDisabled`, not a deleted-specific template — `SocketLabsLib` has none, and this is what it has always sent. |
+| `handleIfAccountDeleted` | `(email: string, deleted: boolean = false) => Promise<void>` | If `deleted`, detaches `mailer.accountDisabled(email)` (see [`notify`](#notify)), then rejects with `Error(EMAIL_CHECK_LINK)`. `accountDisabled`, not a deleted-specific template — `SocketLabsLib` has none, and this is what it has always sent. |
 | `handleIfAccountDisabled` | `(email: string, disabled: boolean = false) => Promise<void>` | Same pattern as `handleIfAccountDeleted`, gated on `disabled`. |
-| `handleIfEmailAlreadyValid` | `(uEmail: string, valid: boolean) => Promise<void>` | If `valid`, sends `mailer.emailAlreadyValid(uEmail)`, then throws `Error(EMAIL_CHECK_LINK)`. Ties into the `signUp` "already valid" email + 409 dual-path behavior documented in `CLAUDE.md`. |
-| `handleIfHashBad` | `({ uId, uEmail, hash, requestTimes = 0, dbHash }: IHandleIfHashBadArgs) => Promise<void>` | Single destructured object argument (`IHandleIfHashBadArgs = { uId: mongoose.Types.ObjectId; uEmail: string; hash: string; requestTimes?: number | undefined; dbHash?: string | undefined }`). If `hash` does not equal `dbHash` (compared in constant time through [`safeEqualSecret`](#libaccess--constant-time-compare-and-reset-core); an `undefined` `dbHash` never matches): increments the stored request counter via `incReqTimes(uId)`, sends `mailer.wrongHash(uEmail, requestTimes + 1)`, then throws `Error(EMAIL_CHECK_LINK)`. |
-| `handleIfMoreThan3DaysPassed` | `(uEmail: string, dateLastReq: Date = new Date()) => Promise<void>` | Computes "3 days ago" and compares timestamps via `StringLib.isoToTimestamp`; if `dateLastReq` is older than 3 days, sends `mailer.hashReqTooOld(uEmail)`, **disposes of the account** through the writer it was built with, then throws `Error(EMAIL_CHECK_LINK)`. |
-| `handleIfTooMuchRequestsTimes` | `(uEmail: string, requestTimes: number = 99) => Promise<void>` | If `requestTimes >= 5`, sends `mailer.tooMuchVerifyRequests(uEmail)`, **disposes of the account** through the writer it was built with, then throws `Error(EMAIL_CHECK_LINK)`. |
+| `handleIfEmailAlreadyValid` | `(uEmail: string, valid: boolean) => Promise<void>` | If `valid`, detaches `mailer.emailAlreadyValid(uEmail)` (see [`notify`](#notify)), then rejects with `Error(EMAIL_CHECK_LINK)`. Ties into the `signUp` "already valid" email + 409 dual-path behavior documented in `CLAUDE.md`. |
+| `handleIfHashBad` | `({ uId, uEmail, hash, requestTimes = 0, dbHash }: IHandleIfHashBadArgs) => Promise<void>` | Single destructured object argument (`IHandleIfHashBadArgs = { uId: mongoose.Types.ObjectId; uEmail: string; hash: string; requestTimes?: number | undefined; dbHash?: string | undefined }`). If `hash` does not equal `dbHash` (compared in constant time through [`safeEqualSecret`](#libaccess--constant-time-compare-and-reset-core); an `undefined` or **empty** `dbHash` never matches, so a stored `''` is no secret a link can supply by carrying `''`): increments the stored request counter via `incReqTimes(uId)` (awaited), detaches `mailer.wrongHash(uEmail, requestTimes + 1)` (see [`notify`](#notify)), then throws `Error(EMAIL_CHECK_LINK)`. |
+| `handleIfMoreThan3DaysPassed` | `(uEmail: string, dateLastReq: Date = new Date()) => Promise<void>` | Computes "3 days ago" and compares timestamps via `StringLib.isoToTimestamp`; if `dateLastReq` is older than 3 days, detaches `mailer.hashReqTooOld(uEmail)` (see [`notify`](#notify)), **disposes of the account** through the writer it was built with — `writer(uEmail, 'expired')`, awaited — then throws `Error(EMAIL_CHECK_LINK)`. |
+| `handleIfTooMuchRequestsTimes` | `(uEmail: string, requestTimes: number = 99) => Promise<void>` | If `requestTimes >= 5`, detaches `mailer.tooMuchVerifyRequests(uEmail)` (see [`notify`](#notify)), **disposes of the account** through the writer it was built with — `writer(uEmail, 'strikes')`, awaited — then throws `Error(EMAIL_CHECK_LINK)`. |
 
 **Import (all rows above):** _internal — not exported_.
 
@@ -768,6 +1040,8 @@ Since 5.3.0 the document is read through `paths` with `readPath` rather than by 
 | `createHandleIfAccountDisabled` | `(mailer)` |
 
 `handleBadDB` is the only one that is not a factory — it neither writes nor mails. The writer the two disposal guards are built with carries the collection *and* the field paths, so nothing a guard fires touches `user` unless that is the model it was bound to.
+
+The three mail-only guards return `Promise.reject(new Error(EMAIL_CHECK_LINK))` / `Promise.resolve()` rather than being `async` functions: they no longer await anything, and the contract (a `Promise<void>` that rejects) is unchanged.
 
 `handleIfMoreThan3DaysPassed` and `handleIfTooMuchRequestsTimes` dispose of the account as a side effect of the guard failing, and with the default `onAbandon: 'delete'` there is no recovery path once either fires. Since that writer is whatever [`createVerifyEmailFlow`](./lib-access.md#abandonment-policy--onabandon-deletedvalue-deleteuserbyemail) was given, the guards cannot tell a delete from a tombstone from a no-op — and must not: both still throw regardless, so disposal never decides whether the link is honoured. Do not add a branch here that inspects the policy.
 
@@ -785,18 +1059,52 @@ export interface IVerifyContext {
 	uId: Types.ObjectId
 	uEmail: string
 	mailer: IVerifyEmailMailer
+	hashMatches: boolean
 }
 
 export async function loadVerifyContext(
 	deps: IEmailChangeHashVerifyDeps,
 	mailer: IVerifyEmailMailer,
-	uEmail: string
+	uEmail: string,
+	hash: string
 ): Promise<IVerifyContext | null>
 export async function handleHashMismatch(ctx: IVerifyContext): Promise<boolean>
 export async function handleValidHash(ctx: IVerifyContext): Promise<boolean>
 ```
 
-The lookup and the two branch handlers of [`emailChangeHashVerify`](./graphql-mutations.md#emailchangehashverify), kept in their own module so that file stays under the FTA score target. Behaviour is exactly what the resolver did inline. `loadVerifyContext` is the `.lean()` read of the row whose `paths.newEmailTmp` equals the (already lowercased) email, with the projection built from the same path map the handlers read (`paths.hash`, `dateLastReq`, `requestTimes`, `deleted`, `disabled`); it resolves `null` when no row matches, otherwise the bundle of `deps`, the lean document, its `_id`, the email and the mailer. `handleHashMismatch` throws `throwInternalError()` when `requestTimes` is absent, otherwise calls `incReqTimes(uId)`, fires `mailer.wrongHash` without awaiting it and returns `false`. `handleValidHash` throws `throwInternalError()` when `dateLastReq` is absent, then applies the 3-day, deleted, disabled and email-taken checks in that order before calling `confirmNewEmail`. `deps` is imported from the mutation as a type only, so there is no runtime cycle.
+The lookup and the two branch handlers of [`emailChangeHashVerify`](./graphql-mutations.md#emailchangehashverify), kept in their own module so that file stays under the FTA score target. `loadVerifyContext` is the `.lean()` read, `find({ [paths.newEmailTmp]: uEmail }).select(projection).limit(101).lean()`, of the rows whose `paths.newEmailTmp` equals the (already trimmed and lowercased) email, with the projection built from the same path map the handlers read (`paths.hash`, `dateLastReq`, `requestTimes`, `deleted`, `disabled`). Nothing in the package keeps `newEmailTmp` unique, so two accounts can hold the same pending address; reading only the first row judged the second owner's valid link against the first one's hash, struck the first row and mailed its owner a warning, and the second owner could never confirm. So the candidates are read and the row whose stored hash matches the submitted `hash` — compared in constant time (`safeEqualToDigest`, the compare `safeEqualSecret` makes), and never matching a missing or empty stored hash — becomes the context (`hashMatches: true`); when none matches, the first row in `_id` order is used (`hashMatches: false`), so a wrong hash still strikes a real row. The submitted hash is deliberately kept out of the query: a filter on it is a non-constant-time compare, and a wrong hash would match no row and strike nobody. At most 100 rows are examined (`MAX_PENDING_ROWS`; an honest address has one or two); the 101st row is read only to tell "exactly 100" from "more than 100". The query has no sort: `UserBase` has no index on `account.email.newEmailTmp`, so the read is a collection scan, and a `.sort({ _id: 1 })` on top of it would make the server walk the whole `_id` index and fetch every document, which is slower than the scan, on an anonymous route. The scan costs what the old `findOne` cost for an address nobody holds and, unlike it, does not stop at the first match for a pending address (it looks for up to 101 rows); only an index on the field removes it. The rows read are put in `_id` order in memory instead ([`compareById`](#comparebyid), a byte-wise compare of the id's text, no locale), so the row struck on a miss and the row confirmed when two rows hold the same hash never depend on the server's natural order. Up to the cap every row holding the address is read and compared; only past the cap does the server's order decide which 100 are examined, and the outcome there is the fail-closed one below whichever they are. Past 100 the outcome is loud and fails closed, so that enough squatters on one address cannot push the owner's row past a silent cut and hide it from its own valid hash: it is reported through `Sentry.captureMessage('[emailChangeHashVerify] one pending address is held by more rows than the cap', 'warning')` (a fixed text, never the address), and a hash that matches none of the 100 examined rows is judged against no row at all, so nothing is struck, nobody is mailed, nothing is confirmed and the answer is `null`. A hash that matches an examined row is still honoured, since the hash proves its owner. The submitted hash is digested once per request (`digestSecret`), however many rows are compared, and each row is compared against that digest (`safeEqualToDigest`, see [`safeEqualSecret`](#safeequalsecret)): `hash: String!` has no length cap, so digesting it again for each of up to 100 rows would have multiplied the work an anonymous caller can cause by the number of rows. The function resolves `null` when no row holds the address, or in that over-the-cap case, otherwise the bundle of `deps`, the lean document, its `_id`, the email, the mailer and `hashMatches`. `handleHashMismatch` throws `throwInternalError()` when `requestTimes` is absent, otherwise awaits `incReqTimes(uId)`, detaches `mailer.wrongHash(uEmail, requestTimes + 1)` through [`notify`](#notify) — the strike this attempt makes, as `handleIfHashBad` sends — and returns `false`. The mail is skipped when that figure is above 5, because the message builder refuses a count over 5 by throwing; this flow has no lockout, so the counter keeps climbing and the owner has been warned five times by then. `handleValidHash` throws `throwInternalError()` when `dateLastReq` is absent, then applies the 3-day, deleted, disabled and email-taken checks in that order before calling `confirmNewEmail`; its two notifications (`hashReqTooOld`, `accountDisabled`) are detached the same way. A mailer that rejects or throws can therefore no longer leave an unhandled rejection: through 11.0.0 the un-awaited `wrongHash` past 5 strikes ended the Node process on the first wrong hash after the 15-minute debounce lapsed. `deps` is imported from the mutation as a type only, so there is no runtime cycle.
+
+### `notify`
+
+**Import:** _internal — not exported_ (`src/private/lib/access/notify.mts`)
+
+**Signature:**
+```ts
+export function notify(send: () => Promise<unknown>): void
+```
+
+Runs `send` detached: `Promise.resolve().then(send).catch((e) => Sentry.captureException(e))`, through the Sentry facade. The caller never waits for the mail and never sees it fail. `send` runs in a microtask, so a synchronous throw from a consumer mailer (its constructor reads the environment) becomes the same rejection a failed send gives, and one `.catch` covers both; a promise that never settles holds nothing. Used by the six verify-email guards and the two notifications and the wrong-hash warning of `emailChangeHandlers`. A bare `void mailer.x()` is not equivalent: the rejection is unhandled, and Node ends the process on an unhandled rejection by default.
+
+### `compareById`
+
+**Import:** _internal — not exported_ (`src/private/lib/access/compareById.mts`)
+
+```ts
+export function compareById(a: unknown, b: unknown): number
+```
+
+Comparator for `Array.prototype.toSorted` / `sort` over two lean rows: `Buffer.compare` of the UTF-8 bytes of `String(readPath(row, '_id'))`. For an ObjectId that is its 24 lower-case hex digits, so the order is the numeric order of the id (time first, then the counter). It answers `0` only for two equal ids, and it involves no locale, so the order is the same on every host. A row with no `_id` reads as the text `undefined`, which sorts after every ObjectId. [`loadVerifyContext`](#emailchangehandlers) uses it to put the at most 101 rows of one pending address in `_id` order in memory instead of asking the server to sort them, which on a collection with no index on `account.email.newEmailTmp` would walk the whole `_id` index.
+
+### `parseStoredDate`
+
+**Import:** _internal — not exported_ (`src/private/lib/access/parseStoredDate.mts`)
+
+**Signature:**
+```ts
+export function parseStoredDate(value: unknown): Date | null
+```
+
+Reads a stored `resetDateReq` as a `Date`, or `null` when there is no usable one: `undefined`, a stored `null`, and anything that does not parse (an Invalid Date, a string that is not a date, `NaN`, a boolean, an object). A `Date` or a parsable string is read as such; a **number** is epoch milliseconds, which is what Mongoose stores when a consumer's own layout types the column as `Number`. `assertResetAllowed` and `resetPwd` treat `null` as "no valid request on record". Comparing the elapsed minutes of an Invalid Date instead is `NaN`, and every `>` or `>=` test on `NaN` is `false`: a reset link never expired and the 10-minute throttle never re-armed.
 
 ## `lib/access/` — constant-time compare and reset core
 
@@ -809,11 +1117,15 @@ Three internal helpers behind the hash checks. None is exported; `package.json` 
 **Signature:**
 ```ts
 export const safeEqualSecret = (a: unknown, b: unknown): boolean => { ... }
+export const digestSecret = (value: string): Buffer => { ... }
+export const safeEqualToDigest = (expected: Buffer, stored: unknown): boolean => { ... }
 ```
 
 Constant-time equality of two secret strings. `===` stops at the first differing character, so response time tells an attacker how long a guessed prefix is. Here both sides are hashed with SHA-256 first, which gives two 32-byte buffers whatever the input lengths (`timingSafeEqual` throws on unequal lengths, and a length check would leak the secret's length), and `node:crypto`'s `timingSafeEqual` compares the digests. The digest is taken over the UTF-16 code units (`utf16le`), not UTF-8: UTF-8 turns every lone surrogate into U+FFFD, so two different strings could otherwise share a digest and compare equal.
 
-For two strings the result is exactly `a === b`. It fails closed: if either side is not a string (an unset stored hash, a field read off a `.lean()` document, `null`) the result is `false`, `undefined` against `undefined` included. Used by `handleIfHashBad` (activation link), `updatePassword` (through `assertResetAllowed`), `emailChangeHashVerify` and `verifyIntrospectionCode` (the `x-introspectioncode` header). Wrong guesses stay as they were: `handleIfHashBad` and `emailChangeHashVerify` bump the strike counter, `updatePassword` answers 403 without one — the reset hash carries 250 bits from `crypto.randomBytes`, so guessing it is not feasible.
+For two strings the result is exactly `a === b`. It fails closed: if either side is not a string (an unset stored hash, a field read off a `.lean()` document, `null`) the result is `false`, `undefined` against `undefined` included. Used by `handleIfHashBad` (activation link), `updatePassword` (through `assertResetAllowed`), `emailChangeHashVerify` (through `digestSecret` and `safeEqualToDigest`, below) and `verifyIntrospectionCode` (the `x-introspectioncode` header). Its `a === b` semantics are pinned, `''` against `''` being `true`, so each call site refuses a stored empty hash itself before comparing (`getResetPwd`, `assertResetAllowed`, `handleIfHashBad`, `emailChangeHandlers`): `''` is no secret, and the GraphQL `hash: String!` argument accepts it. Wrong guesses stay as they were: `handleIfHashBad` and `emailChangeHashVerify` bump the strike counter, `updatePassword` answers 403 without one — the reset hash carries 250 bits from `crypto.randomBytes`, so guessing it is not feasible.
+
+`digestSecret` and `safeEqualToDigest` are the two halves of `safeEqualSecret`, split for a caller that compares one submitted value with several stored ones. `safeEqualSecret` digests both sides on every call, and the submitted side's length is the requester's to choose (`hash: String!` has no length cap), so comparing it with each of N rows would hash it N times in one anonymous request. `digestSecret(value)` is the SHA-256 over the UTF-16 code units, taken once; `safeEqualToDigest(expected, stored)` digests the stored value the same way and runs `timingSafeEqual` on the two 32-byte digests, and answers `false` for a stored value that is not a string. The verdict is the one `safeEqualSecret(submitted, stored)` gives (`safeEqualSecret` is now built on them). `emailChangeHandlers` uses the pair, so its 100-row read digests the submitted hash once; the stored hashes are database values and are digested once per compared row.
 
 ### `assertResetAllowed`
 
@@ -821,10 +1133,14 @@ For two strings the result is exactly `a === b`. It fails closed: if either side
 
 **Signature:**
 ```ts
-export function assertResetAllowed(resetPwd: IResetPwdRecord | null, uEmail: string, hash: string): asserts resetPwd is IResetPwdRecord
+export function assertResetAllowed(resetPwd: IResetPwdRecord | null, hash: string): asserts resetPwd is IResetPwdRecord
 ```
 
-The checks `updatePassword` ran inline, extracted unchanged and in the same order: no record → 403; `resetHash === null` → `Sentry.captureMessage('[updatePassword] no usable resetHash for <email>')` and 403; `resetDateReq === null` (an explicit `null` stored in the document, which `getResetPwd` passes through) → `Sentry.captureMessage('[updatePassword] resetHash set but resetDateReq missing for <email>')` and 403; hash not equal per `safeEqualSecret` → 403; link older than 60 minutes (`DateLib.minElapsed`) → 403. Every rejection is the same `throwForbiddenError()`, so the caller cannot tell the cases apart.
+The checks `updatePassword` ran inline, extracted in the same order: no record → 403; `resetHash === null` or `resetHash === ''` → 403, and, **only when `resetDateReq` is defined** (a reset is pending and its hash is gone or empty: real corruption), `Sentry.captureMessage('[updatePassword] reset pending but no usable resetHash')`; `resetDateReq === null` (an explicit `null` stored in the document, which `getResetPwd` passes through) → `Sentry.captureMessage('[updatePassword] resetHash set but resetDateReq missing')` and 403; hash not equal per `safeEqualSecret` → 403; stored date that [`parseStoredDate`](#parsestoreddate) cannot read, or a link older than 60 minutes (`DateLib.minElapsed`) → 403. Every rejection is the same `throwForbiddenError()`, so the caller cannot tell the cases apart.
+
+The empty-hash refusal is here as well as in `createGetResetPwd` (which already maps a stored `''` to `null`) on purpose: `createUpdatePasswordMutation` takes an injectable `getResetPwd`, and this function is the compare itself, so a consumer reader that returns `resetHash: ''` is refused here, before `safeEqualSecret('', '')` could answer `true` for a request that sends `hash: ''`.
+
+With `resetDateReq` undefined, `resetHash === null` is the ordinary state of nearly every account (`getResetPwd` reads the hash only when a date is stored), and this mutation is anonymous, so it reports nothing there: through 11.0.0 each such call sent the plaintext address to Sentry, which let a caller looping over a leaked address list burn the consumer's quota, bury the real faults and hand real users' addresses to a third party. The two messages are fixed and carry no address; a consumer's alert rule that matched the old text (`no usable resetHash for <address>`) needs the new one. The `uEmail` parameter is gone, since nothing but those reports used it. An unparsable stored date fails closed like a missing one: `NaN` is never over the limit, so the old `new Date(String(x))` made a stored number or string a link that never expired.
 
 ### `applyPasswordReset`
 
@@ -836,14 +1152,101 @@ export async function applyPasswordReset(
 	deps: IApplyPasswordResetDeps,
 	session: ClientSession,
 	input: IApplyPasswordResetInput
-): Promise<string>
+): Promise<{ name: string; id: Types.ObjectId }>
 ```
 
-The transaction body of `updatePassword`, moved out of the resolver file only to keep it inside the complexity budget. Reads the record through `deps.getResetPwd(session, uEmail)`, runs `assertResetAllowed`, writes the new password through `deps.updatePasswordDb` (a falsy result throws `throwInternalError()`, 500, and skips the cleanup), clears the request through `deps.removeResetReq`, and returns the account holder's name for the post-commit confirmation mail. `IApplyPasswordResetDeps` has the same three members as the public `IUpdatePasswordDeps`.
+The transaction body of `updatePassword`, moved out of the resolver file only to keep it inside the complexity budget. Reads the record through `deps.getResetPwd(session, uEmail)`, runs `assertResetAllowed(resetPwd, hash)`, writes the new password through `deps.updatePasswordDb` (a falsy result throws `throwInternalError()`, 500, and skips the cleanup), clears the request through `deps.removeResetReq`, and then, when `deps.revokeSessions` is defined, runs the first revoke as the last step: `runRevoke(deps.revokeSessions, resetPwd._id)`, under the 3000 ms deadline. A rejection or a timeout propagates, so the transaction aborts (password unchanged, link valid). It returns the account holder's name for the post-commit confirmation mail and the account `_id` for the second revoke. `IApplyPasswordResetDeps` has the same three members as the public `IUpdatePasswordDeps`, and `revokeSessions?: TRevokeSessions | undefined`; the resolver turns `false` into `undefined` before it gets here, so `undefined` means "no revoke" and the default adapter arrives as a function. The callback can run again, and every run revokes again, so the function must be idempotent.
+
+## `lib/access/` — the per-user session mark
+
+The private half of the revocation helpers (the public half is `revokeUserSessions`, `ensureUserStamp`, `readUserStamp` and `isStampCurrent`, see [lib-utilities.md](./lib-utilities.md#session-revocation-the-per-user-mark)). `sessionStamp.mts` is the one the three public `lib/Redis` files import, so it does not import `mongoose`: it takes its user id structurally (`string | { toHexString(): string }`), and the `.d.mts` of those subpaths names no peer. The peer-reach spec fails if a `lib/Redis` subpath reaches `mongoose` (the `mongoose` entry of `PEER_SCOPE` does not allow it).
+
+### `sessionStamp`
+
+**Import:** _internal — not exported_ (`src/private/lib/access/sessionStamp.mts`)
+
+**Signature:**
+```ts
+export const STAMP_TTL_SECONDS: number // REFRESH_TOKEN_EXPIRY + 86400 = 7862400
+export const SESSION_STAMP_DEADLINE_MS = 3000
+export function userStampKey(userId: string | { toHexString(): string }): string
+export function newStamp(kind: 's' | 'r'): string
+```
+
+`userStampKey` returns `<REDIS_KEY>stamp:<24 lower-case hex digits>`; `REDIS_KEY` is read at call time. The text is lower-cased first, so `'ABC...'` and the `ObjectId` of the same bytes give one key, and a text that is not 24 hexadecimal digits (23 or 25 digits, a non-hex digit) throws `TypeError('userId must be an ObjectId or a string of 24 hexadecimal digits')`. It does not reuse `parseSessionUserId`, which needs `mongoose`. `newStamp` returns `kind` followed by `randomBytes(16).toString('hex')`: `'s'` for a seed, `'r'` for a revoke mark, always random, never a counter. `STAMP_TTL_SECONDS` is the life of the mark; `SESSION_STAMP_DEADLINE_MS` is the longest a Redis call that runs inside a Mongo transaction, or after a commit, may stay pending.
+
+### `assertAccessStamp`
+
+**Import:** _internal — not exported_ (`src/private/lib/access/assertAccessStamp.mts`)
+
+**Signature:**
+```ts
+export async function assertAccessStamp(redData: Record<string, string>, userId: Types.ObjectId): Promise<void>
+```
+
+Used by `authenticatedResourceHandler`, after the blocked check and the id parse. One `GET` of the user's mark (`readUserStamp`), then `isStampCurrent(redData['stamp'], mark)`; throws `throwAccessTokenExpiredOrDeleted()` (498) when it is false. The check lives here and not in the handler because the handler's arrow function is at the complexity cap of 10. The answer is the same 498 as for an expired token, so a caller cannot tell a revoked session from an unknown one.
+
+### `requireRefreshStamp`
+
+**Import:** _internal — not exported_ (`src/private/lib/access/requireRefreshStamp.mts`)
+
+**Signature:**
+```ts
+export async function requireRefreshStamp(redData: Record<string, string>, userId: Types.ObjectId): Promise<string>
+```
+
+Used by `authenticatedAuthorizationHandler`. `ensureUserStamp(userId)`, then `isStampCurrent(redData['stamp'], mark)`; throws `throwRefreshTokenExpiredOrDeleted()` (498) when it is false, and returns the mark. The mark is ensured, not just read: a legacy session of a user with no mark gets a seed, so the successor session it makes carries a stamp and its lineage is stamped from then on. No deadline: it is not inside a Mongo transaction.
+
+### `defaultRevokeSessions`
+
+**Import:** _internal — not exported_ (`src/private/lib/access/defaultRevokeSessions.mts`)
+
+**Signature:**
+```ts
+export function createDefaultRevokeSessions(
+	load?: () => Promise<{ revokeUserSessions: (userId: string | { toHexString(): string }) => Promise<void> } | null>
+): TRevokeSessions
+export const defaultRevokeSessions: TRevokeSessions
+```
+
+The default `revokeSessions` of the reset flow. `redis` is an optional peer and `revokeUserSessions` imports it, so the adapter loads it at call time: the default loader is `() => importOptional('redis', () => import('@lib/Redis/revokeUserSessions.mjs'))`. That is why `updatePassword` and `createResetPwdFlow` can import the adapter statically and still load `redis` only lazily (`redis.lazy` in `test/__snapshots__/peer-reach.json`, found by the lazy walk of `peerReach.spec.mts`). When the loader answers `null` (`redis` not installed) the adapter does nothing, because no session of this package can exist without `redis`; the reset still succeeds. It is not silent: the first time one adapter meets `null` it calls `Sentry.captureMessage` (through `@private/lib/sentry.mjs`) and `console.warn` once, with one text: the `redis` peer is not installed, so the sessions of this account were not ended by the password reset; install `redis` and call `RedisConnect()` in this process, or pass `revokeSessions: false` (or your own function) to `createResetPwdFlow` / `createUpdatePasswordMutation`. The flag lives in the closure of `createDefaultRevokeSessions`, so a spec gets a fresh adapter, and the default `defaultRevokeSessions` is one adapter, so one report per process. Any other load failure is rethrown, and so is a failure of `revokeUserSessions` (the caller aborts the reset). The loader is a parameter so a spec can cover the `null` branch without uninstalling `redis`; `test/private/lib/access/defaultRevokeSessions.spec.mts` also runs it on a copy of `dist/` without `redis` (`test/helpers/isolatedDist.mts`).
+
+### `revokeSessionsStep`
+
+**Import:** _internal — not exported_ (`src/private/lib/access/revokeSessionsStep.mts`)
+
+**Signature:**
+```ts
+export async function runRevoke(revoke: TRevokeSessions, id: Types.ObjectId): Promise<void>
+export async function revokeAfterCommit(revoke: TRevokeSessions | undefined, id: Types.ObjectId): Promise<void>
+```
+
+`runRevoke` is one revoke call under the 3000 ms deadline (`withDeadline(revoke(id), 3000, 'revokeSessions timed out')`): it rejects when `revoke` rejects or is still pending at the deadline. The call itself is not stopped; a late `SETEX` ends sessions, which is the safe direction. Inside a Mongo transaction the rejection aborts it (`applyPasswordReset`). `revokeAfterCommit` is the second revoke of a reset: `undefined` skips it; otherwise it runs `runRevoke` and sends any failure to `Sentry.captureException` without throwing. `updatePassword` calls it after the commit and before the mail.
+
+## `lib/access/parseSessionUserId`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export function parseSessionUserId(id: unknown): Types.ObjectId | undefined
+```
+
+The user id of a Redis session hash, as a Mongoose `ObjectId`, or `undefined` when the hash holds no usable id. Only a value of type `string` that is exactly 24 hex digits (`/^[0-9a-f]{24}$/i`, either case) is accepted; the result is `new Types.ObjectId(id)`, whose hex form is lower case. The parameter is `unknown` and `typeof id === 'string'` is checked before the pattern, because `RegExp.test` coerces its argument: an array, a `Buffer` or a `String` object whose text is 24 hex digits would match and then make the constructor throw.
+
+It exists because the constructor is too lenient to take a Redis value as it comes. `new Types.ObjectId(undefined)` generates a fresh random id, so a hash without an `id` field would pass as a user that exists nowhere; a non-hex string throws a `BSONError` (a 500 instead of a 498); and on bson 6 and older a 12-character string is read as raw bytes. Used by `authenticatedResourceHandler` (answers `throwAccessTokenExpiredOrDeleted`) and `authenticatedAuthorizationHandler` (answers `throwRefreshTokenExpiredOrDeleted`) after their `isSessionBlocked` check, so a blocked hash without `id` still gets `403`. See [`koa-middleware.md`](./koa-middleware.md).
+
+**Parameters:**
+
+| Name | Type | Description |
+|---|---|---|
+| id | unknown | The `id` field of the hash, as `redisClient.hGetAll` returned it (a string in practice; a stub or a client with another type mapping may hand over anything) |
+
+**Returns:** `Types.ObjectId | undefined` — `undefined` for `undefined`, `null`, any other value that is not a string (a number, an array, a `Buffer`, a `String` object, an object with a `toString`), the empty string, a string of any other length, a string with a non-hex digit, and a string with leading or trailing whitespace or a newline. Never throws.
 
 ## `lib/assertKnownKeys`
 
-`assertKnownKeys(value, known, name)` throws `TypeError('Invalid <name>: expected an object')` for a non-object and `TypeError('Unknown key in <name>: <key>')` for a key outside `known`. Used by `scanVirus`, `storeUploadAsTemp`, `uploadTempImage`, `uploadTempPdf` and `resolvePdfOptions`, so a misspelt option never passes in silence.
+`assertKnownKeys(value, known, name)` throws `TypeError('Invalid <name>: expected an object')` for a non-object and `TypeError('Unknown key in <name>: <key>')` for a key outside `known`. Used by `scanVirus`, `storeUploadAsTemp`, `uploadTempImage`, `uploadTempPdf`, `resolvePdfOptions` and `createS3Client`, so a misspelt option never passes in silence.
 
 ## `lib/withDeadline`
 
@@ -851,7 +1254,18 @@ The transaction body of `updatePassword`, moved out of the resolver file only to
 
 ## `lib/createLimiter`
 
-`createLimiter(size, refusal)` answers `inTurn(task, maxWaiting)`, which starts `task` when fewer than `size` are running and otherwise queues it, first come first served. The place is freed whether the task resolves or rejects. With `maxWaiting`, a call that finds that many queued is rejected with `Error(refusal)` and its task never runs; without it the queue has no bound. `files/reEncodePdf` uses one per process to cap its worker threads and the line behind them.
+`createLimiter(size, refusal)` answers `inTurn(task, maxWaiting)`, which starts `task` when fewer than `size` are running and otherwise queues it, first come first served. The place is freed whether the task resolves or rejects. With `maxWaiting`, a call that finds that many queued is rejected with `Error(refusal)` and its task never runs; without it the queue has no bound. Two modules build one per process, and the two lines are separate: `files/reEncodePdf` caps its worker threads and the line behind them (`Too many PDF files are waiting to be re-encoded`), and `private/files/reEncode` caps the image decodes and the line behind them (`Too many images are waiting to be re-encoded`). Both use `Math.min(4, availableParallelism())` places, but a full PDF line does not refuse an image and the reverse.
+
+## `lib/checkEmailSyntax`
+
+**Import:** _internal — not exported_ (`src/private/lib/checkEmailSyntax.mts`)
+
+**Signature:**
+```ts
+export function checkEmailSyntax(email: string): void
+```
+
+The syntax gate `signUp` runs on the normalised address, after `checkEmailLen` and before a session is opened or a password hashed. Passes when `email` is `local@domain`: exactly one `@`, both parts non-empty, and in neither a whitespace character (`\s`, Unicode spaces included), a control character (`\p{Cc}`) or one of `,` `;` `<` `>`. Otherwise throws `throwErrorWrongUserInput('Email format is invalid')` (400 `Bad Request`). Deliberately not RFC 5322: it refuses what no mail provider takes and what turns an address into a list or a header (`a@b.com,c@d.com`, `<a@b.com>`, a line break), and accepts every address that is merely unusual (`a#b@x.com`, `john+tag@x.com`, `o'brien&co@x.com`, `root@localhost`). A quoted local part (`"a b"@x.com`) or a second `@` inside quotes is refused, by that rule. The regex is anchored and has no nested quantifier, so its cost is linear in the length. Not a public subpath: no `exports` entry, no consumer import; the other resolvers that take an address keep `checkEmailLen` alone.
 
 ## `lib/importOptional`
 
@@ -862,7 +1276,7 @@ The transaction body of `updatePassword`, moved out of the resolver file only to
 export async function importOptional<T>(specifier: string, load: () => Promise<T>): Promise<T | null>
 ```
 
-Loads an optional peer dependency. `load` is the caller's own `() => import('pkg')`, so the specifier stays a literal at the call site; `specifier` repeats the name for the error match. Resolves `null` only when Node reports that `specifier` itself is not installed (`code` is `ERR_MODULE_NOT_FOUND` or `MODULE_NOT_FOUND` **and** the message names `'<specifier>'`). Every other failure is rethrown unchanged, including the same code raised for a *different* package: an installed peer that cannot load one of its own dependencies is a broken install, not an absent peer, and must not be hidden. Used by the `loadEnv` and `sentry` facades.
+Loads an optional peer dependency. `load` is the caller's own `() => import('pkg')`, so the specifier stays a literal at the call site; `specifier` repeats the name for the error match. Resolves `null` only when the resolver reports that `specifier` itself is not installed: `code` is `ERR_MODULE_NOT_FOUND` or `MODULE_NOT_FOUND` **and** the error names `specifier`. How it names it depends on the resolver. Node and webpack quote it in the message (`'<specifier>'`). Yarn Plug'n'Play does not (its message reads `... tried to access dotenv (a peer dependency) but it isn't provided ...`), so a PnP error is recognised by its own fields: `pnpCode` is `MISSING_PEER_DEPENDENCY` or `UNDECLARED_DEPENDENCY` **and** `data.dependencyName === specifier`. Once `pnpCode` is one of those two, `dependencyName` decides and the message is not read; a PnP error for another package, with no `data`, or with another `pnpCode` and no quoted name is rethrown. Through 11.0.0 only the quoted-name match existed, so under PnP an absent `dotenv` or `@sentry/node` crashed the import of every module that loads the two facades. Every other failure is rethrown unchanged, including the same code raised for a *different* package: an installed peer that cannot load one of its own dependencies is a broken install, not an absent peer, and must not be hidden. Used by the `loadEnv` and `sentry` facades.
 
 ## `lib/loadEnv`
 
@@ -949,10 +1363,12 @@ Helpers behind [`lib-postgres.md`](./lib-postgres.md). None is a public subpath;
 | `ICivilDate` | type `ICivilDate` | `{ year, month, day }`, `year` astronomical. |
 | `poolUrlSecrets` | `poolUrlSecrets(url): string[]` | Checks the pool URL (scheme, host, no fragment, `sslmode` / `sslrootcert` once each) and returns the strings to scrub from a driver message: the URL and the password, raw and percent-decoded, longest first. Throws `DbConnectError` `URL_INVALID`. |
 | `scrubSecrets` | `scrubSecrets(text, secrets): string` | Replaces each secret with `[REDACTED]`, in the order given. |
-| `assertPoolOptions` | `assertPoolOptions(options): void` | The `TypeError` range checks of `createPool`: `max`, `applicationName`, `connectTimeoutMs`, `keepAliveInitialDelayMs`, in that order. |
-| `connectAndCheck` | `connectAndCheck(client, connect, settings): Promise<void>` | The driver's connect then `SHOW timezone` (must be `UTC`), inside one deadline. On failure counts, logs the closed reason, ends the client without awaiting it, rejects with a `DbConnectError`. |
+| `assertPoolOptions` | `assertPoolOptions(options): void` | The `TypeError` range checks of `createPool`: `max`, `applicationName`, `connectTimeoutMs` (1 to 2147483647, the most a timer takes), `keepAliveInitialDelayMs`, and `checkoutTimeoutMs` when given (greater than `connectTimeoutMs`, which `createPool` has already set to `DEFAULT_CONNECT_TIMEOUT_MS`, 5000, when the caller gave none; at most 2147483647), in that order. |
+| `connectAndCheck` | `connectAndCheck(client, connect, settings): Promise<void>` | The driver's connect then `SHOW timezone` (must be `UTC`), inside one deadline, raced against the `error` event of the client (`watchClientErrors`): pg-pool puts its own listener on a client only after this resolves. On failure counts, logs the closed reason, ends the client without awaiting it, then destroys its socket (`client.connection?.stream?.destroy()`), and rejects with a `DbConnectError`. The listener is off again when it settles. The watch is made before the timer is armed, so a client that is not an `EventEmitter` (no `on` or no `removeListener`) rejects with a `TypeError`, before the connect is started, and leaves no timer. What the pool does with that rejection is described in `lib-postgres.md`, `createPool`, point 3: node-postgres's `Pool` itself needs `on` on every client. |
+| `watchClientErrors` | `watchClientErrors(client): IClientWatch` | Puts one `error` listener on the client. `dropped` rejects with the first error; `stop()` removes exactly that listener. Throws a `TypeError` when the client has no `on` or no `removeListener`; both are checked before either is called, so no listener is attached that could not be taken off. |
+| `hideConnectionString` | `hideConnectionString(pool): void` | Makes `pool.options.connectionString` non-enumerable when the pool has an `options` object that owns it (value, writable and configurable unchanged), so a pool that is logged or serialised by default enumeration does not print the URL with its password; `showHidden`, `%o`, `Object.getOwnPropertyNames` and `Reflect.ownKeys` still reach it. Best effort through `Reflect.defineProperty`: frozen or sealed options, or a non-configurable `connectionString`, are left as they are and nothing throws. `createPool` calls it on the pool it makes. |
 | `checkedClient` | `checkedClient(Base, settings): IClientConstructor` | The subclass of the driver's `Client` whose `connect` calls `connectAndCheck`, in promise and callback form. |
-| `IClientShape`, `IClientConstructor`, `IConnectCallback`, `IConnectSettings` | types | The members of the driver client the subclass uses, its constructor, the callback form, and the deadline / logger / counter bundle. |
+| `IClientShape`, `IClientWatch`, `IClientConstructor`, `IConnectCallback`, `IConnectSettings` | types | The members of the driver client the subclass uses (`connect`, `query`, `end`, `on` / `removeListener` for `error`, and the optional `connection.stream` that a failed connect destroys), the handle `watchClientErrors` returns (`dropped`, `stop`), the constructor, the callback form, and the deadline / logger / counter bundle. |
 | `txSettings` | `txSettings(options): ITxSettings` | The `TypeError` checks of `withTx` in the order isolation, lock timeout, retry count, then the defaults applied and the two opening statements built (`BEGIN ...`, `SET LOCAL lock_timeout = <digits>`). |
 | `TX_BEGIN_STATEMENTS` | `ReadonlyMap<ITxIsolation, [readWrite, readOnly]>` | The closed table of `BEGIN` texts. A `Map`, so a key that is not an entry (`toString`) finds nothing. |
 | `txHandle` | `txHandle(client, state): ITx` | The frozen handle of one attempt, with the one member `query`. Refuses with `DbTxError` `HANDLE_CLOSED` once `state.open` is false, and remembers the first failed statement. |

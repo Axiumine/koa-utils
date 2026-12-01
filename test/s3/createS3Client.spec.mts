@@ -53,6 +53,26 @@ describe('createS3Client', () => {
 		})
 	}
 
+	it('SECURITY: a misspelt option is refused, never ignored with the default in force', () => {
+		for (const key of ['forcePathstyle', 'socketTimout', 'connectionTimeOut', 'accesKeyId', 'requestHandler']) {
+			expect(() => createS3Client({ ...OPTIONS, [key]: 1 })).to.throw(TypeError, `Unknown key in options: ${key}`)
+		}
+	})
+
+	it('every option it reads is known, an explicit undefined included', () => {
+		expect(() =>
+			createS3Client({ ...OPTIONS, forcePathStyle: undefined, connectionTimeout: undefined, socketTimeout: undefined })
+		).not.to.throw()
+		expect(() => createS3Client({ ...OPTIONS, forcePathStyle: false, connectionTimeout: 5, socketTimeout: 6 })).not.to.throw()
+	})
+
+	it('options that is not an object → TypeError', () => {
+		for (const value of [undefined, null, 'https://x', 1]) {
+			// invalid options on purpose → cast past IS3ClientOptions
+			expect(() => createS3Client(value as never)).to.throw(TypeError, 'Invalid options: expected an object')
+		}
+	})
+
 	it('checksums only when an operation requires them', async () => {
 		const { config } = createS3Client(OPTIONS)
 

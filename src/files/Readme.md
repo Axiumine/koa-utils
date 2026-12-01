@@ -9,7 +9,24 @@ environment) securely, here is a bullet list of best practices:
 - **Magic Number Validation**: Examine the file's first few bytes (magic numbers) to ensure that the file content
   matches the claimed MIME type.
 - **Size Limits**: Limit the size of uploaded images to prevent denial-of-service attacks with large files:
-  `maxFileSize` for the bytes and `maxPixels` for width × height, both options of `uploadTempImage`.
+  `maxFileSize` for the bytes and `maxPixels` for width × height, both options of `uploadTempImage`. The bytes do not
+  bound the pixels: a PNG of under 4 MB can hold 268 million pixels and take 2.6 GB of memory to re-encode, so
+  `maxPixels` defaults to 50 331 648 (8192 × 6144, the full-resolution file of most 50 megapixel sensors; 48 megapixel
+  files of 8064 × 6048 pass too; an image over it is refused before it is decoded). A 51 megapixel medium-format file
+  (8256 × 6192 = 51 121 152) needs a `maxPixels` of at least its pixel count. A value above the default is used as it
+  is. The limit bounds the memory, it does not make it small: one image can still take up to about 2.1 GB to re-encode (about 42 bytes per pixel), so a small
+  host passes a lower `maxPixels`. A limit given to `storeUploadAsTemp` as a plain number must not be `NaN` (`Number()`
+  of an unset variable): it is refused, as it would switch the limit off. `storeUploadAsTemp` destroys the upload
+  stream of a refused upload; when that stream is the HTTP request itself, destroying it closes the connection, so the
+  client sees a reset and not an error response: answer the client from the layer that parses the upload.
+- **Concurrency Limits**: At most four images are re-encoded at once in a process (one per core on a smaller
+  machine), so about 8.5 GB at the default `maxPixels`. The PDF re-encode has a line of its own. The others wait,
+  `maxWaiting` of them at most (default 100). An upload that finds the line full is refused and deleted, but only
+  after it was stored and scanned; until its turn a waiting upload keeps its temp file on disk. `reEncodeToJpeg`,
+  `reEncodeToPng` and `reEncodeToWebp` take the same `maxPixels` and `maxWaiting` as a third argument. The four places
+  are as many as the threads of the default libuv pool (`UV_THREADPOOL_SIZE`, 4), and each running re-encode holds one:
+  while all four are busy, file system calls, `bcrypt` in the login mutations and DNS lookups wait behind them. Set
+  `UV_THREADPOOL_SIZE` above four, with headroom, before the process first uses the pool.
 
 ### 2. **Virus and Malware Scanning**
 
@@ -19,6 +36,14 @@ environment) securely, here is a bullet list of best practices:
   with `VirusScanError`, as they refuse an infected one, and delete it; elsewhere call
   `scanVirus(path, { failClosed: true })`. A scan through a socket or TCP does not delete an infected file: delete a
   refused one yourself. `clamd` must be able to read the temp folder.
+- **Set `AlertExceedsMax yes` in `clamd.conf`**: by default `clamd` answers `OK` for a file that goes over `MaxFileSize`,
+  `MaxScanSize` or `MaxRecursion`, so a file that was only partly scanned (a nested PDF) counts as clean, and the package
+  cannot tell. With the setting `clamd` reports such a file as `Heuristics.Limits.Exceeded.*`: an infected file to this
+  package, which the fail-closed calls above refuse as `VIRUS_FOUND`. A legitimate file over a limit is refused too, so
+  raise the limits to what you accept.
+- **A frozen daemon costs a socket**: a scan that times out because the daemon accepted the connection and never
+  answers is refused in time, but `clamscan` only half-closes its socket, so one descriptor stays open per such scan
+  until the daemon closes it. Watch the descriptors of the process.
 - **Hash Blacklist Checking**: Compare the file's hash (e.g., MD5, SHA256) against a database of known malicious file
   hashes.
 
@@ -40,6 +65,11 @@ environment) securely, here is a bullet list of best practices:
   directory is not publicly accessible without authentication.
 - **Isolate Temporary Storage**: Store uploads in a temporary folder and only move them to a permanent storage after
   passing validation and security checks.
+- **Mind who can read the temp folder**: `storeUploadAsTemp` writes with the default mode, `0666` minus the `umask`
+  (`0644` under `022`), into `/tmp`, which every local account can list. On a shared host give the uploads a folder of
+  your own (`dir`, `tempDir`) that only your service and the `clamd` user can enter, and run with a `umask` such as
+  `027`. The file is then `0640`: `clamd` must be in the group that owns it, or the folder needs a default ACL that
+  gives the `clamd` user read access (an ACL on the folder alone does not reach the files in it).
 
 ### 5. **Content Delivery Considerations**
 
@@ -75,12 +105,36 @@ it and returns the uploaded bytes unless `reEncode` is given.
 - **Re-encode what you serve**: `uploadTempPdf(pdf, { reEncode: true })`, or `reEncodePdf(path, { strip })`, writes the
   file again with MuPDF (optional peer `mupdf`). The new file holds no earlier version and no encryption.
 - **Choose what to remove**: `javaScript`, `actions`, `embeddedFiles`, `multimedia` and `metadata` are removed by
-  default; `links`, `forms` and `annotations` on request. `forms` takes the filled-in values off the page.
+  default; `links`, `forms` and `annotations` on request. `forms` takes the filled-in values off the page. A
+  `javascript:` address goes with `javaScript`, but the default keeps every other address, `file:` and network shares
+  included: for a file you do not trust pass `strip: { links: true }`.
 - **Know the limit**: pages are not turned into images. Pictures and fonts inside the PDF are copied as they are. Serve
   uploads as downloads, and convert hostile files in a sandbox.
 - **Mind the load**: each re-encode runs in its own worker thread, four at most at once, each ended after `timeout`
   (30 s by default). Further files wait in line, `maxWaiting` of them at most (100 by default), and one more is
-  refused: rate limit your uploads.
+  refused: rate limit your uploads. A file is refused when it declares more objects than its size allows (10 000 plus
+  one for each 4 bytes, 500 000 at most, now or after MuPDF rebuilds its table), holds more values than its size allows
+  (500 000 plus 4 for each byte, 4 000 000 at most; removing the entries of a huge dictionary counts too), makes MuPDF
+  ask for more memory than a budget that grows with the file (128 MiB, 32 bytes for each byte, 1 KiB for each allowed
+  object and 256 bytes for each allowed value: 300 MiB for 31 KB) and is never more than 512 MiB, whatever the file is
+  padded with, or needs more than 256 MB of the heap of its thread (a very dense file, millions of values under 5 MiB,
+  is refused for that). Measured (Node 26.13.1), one thread takes up to 1.1 GiB and four at once up to 3.6 GiB, refused
+  files included (another series found 4.05 GB for four): budget 4.5 GiB for four, and put a memory limit around the
+  process. A file is refused for its memory, whatever it holds, from about 106 MB when it has a few objects, and from some
+  60 to 80 MB when it has tens of thousands (10 000 pages of one image: 72.4 MB passes, 78.4 MB is refused; the ceiling is
+  applied at the first growth that would pass it, so these sizes move by some megabytes); `reEncodePdf` has no
+  size limit of its own, and `uploadTempPdf` stops at `maxFileSize`, 5 MiB by default: keep it under 50 MB with `reEncode`.
+  Time is bounded by `timeout` and `maxWaiting` only, and a small file can use all of `timeout` (100 KB, one object
+  stream of 20 000 dictionaries and 1 000 table entries that name it: 33 s on a busy machine, about 1.8 times what it took
+  before the load pass that reads each object once before any rule runs): pass a lower `timeout` for sources you do not
+  trust. A string of more than 64 KiB behind
+  a URI action is read as a script address and the action goes. The type of an action and the subtype of an annotation
+  are read as a name or as a string (hardening that fails closed, a change from 11.0.0) and counted among the values, so
+  a string of megabytes behind thousands of them is refused; a string of more than 64 bytes there is no type. A process started with
+  `--frozen-intrinsics` cannot set the memory limit, and refuses every file (it ran there with no limit before). Every
+  object is read once before any rule runs, so a file that MuPDF rebuilds (an object with a wrong offset) is rebuilt
+  there, before anything is removed, and is then walked a second time as a safeguard: `strip` is still no sandbox,
+  convert files you do not trust in one.
 
 ## 3D models (GLB)
 
@@ -91,20 +145,61 @@ and `extras` and unknown extensions carry data nobody checked.
 
 - **Check the container first**: `glTF` magic, version 2, the length in the header against the real length, one JSON
   chunk then at most one BIN chunk, and a size limit (`checkGlbContainer`).
+- **Bound the nesting of the JSON**: arrays and objects nested deeper than 64 levels are refused (`JSON_INVALID`),
+  measured on the text before it is parsed. The Khronos validator recurses on nested arrays and overflows its stack,
+  outside any `try`, a few thousand levels down: a chunk of a few kilobytes would end the host process. A number outside
+  the range of a double (`1e400`) is refused too, as `JSON_INVALID`: it parses as `Infinity`, which the validator cannot
+  read and which ends the process the same way. This covers the whole JSON, `extras` included.
+- **Refuse a size that is not an integer**: every `count`, `byteOffset`, `byteLength` and `byteStride`, and the node,
+  primitive, image and buffer view indices the limits follow, must be a non-negative integer when it is present. A string,
+  a fraction or `null` is refused (`JSON_INVALID`), because the glTF reader turns it into a number and allocates for it
+  while the limits saw `0`.
 - **Refuse every `uri`**: only the embedded GLB buffer is allowed. A relative path, an absolute path, `file:`, `http:`
   and `data:` are all rejected.
 - **Allowlist the extensions**: reject the rest, `KHR_interactivity` always. No Draco, because nothing here can decode it.
-- **Limit what the file declares**: triangles, vertices, accessors (sparse counts too), meshes, nodes, materials,
-  textures, animations, buffer bytes, and the width and height of each texture read from its image header, before any
-  decode.
+- **Limit what the file declares**: triangles, vertices, accessors (sparse counts too), meshes, nodes, the depth of the
+  node hierarchy (`maxNodeDepth`, 256 by default, a loop always refused, as `VALIDATOR_ERROR`: the validator recurses once per level and a
+  chain of 7000 nodes overflows its stack, so keep a raised `maxNodeDepth` in the low thousands at most; a
+  breaking change for deeper files, which were accepted through 11.0.0), materials, textures, animations, buffer bytes, and the width and height of
+  each texture read from its image header, before any decode. A KTX2 header must be a plain 2D image (no depth, at most
+  one layer, one face), its byte ranges and levels must end inside the image, and no level may declare more inflated
+  bytes (`uncompressedByteLength`) than its scheme and its texels allow, or it is `IMAGE_UNREADABLE`. A scene whose
+  `nodes` list names the same node twice is refused (`VALIDATOR_ERROR`) from the JSON, before the validator: the
+  validator reports it too, but walks the subtree below the node again for every entry, and with its 20 000-message
+  limit that costs about 9 s for 119 KB (22 ms at 100), so the check is not optional.
 - **Limit what reading costs**: many accessors or images may point at the same bytes, and an accessor may have no bytes
   at all; the reader makes an array for each. The sum over all accessors (`maxAccessorBytes`) and over all images
   (`maxImageBytes`) is checked before anything reads the data.
-- **Validate, then rewrite**: run the Khronos glTF Validator, rewrite the model through glTF Transform (drop `extras`,
-  unknown extensions and unused data, decode-test and re-encode meshopt data), re-encode PNG, JPEG and WebP textures with
-  `sharp`, and write a fresh GLB. Check the new file again.
+- **Validate, then rewrite**: run the Khronos glTF Validator (a report that reaches its message limit is validated again
+  with the kinds of message that filled it ignored, and refused if it is still cut short, so warnings cannot hide an
+  error), rewrite the model through glTF Transform (drop `extras`, `asset.extras` included, and any morph target name that is not a string, since the writer builds `extras.targetNames` from those names; unknown extensions and
+  unused data, decode-test and re-encode meshopt data), re-encode PNG, JPEG and WebP textures with `sharp`, and write a
+  fresh GLB. Check the new file again. `asset.copyright` is kept.
 - **Return a verdict, do not throw**: `sanitiseGlb` gives `accepted` or `rejected` with reasons that carry a machine
-  code; only misuse throws.
+  code; only misuse throws. A failed write is `REWRITE_FAILED`. `sanitiseGlbFile` deletes the file on a rejection, and
+  also when `sanitiseGlb` throws or the write of the clean copy fails (it then throws the original error).
+- **Bound the output and the load yourself**: the sanitised file is not bounded by `maxBytes` (that limits the file that
+  comes in), and a small file can give a result many times its size, up to what `maxAccessorBytes` and the image limits
+  allow: check `result.glb.length` yourself (`sanitiseGlbFile` replaces the file without a check) and lower
+  `maxAccessorBytes` for your files. `sanitiseGlb` runs on the main thread with no limit on concurrent calls and no
+  deadline, and several calls at once hold gigabytes and stall the event loop: bound the concurrency with a queue or a
+  limiter, as `reEncodePdf` does inside. One call can hold far more memory than the file has bytes: a 4 MiB JSON chunk of 1 390 000 empty texture `samplers` is
+  accepted and holds about 1.7 GiB. Nor is the number of scenes, skins, cameras, texture samplers, primitives or animation samplers limited, and the work grows with
+  products of such counts: scenes that name the same node (the validator walks the subtree below it for every scene: 500
+  scenes over one root of 10 000 nodes, 86 KB of JSON, cost about 2.4 s and 1.9 GiB in one call, and about 3000 of them,
+  130 KB, use up the default V8 heap and abort the process, which nothing in the process can catch; glTF Transform takes
+  time that grows with the square of the number of scenes that share a node, 10 000 scenes that all name one node, 140 KB,
+  about 2 s, 40 000, 560 KB, 46 to 69 s; scenes that each have a node of their own are cheap), scene roots that have the
+  same child (the validator walks the subtree below it once per root before it refuses the second parent: 5000 roots over
+  one node with 4900 leaves, 163 KB, 1.2 to 1.6 s, the same roots in 20 scenes, 617 KB, 23 to 29 s), objects that share the data of a big accessor (the
+  validator reads it once per primitive, animation sampler or skin that uses it, and the triangle and vertex limits count
+  a mesh no node uses as nothing: 2000 such primitives over one index accessor of 1 000 000 elements, 102 KB, about
+  5.3 s, 400 samplers over one input accessor of 1 000 000 elements, 10 KB of JSON, about 3.4 s, 2000 skins over one
+  inverse bind matrix accessor of 100 000 matrices, 78 KB, about 5.9 s, each in step with the number of objects), and the validator's work
+  for the joints of a skin grows with the depth of the hierarchy (1000 skins of 255 joints over a chain of 256 nodes, 930
+  KB, cost about 3.9 s against 0.16 s over flat nodes). `maxNodes` bounds none of them, and only the upload size and your
+  concurrency bound can stop them. Run the call in a worker thread or another process if an out-of-memory abort of the
+  host is not acceptable.
 - **Still scan it**: the sanitiser looks at structure, not at signatures. Run `scanVirus` on the stored file.
 - **Raise the upload cap on purpose**: `storeUploadAsTemp` stops at 5 MB unless you pass a bigger `maxFileSize`.
 

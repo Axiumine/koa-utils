@@ -18,10 +18,16 @@ export interface IScript {
 	timeZone: string | typeof NO_ROW | typeof HANG | { error: unknown }
 	// end() answer: resolve | reject (exercise .catch arrow in factory) | never settle (factory must not await it)
 	end: 'ok' | 'reject' | typeof HANG
+	// client.connection: real pg always have connection.stream. 'none' → no connection member, 'no stream' → connection w/o stream
+	connection: 'stream' | 'no stream' | 'none'
 }
 
 interface IFakeClientRecord {
 	ended: number
+	// stream.destroy() calls
+	destroyed: number
+	// the client itself, to emit 'error' on it
+	readonly emitter: EventEmitter
 	readonly options: Record<string, unknown>
 }
 
@@ -36,7 +42,7 @@ export interface IFakeWorld {
 }
 
 export function newWorld(script: Partial<IScript> = {}): IFakeWorld {
-	return { script: { connect: 'ok', timeZone: 'UTC', end: 'ok', ...script }, clients: [], poolOptions: [], statements: [] }
+	return { script: { connect: 'ok', timeZone: 'UTC', end: 'ok', connection: 'stream', ...script }, clients: [], poolOptions: [], statements: [] }
 }
 
 type TConnectCallback = (error?: Error | null) => void
@@ -72,11 +78,21 @@ export function fakeDriver(world: IFakeWorld): IDbDriver<FakePool> {
 			world.poolOptions.push(options)
 		}
 	}
-	class Client {
+	// EventEmitter like real pg Client: 'error' event w/o listener throw
+	class Client extends EventEmitter {
 		readonly record: IFakeClientRecord
+		readonly connection?: { readonly stream?: { destroy(): unknown } }
 		constructor(options: Record<string, unknown>) {
-			this.record = { ended: 0, options }
+			super()
+			this.record = { ended: 0, destroyed: 0, emitter: this, options }
 			world.clients.push(this.record)
+			const stream = {
+				destroy: (): void => {
+					this.record.destroyed += 1
+				}
+			}
+			if (world.script.connection === 'stream') this.connection = { stream }
+			if (world.script.connection === 'no stream') this.connection = {}
 		}
 
 		connect(callback?: TConnectCallback): Promise<unknown> | undefined {

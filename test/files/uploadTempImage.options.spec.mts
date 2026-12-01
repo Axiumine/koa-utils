@@ -12,13 +12,14 @@ import {
 	statSync,
 	writeFileSync
 } from 'node:fs'
-import os from 'node:os'
+import os, { availableParallelism } from 'node:os'
 import path from 'node:path'
 import sharp from 'sharp'
 import sinon from 'sinon'
 
 import { initClamScan } from '../../dist/files/scanVirus.mjs'
 import { uploadTempImage } from '../../dist/files/uploadTempImage.mjs'
+import { holdReads, until } from '../helpers/holdReads.mjs'
 import { ISentryProbe, startSentryProbe } from '../helpers/sentryProbeS2.mjs'
 
 const SIDE = 48
@@ -29,6 +30,7 @@ describe('uploadTempImage — options and clean-up', () => {
 	let source: string
 	let read: boolean
 	let probe: ISentryProbe
+	let release = () => {}
 
 	const upload = () =>
 		Promise.resolve({
@@ -79,6 +81,8 @@ describe('uploadTempImage — options and clean-up', () => {
 	})
 
 	afterEach(async () => {
+		// parked re-encodes first: the limiter is process-wide, a turn never freed starves every later spec
+		release()
 		await probe.stop()
 		sinon.restore()
 		rmSync(dir, { recursive: true, force: true })
@@ -124,6 +128,7 @@ describe('uploadTempImage — options and clean-up', () => {
 	const misused = [
 		{ options: { tmpDir: '/x' }, message: 'Unknown key in options: tmpDir' },
 		{ options: { maxFilesize: 10 }, message: 'Unknown key in options: maxFilesize' },
+		{ options: { maxWaitng: 10 }, message: 'Unknown key in options: maxWaitng' },
 		{ options: { webp: { qualty: 10 } }, message: 'Unknown key in webp: qualty' },
 		{ options: { webp: null }, message: 'Invalid webp: expected an object' },
 		{ options: { tempDir: '' }, message: 'Invalid tempDir: expected the path of a folder' },
@@ -168,6 +173,61 @@ describe('uploadTempImage — options and clean-up', () => {
 
 		expect(err.message).to.equal('Error storing image')
 		expect(readdirSync(tempDir)).to.deep.equal([])
+	})
+
+	describe('default pixel limit', () => {
+		let overLimit: string
+
+		before(async function () {
+			// solid PNG 8192 × 6145 = 8192 px over default limit 50 331 648: under 1 MB, far under size cap
+			this.timeout(60000)
+			overLimit = path.join(mkdtempSync(path.join(os.tmpdir(), 'upload.over.')), 'over.png')
+			await sharp({ create: { width: 8192, height: 6145, channels: 3, background: { r: 200, g: 30, b: 30 } } })
+				.png()
+				.toFile(overLimit)
+		})
+
+		after(() => {
+			rmSync(path.dirname(overLimit), { recursive: true, force: true })
+		})
+
+		it('SECURITY: an upload over 50 331 648 pixels is refused with no option given and leaves nothing in tempDir', async () => {
+			source = overLimit
+			expect(statSync(source).size).to.be.lessThan(5 * 1024 * 1024)
+
+			const err = await failure(uploadTempImage(upload(), { tempDir }))
+
+			expect(err.message).to.equal('Error storing image')
+			expect(readdirSync(tempDir)).to.deep.equal([])
+			// the refusal is the pixel limit, not the size cap or the scan
+			const logged = (console.error as sinon.SinonStub).args.map(([, cause]) => (cause as Error).message)
+			expect(logged).to.deep.equal(['Error processing the image'])
+		})
+	})
+
+	// all places parked → maxWaiting of the options refuses the upload that finds the line full
+	it('SECURITY: maxWaiting: an upload that finds the line full is refused and leaves no file behind', async () => {
+		const places = Math.min(4, availableParallelism())
+		const reads = holdReads()
+		release = reads.release
+		const refusals: Error[] = []
+		const runs = Array.from({ length: places + 2 }, () =>
+			uploadTempImage(upload(), { tempDir, maxWaiting: 1 }).catch((e: Error) => {
+				refusals.push(e)
+			})
+		)
+
+		await until(() => refusals.length > 0 && reads.started.length === places)
+		release()
+		await Promise.all(runs)
+		await probe.flush()
+
+		expect(refusals.map((e) => e.message)).to.deep.equal(['Error storing image'])
+		// limiter refusal → no Sentry event: flood = 1 event per refused call otherwise
+		expect(probe.texts()).to.not.include('Too many images are waiting to be re-encoded')
+		const logged = (console.error as sinon.SinonStub).args.map(([, cause]) => (cause as Error).message)
+		expect(logged).to.deep.equal(['Too many images are waiting to be re-encoded'])
+		expect(readdirSync(tempDir)).to.have.lengthOf(places + 1)
 	})
 
 	it('a refused upload without extension removes nothing outside tempDir', async () => {
@@ -222,6 +282,8 @@ describe('uploadTempImage — options and clean-up', () => {
 		{ name: 'maxFileSize', max: Number.MAX_SAFE_INTEGER, options: { maxFileSize: 0 } },
 		{ name: 'maxPixels', max: Number.MAX_SAFE_INTEGER, options: { maxPixels: 0 } },
 		{ name: 'maxPixels', max: Number.MAX_SAFE_INTEGER, options: { maxPixels: Number.NaN } },
+		{ name: 'maxWaiting', max: Number.MAX_SAFE_INTEGER, options: { maxWaiting: 0 } },
+		{ name: 'maxWaiting', max: Number.MAX_SAFE_INTEGER, options: { maxWaiting: Number.NaN } },
 		{ name: 'webp.quality', max: 100, options: { webp: { quality: 101 } } },
 		{ name: 'webp.quality', max: 100, options: { webp: { quality: 0 } } }
 	]

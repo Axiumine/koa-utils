@@ -151,6 +151,37 @@ The core user document model — the record created by `signUp`, authenticated b
 
 **Notes:** Collection name is explicitly `user` (not the pluralized/lowercased default Mongoose would derive from `'UserBase'`). See `IUserBaseSchema` for the `account.disabled` type change and the migration it requires.
 
+**Warning — secrets serialise by default: always project them out.** The schema hides nothing. `login.password` (the bcrypt hash), `account.email.hash` (the activation token) and `account.resetHash` (the reset token, live for 60 minutes after a request) have no `select: false`, and the schema has no `toJSON` / `toObject` transform. So an unprojected `UserBase.find()` / `findOne()`, hydrated or `.lean()`, returns all three, and `JSON.stringify(doc)` (or `ctx.body = doc`, or `res.json(doc)`) of any `UserBase` document prints them. A leaked row is directly usable: the tokens are stored in clear, and a live `account.resetHash` lets its holder reset the password. The package's own readers all project explicitly (`infoUserForLogin`, `userExist`, `getResetPwd`, `userData4VerifyEmail`) and none of them returns a row to a client; the exposure is in code that returns whole rows, such as a list, an export or an admin endpoint. Select the fields you return (allow-list), or at least exclude the three:
+
+```ts
+// allow-list: only what the client may see
+const rows = await UserBase.find({ 'account.newsletter': true }).select('login.email personalData.name').lean()
+
+// or exclude the secrets (every other field is still returned)
+const user = await UserBase.findOne({ _id }).select('-login.password -account.email.hash -account.resetHash').lean()
+```
+
+`.lean()` skips Mongoose's own transforms, so it protects nothing by itself: the projection is the control. Do not call `toObject()` / `toJSON()` on an unprojected document and send the result.
+
+**Warning — no unique index on `login.email`.** The schema declares no index at all, and so none is unique (`autoIndex: true` in `MongoDBConnect` builds only what a schema declares). Two consequences:
+- `signUp` does `userExist()` and then `registerNewUser()` in a transaction. MongoDB's snapshot isolation only stops two transactions that write the *same document*, so two parallel `signUp` calls for one address (a double click, a retry) can both find no user and both insert. Two documents then share one `login.email`, each with its own activation hash and mail, and a later lookup by email (verify-email, reset, login) returns whichever comes first, so the other link fails its hash check. The `409 Conflict` that `throwIfMongoErr` maps from `DuplicateKeyError` (code `11000`) only ever happens if a unique index exists. The email-change flow (a `countDocuments` check, then an update) has the same race.
+- Every lookup by `login.email` (login, `signUp`, reset) is a collection scan.
+
+The package does not create the index for you, because building a unique index fails on a database that already holds duplicates. Create it yourself, once per database, after checking for duplicates (the resolvers store the email lower-cased and trimmed, so an exact-match index is enough):
+
+```js
+// 1. list the addresses that exist more than once, and resolve each by hand
+db.user.aggregate([
+	{ $group: { _id: '$login.email', n: { $sum: 1 }, ids: { $push: '$_id' } } },
+	{ $match: { n: { $gt: 1 } } }
+])
+
+// 2. build the unique index (fails while a duplicate is left)
+db.user.createIndex({ 'login.email': 1 }, { unique: true })
+```
+
+From Node, `await UserBase.collection.createIndex({ 'login.email': 1 }, { unique: true })` does the same. The admin collection (`userAdmin`) is a separate case. The package never inserts into it: `loginAdmin` reads an admin by `login.email` and then updates its login stats (`login.lastLogin`, `login.firstLogin`, `account.rememberMe`), so the duplicate-insert race above does not arise there. The collection scan on `login.email` does, and whether to index it is your call. This note describes `UserBase` and the `user` collection.
+
 ## `IDevStatsGraphQLCalls`
 
 **Import:** `import { IDevStatsGraphQLCalls } from '@axiumine/koa-utils/graphQL/models/MongoDB/log/DevStatsGraphQLCalls'`
@@ -216,7 +247,7 @@ const DevStatsGraphQLCallsSchema = new Schema<IDevStatsGraphQLCallsSchema>(
 		list: {
 			type: [
 				{
-					_id: { type: Schema.Types.ObjectId, required: true },
+					_id: { type: Schema.Types.ObjectId, auto: true, required: true },
 					name: { type: String, required: true },
 					hit: { type: Boolean, required: false }
 				}
@@ -242,7 +273,7 @@ A dev/observability logging model that batches GraphQL call hit-counters into a 
 
 **Returns:** `Model<IDevStatsGraphQLCallsSchema>` — the compiled Mongoose model.
 
-**Notes:** Each `list` entry requires its own `_id` (`Schema.Types.ObjectId`, `required: true`) — unlike the embedded subdocuments in `UserBase`, `_id` is not disabled here. `dataora` auto-defaults to the current date if omitted.
+**Notes:** Each `list` entry has an `_id` (`Schema.Types.ObjectId`) that Mongo assigns when you omit it (`auto: true`), so `new DevStatsGraphQLCalls({ list: [{ name: 'login' }] }).save()` works, as the `IDevStatsGraphQLCallsSchema` type (`_id?`) says; an explicit `_id` is still accepted and kept, and an explicit `_id: null` is still rejected (`required: true` stays: `auto` fills the default at construction, so an omitted `_id` already has a value when it is validated). Unlike the embedded subdocuments in `UserBase`, `_id` is not disabled here. Through 11.0.0 the `_id` was `required: true` with no default, so an entry without one failed with `list.0._id: Path \`_id\` is required`. `name` is still required in each entry. `dataora` auto-defaults to the current date if omitted.
 
 ## `IGlobalErrorGraphqlSchema`
 
@@ -329,14 +360,14 @@ const StatsGraphqlSchema = new Schema<IStatsGraphqlSchema>(
 const LogStatsGraphql = model<IStatsGraphqlSchema>('LogStatsGraphql', StatsGraphqlSchema)
 ```
 
-A per-call GraphQL stats logging model — one document per resolved operation, recording the user id, operation name, HTTP/GraphQL status, and total elapsed milliseconds. Backed by collection **`logStatsGraphql`**.
+A per-call GraphQL stats logging model — one document per resolved operation, recording the user id (a number, see Notes), operation name, HTTP/GraphQL status, and total elapsed milliseconds. Backed by collection **`logStatsGraphql`**.
 
 **Fields:**
 
 | Name | Type | Description |
 |---|---|---|
 | _id | `Types.ObjectId` | Document id. |
-| u | `number` | User (numeric user identifier). |
+| u | `number` | User, as a **number**. The schema path is `type: Number, required: true`, so it cannot store the ObjectId user ids this package uses everywhere else (`UserBase._id`, `ctx.state.user.id`): see Notes. |
 | n | `string` | Query/operation name. |
 | s | `number` | Status (e.g. resolved status code). |
 | m | `number` | Total elapsed time in milliseconds ("msTot"). |
@@ -345,7 +376,9 @@ A per-call GraphQL stats logging model — one document per resolved operation, 
 
 **Returns:** `Model<IStatsGraphqlSchema>` — the compiled Mongoose model.
 
-**Notes:** The backing interface `IStatsGraphqlSchema` (shown implicitly in the Fields table above) is exported alongside the model. It was module-private until a consumer re-exporting `LogStatsGraphql` — `export const models = { LogStatsGraphql }` — failed declaration emit with `TS4023: … has or is using name 'IStatsGraphqlSchema' … but cannot be named`, because the model's type mentions an interface the consumer's `.d.ts` had no way to reference.
+**Notes:** **`u` is a `Number`, not an ObjectId.** The user ids this package produces and reads are ObjectIds (`UserBase._id`, `ctx.state.user.id`, the `owner` of the deprecated `logGraphql`), and a Mongoose `Number` path cannot hold one: `new LogStatsGraphql({ u: userId, ... })` with such an id fails validation with `Cast to Number failed for value "new ObjectId(...)" (type ObjectId) at path "u"`. A hex string of the id fails the same cast. Store a numeric id of your own in `u`, or keep your own model with the field shaped as you need. The path stays a `Number` so that existing collections keep validating. The package itself writes neither this model nor `LogThrow` (`logThrow` and `logGraphql` are no-ops).
+
+The backing interface `IStatsGraphqlSchema` (shown implicitly in the Fields table above) is exported alongside the model. It was module-private until a consumer re-exporting `LogStatsGraphql` — `export const models = { LogStatsGraphql }` — failed declaration emit with `TS4023: … has or is using name 'IStatsGraphqlSchema' … but cannot be named`, because the model's type mentions an interface the consumer's `.d.ts` had no way to reference.
 
 ## `ILogThrowGraphqlSchema`
 
@@ -355,7 +388,7 @@ A per-call GraphQL stats logging model — one document per resolved operation, 
 ```ts
 export interface ILogThrowGraphqlSchema {
 	_id: Types.ObjectId
-	u: number // user
+	u: number // user: a Number, it cannot hold an ObjectId user id (see Notes of LogThrow)
 	m: string // message
 	el: number // error level
 	i: Date // inserted
@@ -363,14 +396,14 @@ export interface ILogThrowGraphqlSchema {
 }
 ```
 
-The document shape for the `logThrow` collection: records a deliberately-thrown GraphQL error against a user id, with a message and an error-level severity. This is the generic type parameter passed to `Schema<ILogThrowGraphqlSchema>` / `model<ILogThrowGraphqlSchema>` for `LogThrow`.
+The document shape for the `logThrow` collection: records a deliberately-thrown GraphQL error against a numeric user id (`u` is a `Number`, see the Notes of `LogThrow`), with a message and an error-level severity. This is the generic type parameter passed to `Schema<ILogThrowGraphqlSchema>` / `model<ILogThrowGraphqlSchema>` for `LogThrow`.
 
 **Fields:**
 
 | Name | Type | Description |
 |---|---|---|
 | _id | `Types.ObjectId` | Document id. |
-| u | `number` | User (numeric user identifier). |
+| u | `number` | User, as a **number**. The schema path is `type: Number, required: true`, so it cannot store the ObjectId user ids this package uses everywhere else (`UserBase._id`, `ctx.state.user.id`): see the Notes of `LogThrow`. |
 | m | `string` | Error message. |
 | el | `number` | Error level (severity). |
 | i | `Date` | Insertion timestamp; defaults to `new Date()` at creation time. |
@@ -406,4 +439,6 @@ A thrown-error logging model — records deliberate `throwGraphQLError`-style er
 
 **Returns:** `Model<ILogThrowGraphqlSchema>` — the compiled Mongoose model.
 
-**Notes:** `__v` here has no `required` key set at all (unlike the other four models, which all explicitly set `required: false` on `__v`) — functionally equivalent (optional), but a minor inconsistency worth noting if refactoring these schemas for consistency.
+**Notes:** **`u` is a `Number`, not an ObjectId.** The user ids this package produces and reads are ObjectIds (`UserBase._id`, `ctx.state.user.id`, the `owner` of the deprecated `logGraphql`), and a Mongoose `Number` path cannot hold one: `new LogThrow({ u: userId, ... })` with such an id fails validation with `Cast to Number failed for value "new ObjectId(...)" (type ObjectId) at path "u"`. A hex string of the id fails the same cast. Store a numeric id of your own in `u`, or keep your own model with the field shaped as you need. The path stays a `Number` so that existing collections keep validating. The package itself writes neither this model nor `LogStatsGraphql` (`logThrow` and `logGraphql` are no-ops).
+
+`__v` here has no `required` key set at all (unlike the other four models, which all explicitly set `required: false` on `__v`) — functionally equivalent (optional), but a minor inconsistency worth noting if refactoring these schemas for consistency.

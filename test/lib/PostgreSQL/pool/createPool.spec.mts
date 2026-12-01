@@ -1,3 +1,5 @@
+import { inspect } from 'node:util'
+
 import { DbConnectError } from '@lib/PostgreSQL/error/DbConnectError.mjs'
 import { createPool } from '@lib/PostgreSQL/pool/createPool.mjs'
 import { DEFAULT_CONNECT_TIMEOUT_MS } from '@lib/PostgreSQL/pool/DEFAULT_CONNECT_TIMEOUT_MS.mjs'
@@ -46,11 +48,45 @@ describe('createPool: parameters, URL, what the driver is given', () => {
 			})
 		}
 
-		for (const connectTimeoutMs of [0, -5, 1.5, Number.NaN]) {
+		// above 2147483647 Node turn the delay of setTimeout into 1 ms → every connect fail at once with CONNECT_TIMEOUT
+		for (const connectTimeoutMs of [0, -5, 1.5, Number.NaN, 2_147_483_648, Number.MAX_SAFE_INTEGER, Number.POSITIVE_INFINITY]) {
 			it(`refuses connectTimeoutMs ${connectTimeoutMs}`, () => {
-				expect(messageOf({ connectTimeoutMs })).to.equal('connectTimeoutMs must be a whole number of milliseconds from 1')
+				expect(messageOf({ connectTimeoutMs })).to.equal(
+					'connectTimeoutMs must be a whole number of milliseconds from 1 to 2147483647'
+				)
 			})
 		}
+
+		it('accepts the largest connectTimeoutMs a timer takes, 2147483647', () => {
+			expect(messageOf({ connectTimeoutMs: 2_147_483_647 })).to.equal('no error')
+		})
+
+		const CHECKOUT_MESSAGE =
+			'checkoutTimeoutMs must be a whole number of milliseconds greater than connectTimeoutMs, at most 2147483647'
+
+		for (const checkoutTimeoutMs of [0, -5, 1.5, Number.NaN, 2_147_483_648, Number.MAX_SAFE_INTEGER, Number.POSITIVE_INFINITY]) {
+			it(`refuses checkoutTimeoutMs ${checkoutTimeoutMs}`, () => {
+				// connectTimeoutMs 1 → only the range of checkoutTimeoutMs can refuse it
+				expect(messageOf({ connectTimeoutMs: 1, checkoutTimeoutMs })).to.equal(CHECKOUT_MESSAGE)
+			})
+		}
+
+		it('refuses a checkoutTimeoutMs that is not greater than connectTimeoutMs, with the default one too', () => {
+			expect(messageOf({ connectTimeoutMs: 300, checkoutTimeoutMs: 300 })).to.equal(CHECKOUT_MESSAGE)
+			expect(messageOf({ connectTimeoutMs: 300, checkoutTimeoutMs: 299 })).to.equal(CHECKOUT_MESSAGE)
+			expect(messageOf({ checkoutTimeoutMs: DEFAULT_CONNECT_TIMEOUT_MS })).to.equal(CHECKOUT_MESSAGE)
+		})
+
+		it('accepts a checkoutTimeoutMs one above connectTimeoutMs, and the largest a timer takes', () => {
+			expect(messageOf({ connectTimeoutMs: 300, checkoutTimeoutMs: 301 })).to.equal('no error')
+			expect(messageOf({ checkoutTimeoutMs: DEFAULT_CONNECT_TIMEOUT_MS + 1 })).to.equal('no error')
+			expect(messageOf({ connectTimeoutMs: 2_147_483_646, checkoutTimeoutMs: 2_147_483_647 })).to.equal('no error')
+		})
+
+		it('accepts a missing checkoutTimeoutMs, and an explicit undefined', () => {
+			expect(messageOf({})).to.equal('no error')
+			expect(messageOf({ checkoutTimeoutMs: undefined })).to.equal('no error')
+		})
 
 		for (const keepAliveInitialDelayMs of [-1, 1.5, Number.NaN]) {
 			it(`refuses keepAliveInitialDelayMs ${keepAliveInitialDelayMs}`, () => {
@@ -62,12 +98,15 @@ describe('createPool: parameters, URL, what the driver is given', () => {
 			expect(messageOf({ max: 1, keepAliveInitialDelayMs: 0, connectTimeoutMs: 1 })).to.equal('no error')
 		})
 
-		it('checks the parameters in order: max, applicationName, connectTimeoutMs, keepAliveInitialDelayMs', () => {
-			const all = { max: 0, applicationName: '', connectTimeoutMs: 0, keepAliveInitialDelayMs: -1 }
+		it('checks the parameters in order: max, applicationName, connectTimeoutMs, keepAliveInitialDelayMs, checkoutTimeoutMs', () => {
+			const all = { max: 0, applicationName: '', connectTimeoutMs: 0, keepAliveInitialDelayMs: -1, checkoutTimeoutMs: 0 }
 			expect(messageOf(all)).to.match(/^max /)
 			expect(messageOf({ ...all, max: 1 })).to.match(/^applicationName /)
 			expect(messageOf({ ...all, max: 1, applicationName: 'a' })).to.match(/^connectTimeoutMs /)
 			expect(messageOf({ ...all, max: 1, applicationName: 'a', connectTimeoutMs: 1 })).to.match(/^keepAliveInitialDelayMs /)
+			expect(messageOf({ ...all, max: 1, applicationName: 'a', connectTimeoutMs: 1, keepAliveInitialDelayMs: 0 })).to.match(
+				/^checkoutTimeoutMs /
+			)
 		})
 
 		it('checks the parameters before the URL, and creates no pool when one is refused', () => {
@@ -122,6 +161,19 @@ describe('createPool: parameters, URL, what the driver is given', () => {
 				expect(() => createPool({ ...baseOptions(), url, max: 1 })).to.not.throw()
 			})
 		}
+
+		// documented: createPool forward sslmode as given, no TLS required, caller check URL with databaseUrlReason first
+		for (const url of [
+			'postgres://u:p@db.prod.example:5432/app',
+			'postgres://u:p@db.prod.example:5432/app?sslmode=disable',
+			'postgres://u:p@db.prod.example:5432/app?sslmode=no-verify',
+			'postgres://u:p@db.prod.example:5432/app?sslmode=require'
+		]) {
+			it(`does not require TLS: accepts ${JSON.stringify(url)} and gives it to the driver as it is`, () => {
+				const { world } = setup({}, { url })
+				expect(world.poolOptions[0]?.['connectionString']).to.equal(url)
+			})
+		}
 	})
 
 	describe('what the driver is given', () => {
@@ -138,6 +190,85 @@ describe('createPool: parameters, URL, what the driver is given', () => {
 			expect((options['types'] as { getTypeParser: unknown }).getTypeParser).to.be.a('function')
 			expect(options['Client']).to.be.a('function')
 			expect(pool.options).to.equal(options)
+		})
+
+		it('SECURITY: makes connectionString non-enumerable on the pool, readable by name, and leaves the other settings enumerable', () => {
+			const { world, pool } = setup()
+			const options = world.poolOptions[0] ?? {}
+			expect(pool.options).to.equal(options)
+			expect(Object.keys(options)).to.not.include('connectionString')
+			expect(Object.keys(options)).to.include.members(['max', 'application_name', 'keepAlive', 'types', 'Client'])
+			expect(options['connectionString']).to.equal(URL_WITH_PASSWORD)
+			for (const text of [inspect(pool, { depth: 6 }), JSON.stringify({ ...options, types: 0, Client: 0 })]) {
+				expect(text).to.not.contain(PASSWORD)
+				expect(text).to.not.contain(ENCODED)
+			}
+		})
+
+		it('works with a driver whose pool has no options object', () => {
+			const world = newWorld()
+			const driver = fakeDriver(world)
+			class NoOptionsPool extends driver.Pool {
+				constructor(config: Record<string, unknown>) {
+					// cast: fake Pool ctor typed w/ driver config, spec pass plain record
+					super(config as never)
+					Object.defineProperty(this, 'options', { value: undefined })
+				}
+			}
+			const pool = createPool({ ...baseOptions(), driver: { ...driver, Pool: NoOptionsPool }, max: 1 })
+			expect(pool.options).to.equal(undefined)
+		})
+
+		const lockers: [string, (options: Record<string, unknown>) => object][] = [
+			['frozen', (options) => Object.freeze(options)],
+			['sealed', (options) => Object.seal(options)]
+		]
+		for (const [name, lock] of lockers) {
+			it(`returns the pool when the driver keeps ${name} options: the hiding is best effort and never throws`, () => {
+				const world = newWorld()
+				const driver = fakeDriver(world)
+				// hand-written driver: pool freeze/seal own options copy. Real pg-pool never do, but IDbDriver allow it
+				class LockedPool extends driver.Pool {
+					constructor(config: Record<string, unknown>) {
+						// cast: fake Pool ctor typed w/ driver config, spec pass plain record
+						super({ ...config } as never)
+						Object.defineProperty(this, 'options', { value: lock({ ...this.options }) })
+					}
+				}
+				const pool = createPool({ ...baseOptions(), driver: { ...driver, Pool: LockedPool }, max: 1 })
+				const options = pool.options as Record<string, unknown>
+				expect(options['connectionString']).to.equal(URL_WITH_PASSWORD)
+				expect(Object.keys(options)).to.include('connectionString')
+			})
+		}
+
+		it('does not pass connectionTimeoutMillis unless checkoutTimeoutMs is given', () => {
+			expect(Object.keys(setup({}, { checkoutTimeoutMs: undefined }).world.poolOptions[0] ?? {})).to.not.include(
+				'connectionTimeoutMillis'
+			)
+		})
+
+		it('reads checkoutTimeoutMs once, so the value that was checked is the value the driver gets', () => {
+			// getter flip → 2nd read = 2**40 → Node turn it into 1 ms. 1st read pass check
+			let reads = 0
+			const world = newWorld()
+			const options = {
+				...baseOptions(),
+				driver: fakeDriver(world),
+				max: 1,
+				get checkoutTimeoutMs(): number {
+					reads += 1
+					return reads === 1 ? 6000 : 2 ** 40
+				}
+			}
+			createPool(options)
+			expect(reads).to.equal(1)
+			expect(world.poolOptions[0]?.['connectionTimeoutMillis']).to.equal(6000)
+		})
+
+		it('passes checkoutTimeoutMs as the connectionTimeoutMillis of the driver, which bounds the wait for a free client', () => {
+			const { world } = setup({}, { checkoutTimeoutMs: 30_000 })
+			expect(world.poolOptions[0]?.['connectionTimeoutMillis']).to.equal(30_000)
 		})
 
 		it('passes the keepalive settings it was given', () => {

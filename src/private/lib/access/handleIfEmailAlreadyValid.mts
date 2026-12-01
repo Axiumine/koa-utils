@@ -1,6 +1,7 @@
 import { defaultVerifyEmailMailer, IVerifyEmailMailer } from '@lib/access/verifyEmailMailer.mjs'
 
 import { EMAIL_CHECK_LINK } from './Constants.mjs'
+import { notify } from './notify.mjs'
 
 /**
  * The address in the link is already verified.
@@ -13,13 +14,16 @@ import { EMAIL_CHECK_LINK } from './Constants.mjs'
  * `createMailThrottle`.
  *
  * A suppressed mail changes nothing the caller can observe: the throw, and so the redirect, is unconditional.
+ * The send is detached (`notify`), so neither a slow nor a failing provider changes the response time or the
+ * redirect: awaiting it made a registered address answer measurably slower than an unknown one.
  */
 export const createHandleIfEmailAlreadyValid = (mailer: IVerifyEmailMailer) =>
-	async function handleIfEmailAlreadyValid(uEmail: string, valid: boolean) {
+	function handleIfEmailAlreadyValid(uEmail: string, valid: boolean): Promise<void> {
 		if (valid) {
-			await mailer.emailAlreadyValid(uEmail)
-			throw new Error(EMAIL_CHECK_LINK)
+			notify(() => mailer.emailAlreadyValid(uEmail))
+			return Promise.reject(new Error(EMAIL_CHECK_LINK))
 		}
+		return Promise.resolve()
 	}
 
 /** Signature of the bound guard, for the modules that take it as a dependency. */

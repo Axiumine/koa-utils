@@ -45,19 +45,22 @@ export const socketLabsVerifyEmailMailer: IVerifyEmailMailer = {
 }
 
 /**
- * Wrap a mailer so each guard notification is asked of `throttle` first, keyed `<method>:<address>`.
+ * Wrap a mailer so each guard notification is asked of `throttle` first, keyed `<method>:<address>`, the
+ * address lower-cased and trimmed for the key only (the mail still goes to the address as given). Mongo matches
+ * case-sensitively, but a caller can spell one address many ways, and with the raw spelling in the key every
+ * variant got its own window and its own mail: the 15-minute limit held for one spelling only.
  *
  * A dropped send resolves `undefined` and is invisible to the caller: the guard still throws, so the
  * request still gets the same redirect it always did. Only the mail is suppressed.
  *
  * `sendWelcome` passes straight through. It fires once, on the success path, at the moment the account is
  * activated — debouncing it could silently swallow the welcome mail of an address that re-registered
- * inside the window, and no unauthenticated caller can trigger it twice anyway (the second request meets
- * `handleIfEmailAlreadyValid`).
+ * inside the window. A second unauthenticated request for the same link does not reach it twice: the
+ * activation write is conditional on the row still being unverified, and one that lost that race sends nothing.
  */
 export const throttleMailer = (mailer: IVerifyEmailMailer, throttle: TMailThrottle): IVerifyEmailMailer => {
 	const gated = async (kind: string, email: string, deliver: () => Promise<unknown>): Promise<unknown> =>
-		(await throttle(`${kind}:${email}`)) ? deliver() : undefined
+		(await throttle(`${kind}:${email.toLowerCase().trim()}`)) ? deliver() : undefined
 
 	return {
 		emailAlreadyValid: (email) => gated('emailAlreadyValid', email, () => mailer.emailAlreadyValid(email)),

@@ -19,9 +19,9 @@ import { VirusScanError } from './VirusScanError.mjs'
 export interface IUploadTempPdfOptions {
 	/** folder of the temp file. It must exist and ClamAV must be able to read it. Default `/tmp` */
 	tempDir?: string | undefined
-	/** limit of the upload in bytes. Default 5 MiB */
+	/** limit of the upload in bytes. Default 5 MiB. With `reEncode`, a limit of 50 MB or more can let in files that the re-encode refuses for their memory */
 	maxFileSize?: number | undefined
-	/** write the PDF again without its active content: `true`, or the options of `reEncodePdf`. Default `false` */
+	/** write the PDF again without its scripts and actions (links stay by default, see `strip` of `reEncodePdf`): `true`, or the options of `reEncodePdf`. Default `false` */
 	reEncode?: boolean | IReEncodePdfOptions | undefined
 }
 /* eslint-enable sonarjs/no-redundant-optional -- end of the exactOptionalPropertyTypes block above */

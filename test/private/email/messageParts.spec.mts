@@ -2,9 +2,9 @@
  * Spec private/email/messageParts.mts
  *
  * fixName, htmlLink (escape href + text), httpLinkBase (scheme check on parsed URL),
- * confirmationLink (base check + slash edges + encodeURI).
+ * linkRoot (checked base, no trailing slash), confirmationLink (base check + slash edges + encodeURI + # ? / escape).
  */
-import { confirmationLink, fixName, htmlLink, httpLinkBase } from '@private/email/messageParts.mjs'
+import { confirmationLink, fixName, htmlLink, httpLinkBase, linkRoot } from '@private/email/messageParts.mjs'
 import { expect } from 'chai'
 
 import { expectGraphQLError } from '../../helpers/assertGraphQLError.mjs'
@@ -59,6 +59,31 @@ describe('htmlLink', () => {
 	})
 })
 
+describe('linkRoot', () => {
+	it('drops every trailing slash of the base', () => {
+		expect(linkRoot('https://a.example.com/')).to.equal('https://a.example.com')
+		expect(linkRoot('https://a.example.com///')).to.equal('https://a.example.com')
+	})
+
+	it('keeps a base without a trailing slash as it is', () => {
+		expect(linkRoot('https://a.example.com')).to.equal('https://a.example.com')
+		expect(linkRoot('HTTPS://A.Example.com')).to.equal('HTTPS://A.Example.com')
+	})
+
+	it('keeps slashes inside the base, a path included', () => {
+		expect(linkRoot('https://a.example.com/app/')).to.equal('https://a.example.com/app')
+		expect(linkRoot('https://a.example.com/a//b/')).to.equal('https://a.example.com/a//b')
+	})
+
+	it('rejects every base httpLinkBase rejects, with the same 500', () => {
+		expectRejected(() => linkRoot('javascript:alert(1)//'), 'javascript:')
+		expectRejected(() => linkRoot('//evil.example'), 'scheme-relative')
+		expectRejected(() => linkRoot('https://good@evil.example'), 'userinfo')
+		expectRejected(() => linkRoot(''), 'empty')
+		expectRejected(() => linkRoot(undefined as unknown as string), 'undefined')
+	})
+})
+
 describe('confirmationLink', () => {
 	it('joins base, path, encoded email and hash', () => {
 		expect(confirmationLink('https://a.example.com', '/check/verify-email', 'u@x.com', 'h1')).to.equal(
@@ -104,6 +129,43 @@ describe('confirmationLink', () => {
 		expect(confirmationLink('https://a.example.com', '/p', 'a b+c"d@x.com', 'h"1')).to.equal(
 			'https://a.example.com/p/a%20b+c%22d@x.com/h"1'
 		)
+	})
+
+	// encodeURI keeps # ? / → fragment / query / extra segment → route /p/:email/:hash never matched
+	it('writes # as %23, ? as %3F and / as %2F in the email segment', () => {
+		expect(confirmationLink('https://a.example.com', '/p', 'a#b@x.com', 'h')).to.equal('https://a.example.com/p/a%23b@x.com/h')
+		expect(confirmationLink('https://a.example.com', '/p', 'a?b@x.com', 'h')).to.equal('https://a.example.com/p/a%3Fb@x.com/h')
+		expect(confirmationLink('https://a.example.com', '/p', 'a/b@x.com', 'h')).to.equal('https://a.example.com/p/a%2Fb@x.com/h')
+	})
+
+	it('writes every # ? / of the email, not only the first of each', () => {
+		expect(confirmationLink('https://a.example.com', '/p', 'a#b#c?d?e/f/g@x.com', 'h')).to.equal(
+			'https://a.example.com/p/a%23b%23c%3Fd%3Fe%2Ff%2Fg@x.com/h'
+		)
+	})
+
+	it('leaves @ + and the other characters encodeURI keeps as they are, so an ordinary link is unchanged', () => {
+		expect(confirmationLink('https://a.example.com', '/p', "o'brien+tag&x=1;y:z$w,v!~*()@x.com", 'h')).to.equal(
+			"https://a.example.com/p/o'brien+tag&x=1;y:z$w,v!~*()@x.com/h"
+		)
+		expect(confirmationLink('https://a.example.com', '/p', 'first.last-1_2@sub.x.com', 'h')).to.equal(
+			'https://a.example.com/p/first.last-1_2@sub.x.com/h'
+		)
+	})
+
+	it('still escapes % itself, so an encoded # in the address cannot become a real one', () => {
+		expect(confirmationLink('https://a.example.com', '/p', 'a%23b@x.com', 'h')).to.equal('https://a.example.com/p/a%2523b@x.com/h')
+	})
+
+	it('gives a link a URL parser reads as four path segments, no query, no fragment, address intact', () => {
+		for (const email of ['a#b@x.com', 'a/b@x.com', 'a?b@x.com', 'a#b/c?d@x.com', 'john+tag@x.com']) {
+			const url = new URL(confirmationLink('https://a.example.com', '/p', email, 'h'))
+			const segments = url.pathname.split('/')
+			expect(segments, email).to.have.length(4)
+			expect(decodeURIComponent(segments[2] ?? ''), email).to.equal(email)
+			expect(url.search, email).to.equal('')
+			expect(url.hash, email).to.equal('')
+		}
 	})
 })
 

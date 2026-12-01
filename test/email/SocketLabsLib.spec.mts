@@ -152,6 +152,25 @@ describe('SocketLabsLib — sendEmailVerify', () => {
 		// `undefined` trigger default param → this.linkBase. Pin it: every pre-5.8.0 caller rely on it.
 		expect(textBody).to.contain('https://test.example.com/check/verify-email-user/u@example.com/h9')
 	})
+
+	// signUp activation link. `#` cut link at fragment → route got `a` only, account never activate. Spec here pin send method use `confirmationLink`: signUp spec stub this method, messageParts spec not see it.
+	for (const email of ['a#b@example.com', 'a?b@example.com', 'a/b@example.com']) {
+		it(`keeps the address ${email} in one path segment of the verification link`, async () => {
+			await lib.sendEmailVerify(email, 'hashXYZ')
+			const { textBody, htmlBody } = sentMessage(sendStub)
+			const link = /copying this link (\S+) into your browser/.exec(textBody)?.[1] ?? ''
+			const url = new URL(link)
+			const segments = url.pathname.split('/')
+
+			expect(segments).to.have.length(5)
+			expect(segments.slice(0, 3)).to.deep.equal(['', 'check', 'verify-email'])
+			expect(decodeURIComponent(segments[3] ?? '')).to.equal(email)
+			expect(segments[4]).to.equal('hashXYZ')
+			expect(url.search).to.equal('')
+			expect(url.hash).to.equal('')
+			expect(htmlBody).to.contain(link)
+		})
+	}
 })
 
 // ---------------------------------------------------------------------------
@@ -194,6 +213,31 @@ describe('SocketLabsLib — sendEmailChangeVerify', () => {
 		injectClient(lib, sendStub)
 		const result = await lib.sendEmailChangeVerify('u@x.com', 'hashXYZ')
 		expect(result).to.equal(false)
+	})
+
+	// `#` cut the link at the fragment, `?` moved the rest into the query, `/` added path segments → route never matched
+	for (const email of ['a#b@example.com', 'a/b@example.com', 'a?b@example.com', 'a#b/c?d@example.com']) {
+		it(`keeps the address ${email} in one path segment of the link`, async () => {
+			await lib.sendEmailChangeVerify(email, 'hashXYZ')
+			const { textBody, htmlBody } = sentMessage(sendStub)
+			const link = /copying this link (\S+) into your browser/.exec(textBody)?.[1] ?? ''
+			const url = new URL(link)
+
+			expect(url.pathname.split('/')).to.have.length(5)
+			expect(url.pathname.split('/').slice(0, 3)).to.deep.equal(['', 'check', 'verify-change-email'])
+			expect(decodeURIComponent(url.pathname.split('/')[3] ?? '')).to.equal(email)
+			expect(url.pathname.split('/')[4]).to.equal('hashXYZ')
+			expect(url.search).to.equal('')
+			expect(url.hash).to.equal('')
+			expect(htmlBody).to.contain(link)
+		})
+	}
+
+	it('writes # ? / of the address as %23 %3F %2F and leaves @ and + as they are', async () => {
+		await lib.sendEmailChangeVerify('a#b?c/d+e@example.com', 'hashXYZ')
+		expect(sentMessage(sendStub).textBody).to.contain(
+			'https://test.example.com/check/verify-change-email/a%23b%3Fc%2Fd+e@example.com/hashXYZ into'
+		)
 	})
 })
 
@@ -557,6 +601,47 @@ describe('SocketLabsLib — sendResetPwdConfirmationHash', () => {
 		expect(result).to.equal(false)
 	})
 
+	/** reset anchor href as browser sees it: HTML entities undone */
+	function resetHref(htmlBody: string) {
+		const raw = /href='([^']*index\.php[^']*)'/.exec(htmlBody)?.[1] ?? ''
+		return raw.replaceAll('&#39;', "'").replaceAll('&amp;', '&')
+	}
+
+	// `+` read as space, `&` cut the value, `#` cut the link → reset page got another address
+	for (const email of ['john+tag@gmail.com', "o'brien&co@example.com", 'a#b@example.com', 'a=b@example.com', 'a?b/c@example.com']) {
+		it(`delivers the address ${email} unchanged to a query parser`, async () => {
+			await lib.sendResetPwdConfirmationHash(email, 'Luca', 'hash999')
+			const url = new URL(resetHref(sentMessage(sendStub).htmlBody))
+
+			expect(url.searchParams.get('email')).to.equal(email)
+			expect(url.searchParams.get('q')).to.equal('reset')
+			expect(url.searchParams.get('hash')).to.equal('hash999')
+			expect(url.hash).to.equal('')
+		})
+	}
+
+	it('delivers a hash with reserved characters unchanged to a query parser', async () => {
+		await lib.sendResetPwdConfirmationHash('r@x.com', 'Luca', 'a&b=c#d+e/f')
+		const url = new URL(resetHref(sentMessage(sendStub).htmlBody))
+
+		expect(url.searchParams.get('hash')).to.equal('a&b=c#d+e/f')
+		expect(url.searchParams.get('email')).to.equal('r@x.com')
+	})
+
+	it('writes + as %2B and keeps @ literal in the query value', async () => {
+		await lib.sendResetPwdConfirmationHash('john+tag@gmail.com', 'Luca', 'hash999')
+		expect(resetHref(sentMessage(sendStub).htmlBody)).to.equal(
+			'https://test.example.com/index.php?q=reset&hash=hash999&email=john%2Btag@gmail.com'
+		)
+	})
+
+	it('keeps the link of an ordinary address and hash as it was', async () => {
+		await lib.sendResetPwdConfirmationHash('first.last-1@sub.example.com', 'Luca', 'AbC123xyz')
+		expect(resetHref(sentMessage(sendStub).htmlBody)).to.equal(
+			'https://test.example.com/index.php?q=reset&hash=AbC123xyz&email=first.last-1@sub.example.com'
+		)
+	})
+
 	it('returns false when sendEmail throws synchronously (catch branch, Sentry path)', async () => {
 		// send() throw synchronously → sendEmail Promise reject → try/catch in sendResetPwdConfirmationHash catch it
 		const throwingClient = {
@@ -626,6 +711,25 @@ describe('SocketLabsLib — sendEmailReset', () => {
 		// Pin pre-5.9.0 link verbatim: every existing caller pass 2 or 3 args, front-end route already deployed.
 		expect(textBody).to.contain('https://test.example.com/x/reset/u@example.com/r9')
 	})
+
+	// Same reason as sendEmailVerify: `#` `?` `/` in address broke reset route. Spec pin send method use `confirmationLink`.
+	for (const email of ['a#b@example.com', 'a?b@example.com', 'a/b@example.com']) {
+		it(`keeps the address ${email} in one path segment of the reset link`, async () => {
+			await lib.sendEmailReset(email, 'resetXYZ')
+			const { textBody, htmlBody } = sentMessage(sendStub)
+			const link = /copying this link (\S+) into your browser/.exec(textBody)?.[1] ?? ''
+			const url = new URL(link)
+			const segments = url.pathname.split('/')
+
+			expect(segments).to.have.length(5)
+			expect(segments.slice(0, 3)).to.deep.equal(['', 'x', 'reset'])
+			expect(decodeURIComponent(segments[3] ?? '')).to.equal(email)
+			expect(segments[4]).to.equal('resetXYZ')
+			expect(url.search).to.equal('')
+			expect(url.hash).to.equal('')
+			expect(htmlBody).to.contain(link)
+		})
+	}
 })
 
 // ---------------------------------------------------------------------------
@@ -1351,7 +1455,8 @@ describe('SocketLabsLib — HTML escaping of untrusted values', () => {
 	it('sendResetPwdConfirmationHash escapes name, address and hash; text part and subject keep them raw', async () => {
 		await plainLib().sendResetPwdConfirmationHash('o\'brien&co@example.com', HOSTILE, 'h"><script>')
 		const { subject, textBody, htmlBody } = fullMessage(sendStub)
-		const esc = `${BASE}/index.php?q=reset&amp;hash=h&quot;&gt;&lt;script&gt;&amp;email=o&#39;brien&amp;co@example.com`
+		// query values via encodeURIComponent → `&` of address = %26, quote/angle of hash = %22 %3E %3C; `@` kept literal
+		const esc = `${BASE}/index.php?q=reset&amp;hash=h%22%3E%3Cscript%3E&amp;email=o&#39;brien%26co@example.com`
 		expect(htmlBody).to.contain(`Hi ${HOSTILE_ESC},<br>you have confirmed your new password.`)
 		expect(htmlBody).to.contain(anchor(esc))
 		expectInert(htmlBody)
@@ -1427,6 +1532,97 @@ describe('SocketLabsLib — HTML escaping of untrusted values', () => {
 		expect(htmlBody).to.contain('<p>Hi, you or someone else is trying to verify your email with a wrong link. You have 2 attempts remaining.</p>')
 		expect(htmlBody).to.not.contain('&amp;')
 		expect(htmlBody).to.not.contain('&lt;')
+	})
+})
+
+// ---------------------------------------------------------------------------
+// APP_DOMAIN written with a trailing slash
+// verify + reset links strip it; change-verify, subscription, legacy reset joined it raw → `//check`
+// ---------------------------------------------------------------------------
+
+describe('SocketLabsLib — APP_DOMAIN with a trailing slash', () => {
+	let sendStub: sinon.SinonStub
+
+	/** lib built after env change → ctor read APP_DOMAIN as given */
+	function libWithDomain(domain: string) {
+		process.env['APP_DOMAIN'] = domain
+		const lib = new SocketLabsLib()
+		sendStub = makeSendStub(true)
+		injectClient(lib, sendStub)
+		return lib
+	}
+
+	afterEach(() => {
+		process.env['APP_DOMAIN'] = 'https://test.example.com'
+		sinon.restore()
+	})
+
+	for (const domain of ['https://slash.example.com/', 'https://slash.example.com///']) {
+		it(`sendEmailChangeVerify gives one slash before the path for ${domain}`, async () => {
+			await libWithDomain(domain).sendEmailChangeVerify('u@x.com', 'h1')
+			const { textBody, htmlBody } = fullMessage(sendStub)
+			const link = 'https://slash.example.com/check/verify-change-email/u@x.com/h1'
+			expect(textBody).to.contain(`copying this link ${link} into your browser`)
+			expect(htmlBody).to.contain(anchor(link))
+			expect(textBody).to.not.contain('//check')
+			expect(htmlBody).to.not.contain('//check')
+		})
+
+		it(`sendSubscriptionEmail gives one slash before the path for ${domain}`, async () => {
+			await libWithDomain(domain).sendSubscriptionEmail('s@x.com', '123456')
+			const { textBody, htmlBody } = fullMessage(sendStub)
+			const url = 'https://slash.example.com/x/emailVerify'
+			expect(textBody).to.contain(`in your browser\n     ${url} and enter`)
+			expect(htmlBody).to.contain(anchor(url))
+			expect(textBody).to.not.contain('//x/')
+			expect(htmlBody).to.not.contain('//x/')
+		})
+
+		it(`sendResetPwdConfirmationHash gives one slash before the path for ${domain}`, async () => {
+			await libWithDomain(domain).sendResetPwdConfirmationHash('u@x.com', 'Ann', 'h1')
+			const { htmlBody } = fullMessage(sendStub)
+			expect(htmlBody).to.contain(anchor('https://slash.example.com/index.php?q=reset&amp;hash=h1&amp;email=u@x.com'))
+			expect(htmlBody).to.not.contain('//index.php')
+		})
+	}
+
+	it('keeps a path inside the base and still joins with a single slash', async () => {
+		const lib = libWithDomain('https://slash.example.com/app/')
+		await lib.sendEmailChangeVerify('u@x.com', 'h1')
+		await lib.sendSubscriptionEmail('s@x.com', '123456')
+		await lib.sendResetPwdConfirmationHash('u@x.com', 'Ann', 'h1')
+		const [change, subscription, legacy] = sendStub.args.map((a) => a[0] as TSent)
+		expect(change?.textBody).to.contain('https://slash.example.com/app/check/verify-change-email/u@x.com/h1 into')
+		expect(subscription?.textBody).to.contain('https://slash.example.com/app/x/emailVerify and enter')
+		expect(legacy?.htmlBody).to.contain('https://slash.example.com/app/index.php?q=reset&amp;hash=h1&amp;email=u@x.com')
+	})
+
+	it('sends the same change-verify mail with and without the slash', async () => {
+		const sent: TSent[] = []
+		for (const domain of ['https://same.example.com', 'https://same.example.com/']) {
+			await libWithDomain(domain).sendEmailChangeVerify('u@x.com', 'h1', 'Bob')
+			sent.push(fullMessage(sendStub))
+		}
+		expect(sent[1]).to.deep.equal(sent[0])
+	})
+
+	it('leaves the base as written where it is the whole link: welcome and password-reset confirmation', async () => {
+		const lib = libWithDomain('https://slash.example.com/')
+		await lib.sendWelcome('w@x.com')
+		await lib.sendResetPwdConfirmation('r@x.com', 'Carlo')
+		const [welcome, confirmation] = sendStub.args.map((a) => a[0] as TSent)
+		expect(welcome?.htmlBody).to.contain(anchor('https://slash.example.com/', 'TestPlatform'))
+		expect(confirmation?.textBody).to.contain('You can now log in at: https://slash.example.com/. The Team.')
+	})
+
+	it('leaves the base as written where it is shown beside a joined link: subscription platform-name link, legacy "log in at" text', async () => {
+		// docs claim: base shown as link/text = as written. Base swapped for linkRoot(base) there → slash dropped → docs false. Pin both.
+		const lib = libWithDomain('https://slash.example.com/')
+		await lib.sendSubscriptionEmail('s@x.com', '123456')
+		await lib.sendResetPwdConfirmationHash('u@x.com', 'Ann', 'h1')
+		const [subscription, legacy] = sendStub.args.map((a) => a[0] as TSent)
+		expect(subscription?.htmlBody).to.contain(anchor('https://slash.example.com/', 'TestPlatform'))
+		expect(legacy?.textBody).to.contain('log in at: https://slash.example.com/ . ')
 	})
 })
 

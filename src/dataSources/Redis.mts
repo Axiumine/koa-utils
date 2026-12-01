@@ -1,3 +1,4 @@
+import { errorMessage } from '@private/dataSources/errorMessage.mjs'
 import { isRedisTlsRequired } from '@private/dataSources/isRedisTlsRequired.mjs'
 import { redisNodeUrl } from '@private/dataSources/redisNodeUrl.mjs'
 import { resolveRedisUrl } from '@private/dataSources/resolveRedisUrl.mjs'
@@ -34,7 +35,7 @@ export const RedisConnect = async () => {
 	console.info('[Redis] Try connect to database... ')
 
 	redisClient.on('error', (e) => {
-		console.error('Redis Client Error')
+		console.error('Redis Client Error', errorMessage(e))
 		Sentry.captureException(e)
 	})
 	await redisClient.connect()

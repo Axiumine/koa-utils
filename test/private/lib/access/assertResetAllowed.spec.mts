@@ -2,15 +2,23 @@
  * Tests for private/lib/access/assertResetAllowed.mts
  *
  * Every rejection = same 403 Forbidden → caller cannot tell unknown address, no pending reset, wrong
- * hash, expired link apart. Check order pinned by Sentry reports: orphan states report, plain wrong hash
- * and expiry stay silent.
+ * hash, expired link apart. Check order pinned by Sentry reports: only corrupt records report, plain wrong
+ * hash, expiry and "no reset pending" stay silent.
+ *
+ * Sentry text fixed, no address: mutation is anonymous, so an address in the event = any caller plants real
+ * users' addresses in a third party. Ordinary state (no reset pending) must report nothing → else any caller
+ * burn the consumer's Sentry quota by probing registered addresses.
  *
  * Branches:
  * - record null → 403, no Sentry
- * - resetHash null → 403 + Sentry "no usable resetHash"
- * - resetDateReq null (explicit null stored, getResetPwd pass it through) → 403 + Sentry "resetDateReq missing"
+ * - resetHash null + resetDateReq undefined (ordinary: no reset requested) → 403, NO Sentry
+ * - resetHash null + resetDateReq defined (reset pending, hash gone = orphan) → 403 + Sentry "reset pending but no usable resetHash"
+ * - resetDateReq null (explicit null stored, getResetPwd pass it through) → 403 + Sentry "resetHash set but resetDateReq missing"
+ * - resetHash '' (consumer reader skip the default reader's empty check) → 403 before the compare, forced "equal" verdict no rescue
  * - hash wrong (differ, prefix, longer, empty) → 403, no Sentry
  * - link > 60 min → 403, exactly 60 min ok
+ * - stored date not a date (garbage string, NaN, boolean, Invalid Date) → 403 (fail closed, NaN never > 60)
+ * - stored date as epoch ms Number → parsed, expiry enforced
  * - fresh + right hash → returns, no throw
  */
 import { assertResetAllowed } from '@private/lib/access/assertResetAllowed.mjs'
@@ -26,7 +34,6 @@ import { expectOneDigestCompare, releaseTimingSafeEqual, stubTimingSafeEqual } f
 // ---------------------------------------------------------------------------
 
 const NOW = new Date('2025-06-15T12:00:00.000Z')
-const EMAIL = 'u@test.com'
 
 const minutesAgo = (min: number) => new Date(NOW.getTime() - min * 60 * 1000)
 
@@ -36,7 +43,7 @@ function record(over: Partial<Record<keyof IResetPwdRecord, unknown>> = {}): IRe
 
 /** assert fn throw sync → wrap in async so expectGraphQLErrorAsync can await it */
 const attempt = (rec: IResetPwdRecord | null, hash: string) => async () => {
-	assertResetAllowed(rec, EMAIL, hash)
+	assertResetAllowed(rec, hash)
 }
 
 describe('assertResetAllowed', () => {
@@ -61,25 +68,65 @@ describe('assertResetAllowed', () => {
 		expect(probe.texts()).to.deep.equal([])
 	})
 
-	it('no usable hash → 403 and the orphan state reported', async () => {
+	it('SECURITY: no reset pending (hash null, date undefined) → 403 and nothing reported, the ordinary state of nearly every account', async () => {
+		// getResetPwd yield resetHash null for every live account whose resetDateReq is undefined. Anonymous caller
+		// loop a leaked address list → one Sentry event per address with the old code (quota burn, PII to third party).
+		await expectGraphQLErrorAsync(attempt(record({ resetHash: null, resetDateReq: undefined }), 'anything'), 403, 'Forbidden')
+		await probe.flush()
+
+		expect(probe.texts()).to.deep.equal([])
+	})
+
+	it('reset pending but no usable hash (date defined, hash null) → 403 and the orphan reported once, without the address', async () => {
 		await expectGraphQLErrorAsync(attempt(record({ resetHash: null }), 'anything'), 403, 'Forbidden')
 		await probe.flush()
 
-		expect(probe.texts()).to.deep.equal(['[updatePassword] no usable resetHash for u@test.com'])
+		expect(probe.texts()).to.deep.equal(['[updatePassword] reset pending but no usable resetHash'])
+		expect(probe.texts().join(' ')).to.not.contain('@')
 	})
 
-	it('hash set but date explicit null → 403 and the inconsistency reported', async () => {
+	// '' = no secret: safeEqualSecret('', '') is true + `hash: String!` accept ''. Default reader (createGetResetPwd)
+	// map '' → null, but updatePassword take an injectable reader and this fn is the compare itself → refuse here too.
+	describe('SECURITY: stored hash is empty (a reader that did not map it to null)', () => {
+		it('sent "" → 403, not allowed; reset pending so the orphan is reported once, without the address', async () => {
+			await expectGraphQLErrorAsync(attempt(record({ resetHash: '' }), ''), 403, 'Forbidden')
+			await probe.flush()
+
+			expect(probe.texts()).to.deep.equal(['[updatePassword] reset pending but no usable resetHash'])
+		})
+
+		it('no date either → 403 and nothing reported, same as a null hash', async () => {
+			await expectGraphQLErrorAsync(attempt(record({ resetHash: '', resetDateReq: undefined }), ''), 403, 'Forbidden')
+			await probe.flush()
+
+			expect(probe.texts()).to.deep.equal([])
+		})
+
+		it('a forced "equal" verdict cannot rescue it: refused before any digest compare', async () => {
+			const timing = stubTimingSafeEqual(true)
+
+			await expectGraphQLErrorAsync(attempt(record({ resetHash: '' }), 'anything'), 403, 'Forbidden')
+			expect(timing.callCount).to.equal(0)
+		})
+
+		it('a one-char stored hash is a secret like any other: matching sent value allowed', () => {
+			expect(() => assertResetAllowed(record({ resetHash: 'x' }), 'x')).to.not.throw()
+		})
+	})
+
+	it('hash set but date explicit null → 403 and the inconsistency reported, without the address', async () => {
 		await expectGraphQLErrorAsync(attempt(record({ resetDateReq: null }), 'goodHash'), 403, 'Forbidden')
 		await probe.flush()
 
-		expect(probe.texts()).to.deep.equal(['[updatePassword] resetHash set but resetDateReq missing for u@test.com'])
+		expect(probe.texts()).to.deep.equal(['[updatePassword] resetHash set but resetDateReq missing'])
+		expect(probe.texts().join(' ')).to.not.contain('@')
 	})
 
-	it('hash null is checked before the date: both missing → hash report only', async () => {
+	it('hash null is checked before the date: both null → hash report only (a stored null date counts as pending)', async () => {
 		await expectGraphQLErrorAsync(attempt(record({ resetHash: null, resetDateReq: null }), 'x'), 403, 'Forbidden')
 		await probe.flush()
 
-		expect(probe.texts()).to.deep.equal(['[updatePassword] no usable resetHash for u@test.com'])
+		expect(probe.texts()).to.deep.equal(['[updatePassword] reset pending but no usable resetHash'])
 	})
 
 	for (const [label, sent] of [
@@ -106,11 +153,11 @@ describe('assertResetAllowed', () => {
 	})
 
 	it('right hash, link exactly 60 min old → allowed', () => {
-		expect(() => assertResetAllowed(record({ resetDateReq: minutesAgo(60) }), EMAIL, 'goodHash')).to.not.throw()
+		expect(() => assertResetAllowed(record({ resetDateReq: minutesAgo(60) }), 'goodHash')).to.not.throw()
 	})
 
 	it('right hash, fresh link → allowed', () => {
-		expect(() => assertResetAllowed(record(), EMAIL, 'goodHash')).to.not.throw()
+		expect(() => assertResetAllowed(record(), 'goodHash')).to.not.throw()
 	})
 
 	// Revert of the call site to `resetHash !== hash` keep every spec above green: same verdict per input.
@@ -118,7 +165,7 @@ describe('assertResetAllowed', () => {
 	it('constant-time compare: forced "equal" verdict allows a different hash, via 2 digests', () => {
 		const probe = stubTimingSafeEqual(true)
 
-		expect(() => assertResetAllowed(record(), EMAIL, 'otherHash')).to.not.throw()
+		expect(() => assertResetAllowed(record(), 'otherHash')).to.not.throw()
 		expectOneDigestCompare(probe)
 	})
 
@@ -130,7 +177,26 @@ describe('assertResetAllowed', () => {
 	})
 
 	it('string date from a custom reader is parsed: 5 min old ISO → allowed, 70 min old ISO → 403', async () => {
-		expect(() => assertResetAllowed(record({ resetDateReq: minutesAgo(5).toISOString() }), EMAIL, 'goodHash')).to.not.throw()
+		expect(() => assertResetAllowed(record({ resetDateReq: minutesAgo(5).toISOString() }), 'goodHash')).to.not.throw()
 		await expectGraphQLErrorAsync(attempt(record({ resetDateReq: minutesAgo(70).toISOString() }), 'goodHash'), 403, 'Forbidden')
 	})
+
+	it('epoch-ms Number date (custom layout typing the column Number) is parsed: 5 min old → allowed, 70 min old → 403', async () => {
+		expect(() => assertResetAllowed(record({ resetDateReq: minutesAgo(5).getTime() }), 'goodHash')).to.not.throw()
+		await expectGraphQLErrorAsync(attempt(record({ resetDateReq: minutesAgo(70).getTime() }), 'goodHash'), 403, 'Forbidden')
+	})
+
+	// Invalid Date → minElapsed NaN → `NaN > 60` false → link never expire. Old `new Date(String(x))` did exactly that
+	// for a Number (String(1750...) is not a date string) and for any stored garbage. Fail closed instead.
+	for (const [label, stored] of [
+		['a string that is not a date', 'garbage'],
+		['NaN', Number.NaN],
+		['an Invalid Date', new Date('garbage')],
+		['a boolean', true],
+		['an object', { when: 'now' }]
+	] as const) {
+		it(`SECURITY: stored date is ${label} → 403 even with the right hash, never "valid forever"`, async () => {
+			await expectGraphQLErrorAsync(attempt(record({ resetDateReq: stored }), 'goodHash'), 403, 'Forbidden')
+		})
+	}
 })
