@@ -64,6 +64,34 @@ describe('buildAbandonFilter', () => {
 		}
 	})
 
+	// Cutoff = 3 CALENDAR days back, local time, NOT 72 h. Cases above recompute expected with same `setDate` arithmetic as src →
+	// no teeth: `-72 h` or `setUTCDate` mutant equal on UTC host + in June. Here TZ pinned + expected = literal, never recomputed.
+	// Europe/Rome: DST start 2026-03-29 → 71 h back. DST end 2026-10-25 → 73 h back. 72 h → 12:00Z, 12:00Z → both literals differ.
+	for (const { now, cutoff, hours } of [
+		{ now: '2026-03-30T12:00:00.000Z', cutoff: '2026-03-27T13:00:00.000Z', hours: 71 },
+		{ now: '2026-10-26T12:00:00.000Z', cutoff: '2026-10-23T11:00:00.000Z', hours: 73 }
+	]) {
+		it(`'expired' → cutoff is 3 calendar days back across a daylight-saving change: ${hours} h in Europe/Rome, whatever the host zone`, () => {
+			const savedTz = process.env['TZ']
+			const clock = sinon.useFakeTimers({ now: new Date(now), toFake: ['Date'] })
+			try {
+				process.env['TZ'] = 'Europe/Rome'
+
+				const filter = buildAbandonFilter(PATHS, 'a@x.com', 'expired')
+
+				expect(afterSanitize(filter)).to.deep.equal({
+					mail: 'a@x.com',
+					verified: { $ne: true },
+					askedAt: { $lt: cutoff }
+				})
+			} finally {
+				clock.restore()
+				if (savedTz === undefined) delete process.env['TZ']
+				else process.env['TZ'] = savedTz
+			}
+		})
+	}
+
 	it('without trusted() sanitizeFilter would wrap the operator: proof the wrap above is load-bearing', () => {
 		expect(afterSanitize({ verified: { $ne: true } })).to.deep.equal({ verified: { $eq: { $ne: true } } })
 	})

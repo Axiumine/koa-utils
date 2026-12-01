@@ -1,4 +1,5 @@
 import { createOmitSecretPaths } from '@private/lib/access/omitSecretPaths.mjs'
+import { logIndexFailures } from '@private/lib/logIndexFailures.mjs'
 import { model, Schema, Types } from 'mongoose'
 
 export interface IInfoUserAdminForLogin {
@@ -174,4 +175,9 @@ const UserAdminKoaUtilsSchema: Schema<IUserAdminKoaUtilsSchema> = new Schema(
 	}
 )
 
-export default model<IUserAdminKoaUtilsSchema>('UserAdminKoaUtils', UserAdminKoaUtilsSchema)
+// Unique, like `UserBase`: one admin row per login address. MongoDB refuses to build it over duplicates, and the refusal is logged.
+UserAdminKoaUtilsSchema.index({ 'login.email': 1 }, { unique: true })
+
+const UserAdminKoaUtils = model<IUserAdminKoaUtilsSchema>('UserAdminKoaUtils', UserAdminKoaUtilsSchema)
+logIndexFailures(UserAdminKoaUtils, 'UserAdminKoaUtils')
+export default UserAdminKoaUtils

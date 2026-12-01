@@ -33,7 +33,9 @@ describe('ILoginSetPaths / ILoginUnsetPaths (dotted keys)', () => {
 	})
 
 	// fresh row per test. rememberMe true → unset has something to remove. `disabled` = untouched witness.
+	// collection wiped first: every row use login.email 'a@b.c' and the schema declare unique index on it → 2nd row would be refused
 	beforeEach(async () => {
+		await Users.collection.deleteMany({})
 		_id = new Types.ObjectId()
 		await Users.collection.insertOne({
 			_id,

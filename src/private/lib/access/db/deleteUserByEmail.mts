@@ -30,8 +30,15 @@ export const createDeleteUserByEmail = (model: TAccessModel, paths: IVerifyEmail
 		}
 	}
 
-/** Signature of the bound writer, for the modules that take it as a dependency. */
-export type TDeleteUserByEmail = (email: string, reason?: TAbandonReason) => Promise<void>
+/**
+ * Signature of the bound writer, for the modules that take it as a dependency.
+ *
+ * The third parameter is only ever filled for a writer a consumer supplies to `createVerifyEmailFlow`: it is the
+ * guarded filter the built-in writers run (see `buildAbandonFilter`). A writer written as `(email, reason?)` or
+ * `(email)` still satisfies this type and still runs, but then it deletes by whatever it builds itself. The built-in
+ * writers take no third argument and build their own filter.
+ */
+export type TDeleteUserByEmail = (email: string, reason?: TAbandonReason, filter?: Record<string, unknown>) => Promise<void>
 
 /** `UserBase`-bound default — the behaviour every existing consumer already imports. */
 export default createDeleteUserByEmail(UserBase, DEFAULT_VERIFY_EMAIL_PATHS)

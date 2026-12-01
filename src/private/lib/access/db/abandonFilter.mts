@@ -21,21 +21,20 @@ import mongoose from 'mongoose'
  * their values here are fixed by this file, never request data; only `email` is, and it stays a plain string.
  *
  * The field names come from the `paths` map fixed when the flow is built, never from request data. They are
- * computed keys, but they are built here and handed to the model as one object, which the Semgrep rule
- * `dynamic-filter-key` (it matches a computed key written inline in a model call) does not see: this file is
- * the one place to review them, and `docs/security.md` section 8 says so.
+ * computed keys, built here and handed to the model as one object, so the Semgrep rule `dynamic-filter-key` (it matches a
+ * computed key written inline in a model call) does not see them. The rule `dynamic-filter-key-helper` does: it flags a
+ * `return` of an object with a computed key, so each of the two returns below carries a `nosemgrep` comment that states
+ * where the keys come from, and a new such return anywhere in `src/` is flagged. A comment covers the whole statement,
+ * so a computed key added inside one of these two objects is not flagged again: review any edit to them by hand
+ * (`docs/security.md` section 8).
  */
-// REVIEW MARKER: the Semgrep rule `koa-utils.nosql-injection.dynamic-filter-key` cannot see this filter. It matches a
-// computed key written in the model call or in a local `const` declared in the same scope, not one built in a helper
-// and returned, so there is no `nosemgrep` comment to find here and a new key added below is not flagged by CI.
-// Every key must come from `paths` (fixed when the flow is built) or be a literal, never request data; review any
-// edit to this function by hand.
 export function buildAbandonFilter(
 	paths: IVerifyEmailPaths,
 	email: string,
 	reason: TAbandonReason | undefined
 ): Record<string, unknown> {
 	if (reason === undefined) {
+		// nosemgrep: koa-utils.nosql-injection.dynamic-filter-key-helper -- the key is the `paths.email` field name fixed when the flow is built; only `email` is a request value
 		return { [paths.email]: email }
 	}
 
@@ -43,6 +42,7 @@ export function buildAbandonFilter(
 	const threeDaysAgo = new Date()
 	threeDaysAgo.setDate(threeDaysAgo.getDate() - 3)
 
+	// nosemgrep: koa-utils.nosql-injection.dynamic-filter-key-helper -- the keys are `paths` field names fixed when the flow is built; the operators and their values are fixed here, only `email` is a request value
 	return {
 		[paths.email]: email,
 		[paths.valid]: mongoose.trusted({ $ne: true }),

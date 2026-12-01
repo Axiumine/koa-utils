@@ -63,8 +63,10 @@ export interface IResetPwdPaths {
 	 * activation token slot (`IVerifyEmailPaths.hash`, `requestTimes`, `dateLastReq`) is never read or written by a reset.
 	 *
 	 * Defaults to `account.email.valid`, so a flow with its own layout that overrides `email` but not `valid` writes
-	 * `account.email.valid` into its documents (a strict schema drops it, a non-strict one stores a stray field, a database
-	 * validator that forbids unknown fields refuses every reset). Pass its own path, or `undefined` to write nothing.
+	 * `account.email.valid` into its documents (a schema with `strict: true`, the default, drops it, a non-strict one stores a
+	 * stray field, and a schema with `strict: 'throw'` (a `StrictModeError`) or a database validator that forbids unknown
+	 * fields refuses every reset: answered 500, password unchanged). Pass its own path, or `undefined` to write nothing.
+	 * Activation by reset runs no activation step: `IVerifyEmailMailer.sendWelcome` is not called.
 	 */
 	// eslint-disable-next-line sonarjs/no-redundant-optional -- under exactOptionalPropertyTypes `?: T` rejects an explicit `undefined`, so `| undefined` is what lets a flow switch the write off with `valid: undefined`
 	valid?: string | undefined

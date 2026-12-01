@@ -7,6 +7,7 @@
 import UserAdminKoaUtils from '@private/graphQL/models/MongoDB/private/UserAdminKoaUtils.mjs'
 import { expect } from 'chai'
 import mongoose, { Types } from 'mongoose'
+import sinon from 'sinon'
 
 describe('private/graphQL/models/MongoDB/private/UserAdminKoaUtils', () => {
 	it('maps to the "userAdmin" collection with nested login + account.email', () => {
@@ -23,6 +24,32 @@ describe('private/graphQL/models/MongoDB/private/UserAdminKoaUtils', () => {
 		// repaired by scripts/migrate-account-disabled-to-boolean.mjs.
 		expect(UserAdminKoaUtils.schema.path('account.disabled').instance).to.equal('Boolean')
 		expect(UserAdminKoaUtils.schema.path('account.deleted').instance).to.equal('Boolean')
+	})
+
+	// Index list = contract. Admin never read by email-change flow → no newEmailTmp index here. Real-server build: userIndexes.mongod.spec.mts.
+	describe('indexes', () => {
+		it('declares exactly one: unique login.email', () => {
+			expect(UserAdminKoaUtils.schema.indexes()).to.deep.equal([[{ 'login.email': 1 }, { unique: true }]])
+		})
+
+		it('reports an index the server refused to build, through console.error, with the model name', () => {
+			const consoleError = sinon.stub(console, 'error')
+			try {
+				UserAdminKoaUtils.emit(
+					'index-single-done',
+					Object.assign(new Error('E11000'), { code: 11000, codeName: 'DuplicateKey' }),
+					{ 'login.email': 1 },
+					{ unique: true }
+				)
+
+				expect(consoleError.callCount).to.equal(1)
+				expect(String(consoleError.firstCall.args[0])).to.contain(
+					'[koa-utils] UserAdminKoaUtils: the index {"login.email":1} {"unique":true} was not built'
+				)
+			} finally {
+				consoleError.restore()
+			}
+		})
 	})
 
 	// Schema shape = contract. Table: path → [instance, required]. Mutants flip required, drop type.

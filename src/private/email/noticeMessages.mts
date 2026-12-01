@@ -41,6 +41,15 @@ export const HASH_REQ_TOO_OLD = paragraph(
 	'Hi, the activation link you are trying to use is older than 3 days and has expired. Repeat the registration request. If the site tells you that the address is already registered, try the password reset of the site, or contact the site if that does not help.'
 )
 
+/**
+ * The link of an email change is older than 3 days. It is about the change of address, so it names neither the activation link
+ * nor a new registration: the address on the account was not changed, and the way on is to ask for the change again.
+ */
+export const EMAIL_CHANGE_REQUEST_TOO_OLD = paragraph(
+	'Email change link expired',
+	'Hi, the link to confirm your new email address is older than 3 days and has expired, so your email address has not been changed. If you still want to change it, ask for the change again from your account.'
+)
+
 /** Too many verification attempts. The HTML part words the limit differently from the text part. */
 export const TOO_MUCH_VERIFY_REQUESTS: IEmailContent = {
 	subject: 'Too many attempts to verify your email',

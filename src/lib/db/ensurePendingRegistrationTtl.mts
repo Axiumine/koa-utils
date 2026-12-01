@@ -62,6 +62,15 @@ function checkLife(expireAfterSeconds: number): void {
 	}
 }
 
+/** A path must be a non-empty string: anything else would build an index on a key that is not a field. */
+function checkPath(name: 'valid' | 'dateLastReq', path: unknown): void {
+	if (typeof path !== 'string' || path === '') {
+		throw new TypeError(
+			`ensurePendingRegistrationTtl: paths.${name} must be a non-empty string, got ${path === '' ? 'an empty string' : typeof path}`
+		)
+	}
+}
+
 /**
  * Make MongoDB delete a pending registration that nobody activated: a partial TTL index on the `dateLastReq` path, for the rows
  * whose `valid` path is `false`.
@@ -79,10 +88,13 @@ function checkLife(expireAfterSeconds: number): void {
  * are never touched. Activation and a password reset take a row out of scope by setting `valid` to `true`.
  *
  * What it does, in order:
- * 1. Refuses a life that is not a whole number of seconds, is over 2147483647, or is 3 days (259200) or less, with a `RangeError`.
+ * 1. Refuses a life that is not a whole number of seconds, is over 2147483647, or is 3 days (259200) or less, with a `RangeError`,
+ *    and a `valid` or `dateLastReq` path that is not a non-empty string, with a `TypeError`. Nothing is sent to the database first.
  * 2. Creates the collection if it does not exist.
  * 3. Reads the indexes. One that has the wanted options (the same key, `expireAfterSeconds` and `partialFilterExpression`, and no
- *    other option), under any name, is left alone: `{ created: false }`. This is the idempotent second call.
+ *    other option), under any name, is left alone: `{ created: false }`. This is the idempotent second call. On a collection
+ *    created with a default collation the server lists that collation on every index, so the wanted options carry it and the
+ *    second call is still a no-op there. An index with an explicitly different collation is other options.
  * 4. An index on the same key, or under the same name, with **other** options is reported with an `Error` that names it and its
  *    options, and nothing is changed. Drop it (`model.collection.dropIndex(name)`) and call again to change the life.
  * 5. Otherwise builds the index (named `pendingRegistrationTtl`) and answers `{ created: true }`.
@@ -102,6 +114,7 @@ function checkLife(expireAfterSeconds: number): void {
  * ```
  *
  * @throws {RangeError} `expireAfterSeconds` is out of range.
+ * @throws {TypeError} `paths.valid` or `paths.dateLastReq` is not a non-empty string (an explicit `undefined` included).
  * @throws {Error} An index with the same key or name and other options exists, or MongoDB refused the build.
  */
 export async function ensurePendingRegistrationTtl(
@@ -112,11 +125,22 @@ export async function ensurePendingRegistrationTtl(
 	checkLife(expireAfterSeconds)
 
 	const { valid, dateLastReq } = resolveVerifyEmailPaths(options.paths)
+	checkPath('valid', valid)
+	checkPath('dateLastReq', dateLastReq)
 	const key: Record<string, 1> = { [dateLastReq]: 1 }
-	const wanted = { key, expireAfterSeconds, partialFilterExpression: { [valid]: false } }
 
 	await model.createCollection()
 
+	// On a collection created with a default collation the server lists that collation on every index, also on one built without
+	// asking for it. The wanted options carry it too, so a second call is "already there", while an index with another collation
+	// still reads as other options.
+	const { collation } = (await model.collection.options()) as { collation?: unknown }
+	const wanted = {
+		key,
+		expireAfterSeconds,
+		partialFilterExpression: { [valid]: false },
+		...(collation === undefined ? {} : { collation })
+	}
 	const present = await model.collection.indexes()
 	const taken = present.filter((index) => index['name'] === INDEX_NAME || isDeepStrictEqual(index['key'], key))
 	const same = taken.find((index) => isDeepStrictEqual(comparableOptions(index), wanted))

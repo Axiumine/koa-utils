@@ -14,8 +14,8 @@ import { createMailThrottle, TMailThrottle } from './createMailThrottle.mjs'
  * Structural, not nominal: any object carrying the six required methods satisfies it, `SocketLabsLib` included.
  * `sendWelcome` is the only one not reachable unauthenticated, and the only one the debounce leaves alone.
  *
- * `registrationPending` and `wrongHashNotice` are optional, so a mailer written before they existed still satisfies the
- * interface. A caller that wants one uses the older method when the mailer has no such member. See each member.
+ * `registrationPending`, `wrongHashNotice` and `emailChangeRequestTooOld` are optional, so a mailer written before they existed
+ * still satisfies the interface. A caller that wants one uses the older method when the mailer has no such member. See each member.
  */
 export interface IVerifyEmailMailer {
 	/** The address is already verified. No counter guards this branch — see {@link createMailThrottle}. */
@@ -31,7 +31,7 @@ export interface IVerifyEmailMailer {
 	hashReqTooOld(email: string): Promise<unknown>
 	/** The account is disabled — or deleted: there is no `accountDeleted` template, so both guards send this one. */
 	accountDisabled(email: string): Promise<unknown>
-	/** The account has just been activated. Success path only, so never debounced. */
+	/** The account has just been activated through the activation link. Success path only, so never debounced. */
 	sendWelcome(email: string): Promise<unknown>
 	/**
 	 * Optional. Somebody tried to sign up with an address that is registered but not confirmed yet: tells its owner that the
@@ -41,10 +41,16 @@ export interface IVerifyEmailMailer {
 	registrationPending?: (email: string) => Promise<unknown>
 	/**
 	 * Optional. The hash in the link does not match the stored one, said without a count of attempts left. The
-	 * activation route sends it, in place of `wrongHash`, while the strike is at most 5, and uses `wrongHash` when the mailer has
-	 * no such member.
+	 * activation route and the email-change flow send it, in place of `wrongHash`, while the strike is at most 5, and use `wrongHash`
+	 * when the mailer has no such member.
 	 */
 	wrongHashNotice?: (email: string) => Promise<unknown>
+	/**
+	 * Optional. The link to confirm a change of email is older than 3 days: the address on the account has not changed, and the
+	 * way on is to ask for the change again. The email-change flow sends it, in place of `hashReqTooOld`, which speaks of an
+	 * activation link and of registering again, and uses `hashReqTooOld` when the mailer has no such member.
+	 */
+	emailChangeRequestTooOld?: (email: string) => Promise<unknown>
 }
 
 /**
@@ -62,7 +68,8 @@ export const socketLabsVerifyEmailMailer: IVerifyEmailMailer = {
 	accountDisabled: (email) => new SocketLabsLib().accountDisabled(email),
 	sendWelcome: (email) => new SocketLabsLib().sendWelcome(email),
 	registrationPending: (email) => new SocketLabsLib().registrationPending(email),
-	wrongHashNotice: (email) => new SocketLabsLib().wrongHashNotice(email)
+	wrongHashNotice: (email) => new SocketLabsLib().wrongHashNotice(email),
+	emailChangeRequestTooOld: (email) => new SocketLabsLib().emailChangeRequestTooOld(email)
 }
 
 /**
@@ -74,8 +81,8 @@ export const socketLabsVerifyEmailMailer: IVerifyEmailMailer = {
  * A dropped send resolves `undefined` and is invisible to the caller: the guard still throws, so the
  * request still gets the same redirect it always did. Only the mail is suppressed.
  *
- * The two optional notices (`registrationPending`, `wrongHashNotice`) are debounced under their own keys, and the result
- * has them only when the wrapped mailer does: a throttled mailer without them still lets the caller fall back to the older
+ * The three optional notices (`registrationPending`, `wrongHashNotice`, `emailChangeRequestTooOld`) are debounced under their own
+ * keys, and the result has them only when the wrapped mailer does: a throttled mailer without them still lets the caller fall back to the older
  * method, and that one is debounced under its own key as before. Whether a notice is offered is read once, when the wrapper is
  * built; the member that runs is read when the notice is sent, so one replaced on the wrapped mailer afterwards is the one called,
  * and one removed afterwards resolves `undefined`.
@@ -94,6 +101,7 @@ export const throttleMailer = (mailer: IVerifyEmailMailer, throttle: TMailThrott
 	// wrapped mailer meanwhile is the one that runs (a removed one resolves `undefined`, like a suppressed send).
 	const offersRegistrationPending = optionalNotice(mailer, (m) => m.registrationPending) !== undefined
 	const offersWrongHashNotice = optionalNotice(mailer, (m) => m.wrongHashNotice) !== undefined
+	const offersEmailChangeRequestTooOld = optionalNotice(mailer, (m) => m.emailChangeRequestTooOld) !== undefined
 
 	return {
 		emailAlreadyValid: (email) => gated('emailAlreadyValid', email, () => mailer.emailAlreadyValid(email)),
@@ -112,6 +120,12 @@ export const throttleMailer = (mailer: IVerifyEmailMailer, throttle: TMailThrott
 			? {
 					wrongHashNotice: (email: string) =>
 						gated('wrongHashNotice', email, () => optionalNotice(mailer, (m) => m.wrongHashNotice)?.(email))
+				}
+			: {}),
+		...(offersEmailChangeRequestTooOld
+			? {
+					emailChangeRequestTooOld: (email: string) =>
+						gated('emailChangeRequestTooOld', email, () => optionalNotice(mailer, (m) => m.emailChangeRequestTooOld)?.(email))
 				}
 			: {})
 	}

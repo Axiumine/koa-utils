@@ -177,7 +177,7 @@ The core user document model — the record created by `signUp`, authenticated b
 
 - An unprojected `UserBase.find()` / `findOne()`, hydrated or `.lean()`, no longer returns any of the three.
 - A query that needs one names it: `.select('+login.password')`, which adds it to the default fields, or an inclusive projection that lists it (`.select('login.password login.lastLogin')`). The package's own readers do the second (`infoUserForLogin`, `getResetPwd`, `userData4VerifyEmail` and the email-change lookup).
-- `JSON.stringify(doc)`, `ctx.body = doc` and `res.json(doc)` leave the three paths out even when the document was loaded with them, and a document loaded with only some of `login`, `account` and `account.email` serialises without error. A transform the consumer set globally (`mongoose.set('toJSON', { transform })`) still runs on this model: Mongoose lets a schema-level `toJSON` option replace the global one, so the model chains it (it runs first, and the three paths are deleted from what it returns, so a transform that mutates `ret` or returns a plain object cannot bring a secret back; a transform that returns Mongoose internals, `doc._doc` or a spread of it, defeats the delete and the secrets stay in the output, a limit pinned by a spec).
+- `JSON.stringify(doc)`, `ctx.body = doc` and `res.json(doc)` leave the three paths out even when the document was loaded with them, and a document loaded with only some of `login`, `account` and `account.email` serialises without error. A transform the consumer set globally (`mongoose.set('toJSON', { transform })`) still runs on this model: Mongoose lets a schema-level `toJSON` option replace the global one, so the model chains it (it runs first, and the three paths are deleted from what it returns, so a transform that mutates `ret` or returns a copy that holds no Mongoose document (`ret`, a copy of `ret`, `doc.toObject()`, a JSON round trip) cannot bring a secret back; a transform that returns Mongoose internals defeats the delete and the secrets stay in the output: `doc._doc`, a spread of it (`{ ...doc._doc }`), or any object that holds `doc.login`, `doc.account` or `doc.get('account')`. A limit pinned by a spec).
 - `toObject()` is unchanged: a copy made through it keeps every field it was loaded with.
 
 This is a second line of defence, not a licence to return whole rows. It does not cover a sub-document serialised on its own (`JSON.stringify(doc.login)`, `doc.account` and `doc.account.email` still print their secret: Mongoose runs the schema-level transform once per serialised root document), a select of the parent object (`.select('login')` returns `login.password`), `aggregate`, `populate` into another model, the raw driver (`UserBase.collection.find`), `doc.get('login.password')`, `util.inspect`, or the plain object of a `.lean()` query that selected a secret on purpose. A stored token is now a digest, so a leaked `account.email.hash` or `account.resetHash` no longer yields a working link, but a leaked `login.password` is still a bcrypt hash an attacker can try to crack offline. Select the fields you return (allow-list) whenever a row goes to a client:
@@ -192,24 +192,52 @@ const user = await UserBase.findOne({ 'login.email': email }).select('+login.pas
 
 **Breaking for code that read these paths without naming them.** A custom query that compared `login.password`, or read `account.email.hash` or `account.resetHash`, off a row it had not projected now finds the path missing. Add the `+path`. A `toJSON` that your own code called to get the hash back now omits it; call `toObject()`.
 
-**Warning — no unique index on `login.email`.** The schema declares no index at all, and so none is unique (`autoIndex: true` in `MongoDBConnect` builds only what a schema declares). Two consequences:
-- `signUp` reads the row of the address (private `readSignUpState`) and then runs `registerNewUser()` in a transaction. MongoDB's snapshot isolation only stops two transactions that write the *same document*, so two parallel `signUp` calls for one address (a double click, a retry) can both find no user and both insert. Two documents then share one `login.email`, each with its own activation hash and mail, and a later lookup by email (verify-email, reset, login) returns whichever comes first, so the other link fails its hash check. The `409 Conflict` that `throwIfMongoErr` maps from `DuplicateKeyError` (code `11000`) only ever happens if a unique index exists. The email-change flow (a `countDocuments` check, then an update) has the same race.
-- Every lookup by `login.email` (login, `signUp`, reset) is a collection scan.
+**Indexes (12.0.0).** `UserBase` declares two indexes, and the admin model (`userAdmin`, `UserAdminKoaUtils`) declares the first of them:
 
-The package does not create the index for you, because building a unique index fails on a database that already holds duplicates. Create it yourself, once per database, after checking for duplicates (the resolvers store the email lower-cased and trimmed, so an exact-match index is enough):
+|Index|Options|What it is for|
+|---|---|---|
+|`{ 'login.email': 1 }`|`unique: true`|One row per login address. Two parallel `signUp` calls for one address give one row: one answers `true`, the other `409 Conflict`. Two confirmations of one pending address give one login: the second write fails with a duplicate key and `emailChangeHashVerify` answers `false`. Every lookup by `login.email` (login, `signUp`, reset) is an index read.|
+|`{ 'account.email.newEmailTmp': 1 }` (`UserBase` only)|`sparse: true`|`emailChangeHashVerify` reads `find({ 'account.email.newEmailTmp': address })` on every call, and the route is anonymous. Only the rows that hold a pending change are in the index, so the read is an index read, not a scan of the collection.|
 
-```js
-// 1. list the addresses that exist more than once, and resolve each by hand
-db.user.aggregate([
-	{ $group: { _id: '$login.email', n: { $sum: 1 }, ids: { $push: '$_id' } } },
-	{ $match: { n: { $gt: 1 } } }
-])
+Before 12.0.0 the schema declared no index, `signUp` read the row of the address and then ran `registerNewUser()` in a transaction, and MongoDB's snapshot isolation only stops two transactions that write the *same document*: two parallel calls could both find no user and both insert, leaving two rows with one `login.email`, each with its own activation hash and mail. The `409 Conflict` that `throwIfMongoErr` maps from a duplicate key (code `11000`) only happens when a unique index exists. The race is closed by the index; the specs `signUp.parallel.mongod.spec.mts` (a real replica set, parallel calls) and `userIndexes.mongod.spec.mts` (real `mongod`) show it. `UserBase.schema.indexes()` is pinned by a spec, so the list above cannot change unnoticed.
 
-// 2. build the unique index (fails while a duplicate is left)
-db.user.createIndex({ 'login.email': 1 }, { unique: true })
+**They are built at the first start after the upgrade, and the build can be refused.** Mongoose builds what a schema declares when the model first connects (`autoIndex: true` in `MongoDBConnect`). The build runs once per process start, per model (`Model.init()`), and again only after `mongoose.disconnect()` and a new connect, which clears each model's `init` promise; a driver reconnect does not rebuild, and an identical index that is already there is a no-op. On a large collection the build reads every row once. MongoDB refuses it in three cases:
+
+|Cause|Server error|
+|---|---|
+|Two or more rows hold the same `login.email` (the unique index only)|`DuplicateKey`, code 11000 (`E11000`)|
+|An index of the same key and the same options exists under another name (a unique index of your own on `login.email` named `by_email`)|`IndexOptionsConflict`, code 85|
+|An index of the same name exists with other options. 11.x notes told you to index `account.email.newEmailTmp`: `createIndex({ 'account.email.newEmailTmp': 1 })` makes a plain index named `account.email.newEmailTmp_1`, and the sparse one has that name too|`IndexKeySpecsConflict`, code 86|
+
+An index with the same key, the same name and the same options as the declared one is not a conflict: `createIndex({ 'login.email': 1 }, { unique: true })`, the command 11.x advised for the login address, builds exactly the declared index, and the build finds it there.
+
+**Mongoose does not throw on a refusal.** It swallows the error of the build, so the application starts and runs **without the index** (no unique guarantee, a collection scan for the pending address). The only signal is one line per failed index, written to `console.error` by the package (the models import no Sentry, and `console.error` is the signal that works with or without it):
+
+```
+[koa-utils] UserBase: the index {"login.email":1} {"unique":true} was not built (DuplicateKey 11000): rows already hold the same value for this key: remove the duplicates, then restart. The application keeps running without this index until the cause is removed and it restarts.
 ```
 
-From Node, `await UserBase.collection.createIndex({ 'login.email': 1 }, { unique: true })` does the same. The admin collection (`userAdmin`) is a separate case. The package never inserts into it: `loginAdmin` reads an admin by `login.email` and then updates its login stats (`login.lastLogin`, `login.firstLogin`, `account.rememberMe`), so the duplicate-insert race above does not arise there. The collection scan on `login.email` does, and whether to index it is your call. This note describes `UserBase` and the `user` collection.
+The line names the model, the key, the declared options, the server's code name and code, and one fixed hint: for 11000 "remove the duplicates", for 85 "an index with this key and these options already exists under another name" and for 86 "an index with this name already exists with another key or other options", both followed by "drop it, then restart", for any other code "the server refused the build". It never carries the text of the server's error, which names the duplicate address, and it is not sent to Sentry: watch your logs for `[koa-utils]` after the first start. If both indexes fail, there are two lines.
+
+**The automatic build is the only one that never throws.** `UserBase.init()`, `createIndexes()` and `ensureIndexes()` (and the same calls on the admin model) reject with the server's error (code 11000, 85 or 86) when the build is refused. `syncIndexes()` rejects for duplicates (11000); for 85 and 86 it does not reject: it takes an index of the same key and options under another name as the declared one, and drops and rebuilds a plain index of the same name. A start-up that awaits one of them must catch that, or the duplicates must be resolved before the upgrade.
+
+**What a consumer does, in order.**
+1. **Find the duplicate addresses before you upgrade.** The resolvers store the address lower-cased and trimmed, so an exact-match index is enough; a row written by your own code with another letter case is not a duplicate for the index.
+
+   ```js
+   db.user.aggregate([
+   	{ $group: { _id: '$login.email', n: { $sum: 1 }, ids: { $push: '$_id' } } },
+   	{ $match: { n: { $gt: 1 } } }
+   ])
+   ```
+
+   Run the same on `db.userAdmin` if you have admins. Resolve each address by hand: decide which row stays, move what belongs to the other, delete it. The package does not choose, and a wrong guess loses an account.
+2. **Drop an index that would conflict.** List them with `db.user.getIndexes()`. Drop a plain index on `account.email.newEmailTmp` (`db.user.dropIndex('account.email.newEmailTmp_1')`) and a unique index of your own on `login.email` that has another name or other options (`db.user.dropIndex('by_email')`). A unique index on `login.email` with the default name and no other option can stay.
+3. **Deploy**, and read the logs of the first start for the line above. No line: both indexes are built.
+4. **After a refusal**, remove the cause (the duplicates, the conflicting index) and restart, or build them without restarting with `await UserBase.createIndexes()`, which rejects with the server's error while the cause stays. `await mongoose.model('UserAdminKoaUtils').createIndexes()` does the same for the admin model (the model is registered once `loginAdmin`, or the module it lives in, has been imported; the class itself is internal and cannot be imported), or in the shell `db.userAdmin.createIndex({ 'login.email': 1 }, { unique: true })`.
+5. **With `autoIndex: false`** (your own connection, or `mongoose.set('autoIndex', false)` in production) nothing is built: call `await UserBase.createIndexes()` once at start-up, after the connection is open, and the same for the admin model (`await mongoose.model('UserAdminKoaUtils').createIndexes()`) if you use `loginAdmin`. Each rejects with the server's error while the cause stays (a duplicate address, a conflicting index): wrap the call in a `try` / `catch` that logs and decides whether the application starts without the index. `Model.syncIndexes()` is safe on these models, because both indexes are declared; it drops the indexes the schema does not declare, `ensurePendingRegistrationTtl`'s included, so call that helper after it.
+
+**The admin collection.** The package never inserts into `userAdmin`: `loginAdmin` reads an admin by `login.email` and then updates its login stats (`login.lastLogin`, `login.firstLogin`, `account.rememberMe`). So the duplicate-insert race did not arise there, but the lookup was a scan, and a duplicate admin address is a defect anyway: the unique index is declared and built like the one on `user`, and it fails in the same cases. It has no `newEmailTmp` index, because no admin flow reads by it.
 
 ## `IDevStatsGraphQLCalls`
 

@@ -7,8 +7,8 @@
  * - old activation link after reset → refused as already valid, row unchanged
  * - login: 403 before reset (unverified), ok after
  * - `valid: undefined` → password only, row stay pending
- * - own layout / model w/o the path: strict schema drop it, strict:false + db validator forbidding unknown fields refuse every
- *   reset until `valid: undefined` or own path passed (hazard documented in `lib-access.md`)
+ * - own layout / model w/o the path: only `strict: true` schema drop it; `strict: 'throw'` + strict:false w/ db validator forbidding
+ *   unknown fields refuse every reset until `valid: undefined` or own path passed (hazard documented in `lib-access.md`)
  * - disabled / deleted pending row, wrong token: refused, row not verified
  * - verified row w/ email change in flight: reset leave `newEmailTmp`, hash, `requestTimes` alone
  * Rows seeded via raw driver (exact stored values). Standalone mongod no transactions → `startSession` stubbed to real
@@ -324,6 +324,34 @@ describe('a password reset verifies the address, on a real mongod', function () 
 			const row = await mongoose.connection.collection(COLLECTION).findOne({ _id })
 			expect(row).to.not.have.property('account')
 			expect(await compareHashAsync(NEW_PASSWORD, row?.['pwd'] as string)).to.equal(true)
+		})
+
+		it("a schema with strict: 'throw' refuses the default path: every reset fails and the password stays, until valid is passed or switched off", async () => {
+			const throwing = () =>
+				mongoose.models['OwnLayoutThrow'] ??
+				mongoose.model(
+					'OwnLayoutThrow',
+					new mongoose.Schema(
+						{ mail: String, pwd: String, profile: { fullName: String }, resetPwd: { resetDateReq: Date, resetHash: String }, verified: Boolean },
+						{ collection: COLLECTION, strict: 'throw' }
+					)
+				)
+			const _id = new Types.ObjectId()
+			await mongoose.connection.collection(COLLECTION).insertOne(ownRow(_id))
+
+			let refused: unknown
+			try {
+				await resetOn(throwing() as never, OWN_PATHS)
+			} catch (e) {
+				refused = e
+			}
+			expect(refused).to.not.equal(undefined)
+			expect((await mongoose.connection.collection(COLLECTION).findOne({ _id }))?.['pwd']).to.equal(pwdHash)
+
+			expect(await resetOn(throwing() as never, { ...OWN_PATHS, valid: undefined })).to.equal(true)
+			expect(await compareHashAsync(NEW_PASSWORD, (await mongoose.connection.collection(COLLECTION).findOne({ _id }))?.['pwd'] as string)).to.equal(
+				true
+			)
 		})
 
 		it('a non-strict schema stores the default path as a stray field; valid: undefined stores none', async () => {

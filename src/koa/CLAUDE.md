@@ -40,5 +40,5 @@ Repo-wide rules in root `CLAUDE.md`. Editing this file → Rule 0 there first (c
 
 |Changed|Update|
 |---|---|
-|`src/koa/*.mts`, `router/**`|`docs/code/koa-core.md`|
-|`middleware/**`|`docs/code/koa-middleware.md`|
+|`src/koa/*.mts`|`docs/code/koa-core.md`|
+|`middleware/**`, `router/**`|`docs/code/koa-middleware.md`|

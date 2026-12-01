@@ -20,8 +20,10 @@ type TTransform = (doc: unknown, ret: Record<string, unknown>, options: unknown)
  * `mongoose.set('toJSON', { transform })` would stop running on these models. It is chained instead: read at call time,
  * when it is a function it runs first with `(doc, ret, options)`, and what it returns replaces `ret` (an `undefined`
  * result keeps `ret`, as Mongoose does). The secret paths are deleted last, from what will be returned, so a global
- * transform that mutates `ret` or returns a plain object cannot bring a secret back. A transform that returns Mongoose
- * internals (`doc._doc`, a spread of it, a sub-document) defeats the delete: the secrets sit on sub-documents whose getters
+ * transform that mutates `ret` or returns a copy that holds no Mongoose document (`ret`, a copy of `ret`, `doc.toObject()`,
+ * a JSON round trip) cannot bring a secret back. A transform that returns Mongoose internals defeats the delete: `doc._doc`,
+ * a spread of it (`{ ...doc._doc }`), or any object that holds `doc.login`, `doc.account` or `doc.get('account')`. The
+ * secrets sit on sub-documents whose getters
  * live on the prototype, so the delete does not reach them and they stay in the output. That is a documented limit, pinned by
  * a spec; the transform does not deep-copy, because that would change what `doc.toJSON()` returns. A global `transform`
  * that is not a function is ignored.

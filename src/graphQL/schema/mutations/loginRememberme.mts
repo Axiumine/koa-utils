@@ -6,7 +6,6 @@ import { checkUserLoginAuthorization } from '@private/graphQL/schema/mutations/c
 import { ensureLoginStamp } from '@private/graphQL/schema/mutations/ensureLoginStamp.mjs'
 import { issueLoginSession } from '@private/graphQL/schema/mutations/issueLoginSession.mjs'
 import { updateLoginStatsRememberme } from '@private/graphQL/schema/mutations/updateLoginStatsRememberme.mjs'
-import * as Sentry from '@private/lib/sentry.mjs'
 import { LoginType } from '@stypes/LoginType.mjs'
 import { GraphQLBoolean, GraphQLError, GraphQLNonNull, GraphQLString } from 'graphql'
 import mongoose, { Types } from 'mongoose'
@@ -58,7 +57,7 @@ export const loginRememberme = {
 				accessToken = await issueLoginSession(ctx, login.userId, login.stamp)
 			}
 		} catch (e: unknown) {
-			Sentry.captureException(e)
+			// A failed login is an expected GraphQLError and is answered, not reported. `tryCatchRethrow` reports any other error, once.
 			tryCatchRethrow(e as GraphQLError | Error)
 		} finally {
 			await session.endSession()

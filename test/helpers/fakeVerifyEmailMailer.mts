@@ -1,7 +1,7 @@
 import { IVerifyEmailMailer } from '@lib/access/verifyEmailMailer.mjs'
 import sinon from 'sinon'
 
-/** 6 required methods as stubs → mailer from before the 2 optional notices. */
+/** 6 required methods as stubs → mailer from before the 3 optional notices. */
 export interface IFakeLegacyVerifyEmailMailer extends IVerifyEmailMailer {
 	emailAlreadyValid: sinon.SinonStub
 	wrongHash: sinon.SinonStub
@@ -15,10 +15,11 @@ export interface IFakeLegacyVerifyEmailMailer extends IVerifyEmailMailer {
 export interface IFakeVerifyEmailMailer extends IFakeLegacyVerifyEmailMailer {
 	registrationPending: sinon.SinonStub
 	wrongHashNotice: sinon.SinonStub
+	emailChangeRequestTooOld: sinon.SinonStub
 }
 
 /**
- * 6 required methods only, stubs resolve `undefined`. No `registrationPending`, no `wrongHashNotice`.
+ * 6 required methods only, stubs resolve `undefined`. No `registrationPending`, no `wrongHashNotice`, no `emailChangeRequestTooOld`.
  * Drive caller with it → proves fallback to older method.
  */
 export const fakeLegacyVerifyEmailMailer = (): IFakeLegacyVerifyEmailMailer => ({
@@ -31,7 +32,7 @@ export const fakeLegacyVerifyEmailMailer = (): IFakeLegacyVerifyEmailMailer => (
 })
 
 /**
- * All 8 methods stubs, resolve `undefined`.
+ * All 9 methods stubs, resolve `undefined`.
  *
  * Prefer this over stubbing `SocketLabsLib.prototype`. The prototype route reach whatever the guard's
  * module-level default binding is, and that binding is debounced per address + template for the whole
@@ -41,5 +42,6 @@ export const fakeLegacyVerifyEmailMailer = (): IFakeLegacyVerifyEmailMailer => (
 export const fakeVerifyEmailMailer = (): IFakeVerifyEmailMailer => ({
 	...fakeLegacyVerifyEmailMailer(),
 	registrationPending: sinon.stub().resolves(),
-	wrongHashNotice: sinon.stub().resolves()
+	wrongHashNotice: sinon.stub().resolves(),
+	emailChangeRequestTooOld: sinon.stub().resolves()
 })

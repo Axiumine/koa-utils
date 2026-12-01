@@ -33,6 +33,8 @@ describe('ensurePendingRegistrationTtl', function () {
 		this.timeout(120000)
 		server = await MongoMemoryServer.create({ instance: { args: ['--setParameter', 'ttlMonitorSleepSecs=1'] } })
 		await mongoose.connect(server.getUri(), { dbName: 'pendingTtlSpec' })
+		// UserBase build its own 2 indexes (login.email unique, newEmailTmp sparse) at connect → wait, so none lands mid-spec
+		await UserBase.init()
 	})
 
 	after(async () => {
@@ -45,10 +47,11 @@ describe('ensurePendingRegistrationTtl', function () {
 		await UserBase.collection.drop().catch(() => undefined)
 	})
 
-	// listIndexes minus `v`, `_id_`: what the spec compare
+	// listIndexes minus `v`, `_id_`, minus the 2 indexes the UserBase schema declare itself: what the spec compare
+	const SCHEMA_INDEXES = ['login.email_1', 'account.email.newEmailTmp_1']
 	const listed = async (model: { collection: { indexes: () => Promise<unknown> } }) =>
 		((await model.collection.indexes()) as Array<Record<string, unknown>>)
-			.filter((index) => index['name'] !== '_id_')
+			.filter((index) => index['name'] !== '_id_' && !SCHEMA_INDEXES.includes(index['name'] as string))
 			.map((index) => Object.fromEntries(Object.entries(index).filter(([option]) => option !== 'v')))
 
 	const rejection = async (run: () => Promise<unknown>): Promise<Error> => {
@@ -102,6 +105,60 @@ describe('ensurePendingRegistrationTtl', function () {
 				)
 			})
 		}
+	})
+
+	// -------------------------------------------------------------------------
+	// the paths
+	// -------------------------------------------------------------------------
+
+	describe('the paths it refuses', () => {
+		// refused before any db call → proxy record every property read on model, none expected
+		const touched: string[] = []
+		const never = new Proxy(
+			{},
+			{
+				get: (_target, prop) => {
+					touched.push(String(prop))
+					return undefined
+				}
+			}
+		) as never
+
+		beforeEach(() => touched.splice(0))
+
+		for (const name of ['valid', 'dateLastReq'] as const) {
+			const bad: Array<[string, unknown, string]> = [
+				['undefined (an own layout that passes undefined)', undefined, 'undefined'],
+				['an empty string', '', 'an empty string'],
+				['a number', 7, 'number'],
+				['null', null, 'object'],
+				['an object', { path: 'a.b' }, 'object']
+			]
+			for (const [label, value, got] of bad) {
+				it(`paths.${name} as ${label}: TypeError naming it, no call on the model`, async () => {
+					const e = await rejection(() =>
+						ensurePendingRegistrationTtl(never, { expireAfterSeconds: FOUR_DAYS, paths: { [name]: value } as never })
+					)
+
+					expect(e).to.be.instanceOf(TypeError)
+					expect(e.message).to.equal(`ensurePendingRegistrationTtl: paths.${name} must be a non-empty string, got ${got}`)
+					expect(touched).to.deep.equal([])
+				})
+			}
+		}
+
+		it('no index is made on a real model either', async () => {
+			await rejection(() => ensurePendingRegistrationTtl(UserBase, { expireAfterSeconds: FOUR_DAYS, paths: { valid: '' } }))
+
+			// collection not even created (createCollection is the first call on the model) → no index either
+			expect(await mongoose.connection.db?.listCollections({ name: 'user' }).toArray()).to.have.length(0)
+		})
+
+		it('a life out of range is still the first complaint when both are wrong (RangeError)', async () => {
+			const e = await rejection(() => ensurePendingRegistrationTtl(never, { expireAfterSeconds: 1, paths: { valid: '' } }))
+
+			expect(e).to.be.instanceOf(RangeError)
+		})
 	})
 
 	// -------------------------------------------------------------------------
@@ -237,6 +294,73 @@ describe('ensurePendingRegistrationTtl', function () {
 			const e = await rejection(() => ensurePendingRegistrationTtl(UserBase, { expireAfterSeconds: FOUR_DAYS }))
 
 			expect(e.message).to.contain('"hidden":true')
+		})
+
+		// collection with a default collation: listIndexes repeat it on every index, also one built w/o asking
+		describe('on a collection created with a default collation', () => {
+			const COLLATION = { locale: 'en', strength: 2 }
+			// autoCreate / autoIndex off: mongoose must not create the collection (the spec creates it with the collation)
+			const collatedModel = () =>
+				mongoose.models['PendingTtlCollated'] ??
+				mongoose.model(
+					'PendingTtlCollated',
+					new mongoose.Schema({}, { strict: false, collection: 'pendingTtlCollated', autoCreate: false, autoIndex: false })
+				)
+			let Collated: ReturnType<typeof collatedModel>
+
+			beforeEach(async () => {
+				Collated = collatedModel()
+				await Collated.collection.drop().catch(() => undefined)
+				await mongoose.connection.db?.createCollection('pendingTtlCollated', { collation: COLLATION })
+			})
+
+			afterEach(async () => {
+				await Collated.collection.drop().catch(() => undefined)
+			})
+
+			const collationOf = async () => ((await listed(Collated))[0] ?? {})['collation'] as Record<string, unknown> | undefined
+
+			it('the server does list the default collation on the index (premise)', async () => {
+				const first = await ensurePendingRegistrationTtl(Collated, { expireAfterSeconds: FOUR_DAYS })
+
+				expect(first).to.deep.equal({ name: NAME, created: true })
+				expect(await collationOf()).to.include({ locale: 'en', strength: 2 })
+			})
+
+			it('a second call with the same options answers "already there", not other options', async () => {
+				await ensurePendingRegistrationTtl(Collated, { expireAfterSeconds: FOUR_DAYS })
+
+				const again = await ensurePendingRegistrationTtl(Collated, { expireAfterSeconds: FOUR_DAYS })
+
+				expect(again).to.deep.equal({ name: NAME, created: false })
+				expect(await listed(Collated)).to.have.length(1)
+			})
+
+			it('another life is still reported, with the same collation on both sides of the message', async () => {
+				await ensurePendingRegistrationTtl(Collated, { expireAfterSeconds: FOUR_DAYS })
+
+				const e = await rejection(() => ensurePendingRegistrationTtl(Collated, { expireAfterSeconds: FOUR_DAYS + 1 }))
+
+				expect(e.message).to.contain('already exists with other options {"key":{"account.email.dateLastReq":1},"expireAfterSeconds":345600')
+				expect(e.message).to.contain('; wanted {"key":{"account.email.dateLastReq":1},"expireAfterSeconds":345601')
+				const collations = e.message.match(/"collation":\{[^}]*\}/g) ?? []
+				expect(collations).to.have.length(2)
+				expect(collations[0]).to.equal(collations[1])
+			})
+
+			it('an index with an explicitly different collation is other options', async () => {
+				await Collated.collection.createIndex(DEFAULT_KEY, {
+					name: NAME,
+					expireAfterSeconds: FOUR_DAYS,
+					partialFilterExpression: DEFAULT_FILTER,
+					collation: { locale: 'fr' }
+				})
+
+				const e = await rejection(() => ensurePendingRegistrationTtl(Collated, { expireAfterSeconds: FOUR_DAYS }))
+
+				expect(e.message).to.contain('"collation"')
+				expect(e.message).to.contain('"locale":"fr"')
+			})
 		})
 	})
 

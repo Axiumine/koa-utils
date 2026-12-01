@@ -1,4 +1,5 @@
 import { createOmitSecretPaths } from '@private/lib/access/omitSecretPaths.mjs'
+import { logIndexFailures } from '@private/lib/logIndexFailures.mjs'
 import { model, Schema, Types } from 'mongoose'
 
 export interface IInfoUserForLogin {
@@ -73,9 +74,11 @@ export interface IUserBaseSchema {
 //   is chained, run first, and the secrets are deleted from what it returns. `toObject` is unchanged. Neither covers a
 //   parent select (`select('login')`), `aggregate`, `populate` into another model, the raw driver, or `doc.get(...)`:
 //   project what you return.
-// - No index is declared, and none is unique. Two parallel `signUp` calls for one address can both succeed, and every
-//   lookup by `login.email` scans the collection. The consumer creates the unique index.
-// Both points, with the projection and the `createIndex` call: docs/code/graphql-models.md.
+// - Two indexes are declared: a unique one on `login.email` and a sparse one on `account.email.newEmailTmp`. MongoDB refuses to
+//   build the unique one over duplicate addresses, and either one beside an index of the same key under another name or with
+//   other options. Mongoose swallows the refusal; `logIndexFailures` writes one `console.error` line per index that failed, and
+//   the application keeps running, unprotected, until the cause is removed and it restarts (or `UserBase.createIndexes()` runs).
+// Both points, with the projection and the way to find duplicates: docs/code/graphql-models.md.
 /** The paths `select: false` and the `toJSON` transform keep out: the password hash and the two token slots. */
 const USER_BASE_SECRET_PATHS = ['login.password', 'account.email.hash', 'account.resetHash'] as const
 
@@ -207,5 +210,11 @@ const UserBaseSchema: Schema<IUserBaseSchema> = new Schema(
 	}
 )
 
+// Unique: two parallel `signUp` calls for one address give one row, and two confirmations of one pending address give one login.
+UserBaseSchema.index({ 'login.email': 1 }, { unique: true })
+// Sparse: only rows that hold a pending change are indexed. `emailChangeHashVerify` reads by this path on every call, anonymous.
+UserBaseSchema.index({ 'account.email.newEmailTmp': 1 }, { sparse: true })
+
 const UserBase = model<IUserBaseSchema>('UserBase', UserBaseSchema)
+logIndexFailures(UserBase, 'UserBase')
 export { UserBase }

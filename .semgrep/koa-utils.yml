@@ -28,7 +28,7 @@
 
 rules:
   # --- NoSQL injection (Mongoose) ---------------------------------------------------
-  # STATUS: fires on 6 real lines today, all suppressed inline with nosemgrep and a reason:
+  # STATUS: fires on 7 real statements today (8 raw hits), all suppressed inline with nosemgrep and a reason:
   # the computed key is a field name from the access factory `paths` argument (trusted
   # startup config, never request data). Kept as a regression guard: the sink category
   # (Mongoose findOne/find/update*/delete*/countDocuments filters) genuinely exists all
@@ -82,7 +82,49 @@ rules:
     metadata:
       category: security
       confidence: MEDIUM
-      status: regression-guard (6 findings on real code, all suppressed with a reason; detection proven by `yarn semgrep:canary`)
+      status: regression-guard (7 findings on real code, 8 raw hits, all suppressed with a reason; detection proven by `yarn semgrep:canary`)
+      cwe: 'CWE-943: Improper Neutralization of Special Elements in Data Query Logic'
+      references:
+        - https://www.mongodb.com/docs/manual/faq/security/#how-can-i-prevent-injection-attacks-in-mongodb-
+
+  # Companion to `dynamic-filter-key`, for a filter built in a helper and returned. That rule matches a computed
+  # key written inline in the model call, or in a local `const` of the same scope as the call, so a function that
+  # returns the object (`buildAbandonFilter`) and a call that passes the function's result match neither: these are
+  # pattern rules, not taint, and there is no flow to follow. This rule matches the other end: a `return` of an
+  # object with a computed key inside any function, whatever the function is called and whoever calls it. It is
+  # broad on purpose: a future helper that returns a computed key is flagged, and its author states in a
+  # `nosemgrep` reason where the key comes from.
+  # STATUS: fires on 2 real statements today (4 raw hits: one per computed key), both in `abandonFilter.mts`, both
+  # suppressed inline with nosemgrep and a reason: the keys are field names from the access factory `paths` argument (trusted startup config, never
+  # request data).
+  - id: koa-utils.nosql-injection.dynamic-filter-key-helper
+    languages: [typescript]
+    severity: ERROR
+    message: >
+      A function returns an object with a computed (bracket) property key ([$KEY]: ...). If the object is
+      used as a Mongoose query/update filter and $KEY's name is derived from user-controlled input, an attacker can
+      inject a Mongo operator (e.g. "$where", "$gt", "$ne", "$regex") as the field name itself, bypassing the
+      intended filter/authorization logic. The call that receives the result is not visible to this rule, so the
+      returned object is reviewed here. Only the *value* side may be attacker-controlled; every key must be a
+      fixed literal or a field name fixed at startup (a factory `paths` argument). Fix: use literal keys, or
+      suppress with a reason that says where the key comes from.
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              function $FN(...) { ... }
+          - pattern-inside: |
+              const $FN = (...) => { ... }
+      - pattern-either:
+          - pattern: 'return { ..., [$KEY]: $VAL, ... }'
+          - pattern: 'return { ..., ...(... ? { ..., [$KEY]: $VAL, ... } : ...), ... }'
+    paths:
+      exclude:
+        - "**/*.spec.ts"
+        - "**/*.test.ts"
+    metadata:
+      category: security
+      confidence: MEDIUM
+      status: regression-guard (2 findings on real code, 4 raw hits, all suppressed with a reason; detection proven by `yarn semgrep:canary`)
       cwe: 'CWE-943: Improper Neutralization of Special Elements in Data Query Logic'
       references:
         - https://www.mongodb.com/docs/manual/faq/security/#how-can-i-prevent-injection-attacks-in-mongodb-
@@ -164,7 +206,7 @@ rules:
         - https://www.mongodb.com/docs/manual/faq/security/#how-can-i-prevent-injection-attacks-in-mongodb-
 
   # --- NoSQL mass assignment (update document) --------------------------------------
-  # STATUS: fires on 6 real statements today (9 raw hits), all suppressed inline with
+  # STATUS: fires on 6 real statements today (10 raw hits), all suppressed inline with
   # nosemgrep and a reason: the computed $set key is a field name from the access factory
   # `paths` argument (trusted startup config, never request data). Closes a gap the three
   # rules above did NOT cover: they all inspect only the FILTER argument, so an
@@ -215,7 +257,7 @@ rules:
     metadata:
       category: security
       confidence: MEDIUM
-      status: regression-guard (6 statements on real code, all suppressed with a reason; verified via scripts/semgrep-canaries)
+      status: regression-guard (6 statements on real code, 10 raw hits, all suppressed with a reason; verified via scripts/semgrep-canaries)
       cwe: 'CWE-915: Improperly Controlled Modification of Dynamically-Determined Object Attributes'
       references:
         - https://www.mongodb.com/docs/manual/faq/security/#how-can-i-prevent-injection-attacks-in-mongodb-

@@ -102,7 +102,7 @@ export function throwIfMongoErr(e: unknown)
 
 Inspects a MongoDB error and throws a mapped `GraphQLError` for the two recognized cases; otherwise it returns normally (`undefined`) without throwing, letting the caller decide what to do next (see `throwMongoDBErrors` below, which falls back to a generic 500 in that case).
 
-- If `e.errorResponse.code === MongoDBErrType.DuplicateKeyError` **or** `e.parent.errorResponse.code === MongoDBErrType.DuplicateKeyError`, it throws `throwConflictError()` → **409 Conflict** (via `throwAlreadyTakenError`).
+- If `e.errorResponse.code === MongoDBErrType.DuplicateKeyError` **or** `e.parent.errorResponse.code === MongoDBErrType.DuplicateKeyError` (the test is the private `isDuplicateKeyError`, shared with the email-change confirmation; see [Internal](./internal.md#isduplicatekeyerror)), it throws `throwConflictError()` → **409 Conflict** (via `throwAlreadyTakenError`).
 - Else if `e.message.startsWith('[Validator]')`, it throws `throwErrorWrongUserInput(e.message.replace('[Validator]', '').trim())` → **400 Bad Request**, with the `[Validator]` prefix stripped from the message.
 - Else: returns without throwing.
 

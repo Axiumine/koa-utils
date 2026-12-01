@@ -407,10 +407,10 @@ describe('SocketLabsLib — wrongHash', () => {
 })
 
 // ---------------------------------------------------------------------------
-// wrongHashNotice, registrationPending
+// wrongHashNotice, registrationPending, emailChangeRequestTooOld
 // ---------------------------------------------------------------------------
 
-describe('SocketLabsLib — wrongHashNotice and registrationPending', () => {
+describe('SocketLabsLib — wrongHashNotice, registrationPending and emailChangeRequestTooOld', () => {
 	let lib: SocketLabsLib
 	let sendStub: sinon.SinonStub
 
@@ -432,12 +432,18 @@ describe('SocketLabsLib — wrongHashNotice and registrationPending', () => {
 		expect(sendStub.calledOnce).to.equal(true)
 	})
 
-	it('both return false when send rejects', async () => {
+	it('emailChangeRequestTooOld sends one mail and returns true', async () => {
+		expect(await lib.emailChangeRequestTooOld('c@x.com')).to.equal(true)
+		expect(sendStub.calledOnce).to.equal(true)
+	})
+
+	it('all three return false when send rejects', async () => {
 		sendStub = makeSendStubReject(new Error('fail'))
 		injectClient(lib, sendStub)
 
 		expect(await lib.wrongHashNotice('u@x.com')).to.equal(false)
 		expect(await lib.registrationPending('p@x.com')).to.equal(false)
+		expect(await lib.emailChangeRequestTooOld('c@x.com')).to.equal(false)
 	})
 })
 
@@ -1098,6 +1104,16 @@ describe('SocketLabsLib — exact copy of every mail', () => {
 		// htmlBody = frame + <p>text</p>, pinned equal by expectMail above → subject + text enough
 		const { subject, textBody } = fullMessage(sendStub)
 		expect(`${subject} ${textBody}`).to.not.match(/activat|link|http/i)
+	})
+
+	it('emailChangeRequestTooOld says the change link expired and the address is unchanged, and never the activation link or a new registration', async () => {
+		await lib.emailChangeRequestTooOld('c@x.com')
+		const text =
+			'Hi, the link to confirm your new email address is older than 3 days and has expired, so your email address has not been changed. If you still want to change it, ask for the change again from your account.'
+		expectMail('c@x.com', 'Email change link expired', text, `<p>${text}</p>`)
+		// htmlBody = frame + <p>text</p>, pinned equal by expectMail above → subject + text enough
+		const { subject, textBody } = fullMessage(sendStub)
+		expect(`${subject} ${textBody}`).to.not.match(/activation|registration|register|http/i)
 	})
 
 	it('emailAlreadyValid', async () => {

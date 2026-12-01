@@ -1,15 +1,15 @@
 import { IVerifyEmailMailer } from '@lib/access/verifyEmailMailer.mjs'
 import { StringLib } from '@lib/StringLib.mjs'
-import * as Sentry from '@private/lib/sentry.mjs'
+import { isDuplicateKeyError } from '@private/lib/isDuplicateKeyError.mjs'
 import { throwInternalError } from '@throw/throwInternalError.mjs'
 import { Types } from 'mongoose'
 
 import type { IEmailChangeHashVerifyDeps } from '../../../graphQL/schema/mutations/emailChangeHashVerify.mjs'
-import { compareById } from './compareById.mjs'
 import { MAX_WRONG_HASH_MAILS } from './Constants.mjs'
-import { IPreparedToken, matchesStoredToken, prepareToken } from './matchesStoredToken.mjs'
+import { findPendingChangeRow } from './findPendingChangeRow.mjs'
 import { notify } from './notify.mjs'
-import { buildProjection, readPath } from './pathTools.mjs'
+import { optionalNotice } from './optionalNotice.mjs'
+import { readPath } from './pathTools.mjs'
 
 /**
  * Everything the `emailChangeHashVerify` branch handlers need, bundled so each stays within the max-params
@@ -28,69 +28,11 @@ export interface IVerifyContext {
 }
 
 /**
- * Most rows examined for one pending address. A real address has one or two (the owner, plus someone who asked
- * for the same new address), so 100 is far above any honest case; the cap only bounds the work one anonymous
- * request can cause when a collection is polluted. One row more than this is read, to tell "exactly the cap"
- * from "more than the cap".
- */
-const MAX_PENDING_ROWS = 100
-
-/** Reported when more rows than `MAX_PENDING_ROWS` hold one pending address. Fixed text: the address is request data. */
-const POLLUTED_MESSAGE = '[emailChangeHashVerify] one pending address is held by more rows than the cap'
-
-/**
- * The submitted hash, already prepared, matches the one stored on `row` (`matchesStoredToken`, constant time).
+ * Read the pending email-change row addressed by `uEmail` and bundle it into the context the handlers take, or resolve `null`
+ * when no account holds that address, or when the address is held by more rows than the cap and no row holds the submitted token.
  *
- * The stored value is the digest of the token (`tokenDigest`) or a raw 50-character token written before the upgrade.
- * A stored digest is never accepted through a raw comparison: submitting it as the hash is a wrong hash. A stored hash
- * that is missing, empty or of any other shape never matches: an empty submitted `hash` equals an empty stored one and
- * the GraphQL `hash` argument accepts `''`, so a layout or migration that left `''` there would otherwise let anyone
- * confirm the change by sending `''`.
- */
-function hashMatchesRow(row: unknown, paths: IEmailChangeHashVerifyDeps['paths'], submitted: IPreparedToken): boolean {
-	return matchesStoredToken(submitted, readPath(row, paths.hash))
-}
-
-/**
- * Read the pending email-change row addressed by `uEmail` and bundle it into the context the handlers take,
- * or resolve `null` when no account holds that address, or when the address is held by more rows than the
- * hash could be searched through (see below).
- *
- * Every field the handlers read must be listed in the projection. account.email.requestTimes was missing, and
- * because this is a .lean() read the absent key made handleHashMismatch throw 500 on *every* wrong hash: the
- * strike counter never advanced and the owner never got the wrongHash warning.
- *
- * Nothing in the package keeps `newEmailTmp` unique, so more than one account can hold the same pending
- * address (two users asking for the same new address). Reading just the first row meant the second owner's
- * valid link was judged against the first one's hash, counted as a wrong hash against the first row and
- * mailed a warning to it, and could never confirm. So the candidates are read and the one whose stored hash
- * matches the submitted one is the row the context is built on; when none matches the first in `_id` order is
- * used, so a wrong hash still strikes a real row and warns its owner as before. The hash stays out of the query: a
- * filter on it would be a non-constant-time compare, and a wrong hash would match no row and strike nobody.
- *
- * The read is capped at `MAX_PENDING_ROWS` and carries no sort. `UserBase` has no index on the field behind
- * `paths.newEmailTmp`, so the read is a collection scan, and a `.sort({ _id: 1 })` on top of it makes the planner walk
- * the `_id` index and fetch every document, which is slower than the scan itself on a route an anonymous caller can
- * hit. The scan costs what the old `findOne` cost for an address nobody holds; for a pending address it no longer
- * stops at the first match, because it looks for up to 101 rows. Only an index on that field removes the scan.
- * The at most 101 rows read are put in `_id` order here instead (`compareById`), so the row struck when no hash
- * matches, and the row confirmed when two rows hold the same hash, never depend on the server's natural order. Up to
- * the cap every row that holds the address is read and compared; only past the cap does the server's order decide
- * which of them are examined.
- *
- * A cap is what an attacker with many accounts can aim at: if the cap were a silent cut, enough squatters on
- * one address would push the real owner's row past it and hide it from its own valid hash. So past the cap the
- * outcome is loud and fails closed. More than the cap is reported to Sentry with a fixed text (no address), and
- * then a hash that matches none of the examined rows is judged against no row at all: nothing is struck, nobody
- * is mailed, nothing is confirmed, the answer is `null`. A hash that does match an examined row is still
- * honoured, since the hash proves its owner. Striking the first row instead would let the squatters' own rows
- * absorb the strikes of a victim whose row sits past the cap.
- *
- * The submitted hash is hashed once (`prepareToken`), however many rows are compared: it is the requester's
- * to size (`hash: String!` has no length cap), so hashing it again for each row would make one anonymous
- * request cost up to 100 times the hashing a single row costs. Each stored value is digested per compare, and
- * those are database values, not request data. A `hash` that is not a string matches no row and is hashed not at
- * all: like the activation guard and the reset check, this reader answers it as a wrong hash.
+ * The read itself, with its cap, its Sentry signal past the cap and the owner's link winning over it, is `findPendingChangeRow`
+ * (`./findPendingChangeRow.mts`): see there for the reasoning. Moved out of this file to keep it inside the FTA score target.
  */
 export async function loadVerifyContext(
 	deps: IEmailChangeHashVerifyDeps,
@@ -98,42 +40,19 @@ export async function loadVerifyContext(
 	uEmail: string,
 	hash: string
 ): Promise<IVerifyContext | null> {
-	const { paths } = deps
+	const found = await findPendingChangeRow(deps, uEmail, hash)
 
-	// Field name comes from the factory `paths` argument the consuming developer supplies at startup, never from request data.
-	// nosemgrep: koa-utils.nosql-injection.dynamic-filter-key
-	const rows: unknown[] = await deps.model
-		.find({ [paths.newEmailTmp]: uEmail })
-		.select(buildProjection([paths.hash, paths.dateLastReq, paths.requestTimes, paths.deleted, paths.disabled]))
-		.limit(MAX_PENDING_ROWS + 1)
-		.lean()
-
-	const overCap = rows.length > MAX_PENDING_ROWS
-	if (overCap) {
-		Sentry.captureMessage(POLLUTED_MESSAGE, 'warning')
-	}
-
-	// A `hash` that is not a string (a consumer's direct call; GraphQL types it `String!`) is a wrong hash: no row matches it,
-	// so `handleHashMismatch` strikes and mails as it did before tokens were stored as digests, not the TypeError
-	// `prepareToken` throws for it (a 500 for a caller who sent a wrong hash).
-	const submitted = typeof hash === 'string' ? prepareToken(hash) : undefined
-	const examined = rows.toSorted(compareById).slice(0, MAX_PENDING_ROWS)
-	const matching = submitted === undefined ? undefined : examined.find((row) => hashMatchesRow(row, paths, submitted))
-
-	// Past the cap a miss is not proof that the hash is wrong: the row it belongs to may be one not examined.
-	const user = matching ?? (overCap ? undefined : examined[0])
-
-	if (user === undefined) {
+	if (found === null) {
 		return null
 	}
 
 	return {
 		deps,
-		user,
-		uId: readPath(user, '_id') as Types.ObjectId,
+		user: found.row,
+		uId: readPath(found.row, '_id') as Types.ObjectId,
 		uEmail,
 		mailer,
-		hashMatches: matching !== undefined
+		hashMatches: found.hashMatches
 	}
 }
 
@@ -141,11 +60,13 @@ export async function loadVerifyContext(
  * The submitted hash does not match the stored one: count the attempt and warn the account owner.
  * Moved out of `emailChangeHashVerify.mts` to keep that file inside the FTA score target.
  *
- * The warning carries the strike this attempt makes (`requestTimes + 1`, as `handleIfHashBad` does), and is
- * detached (`notify`): a failing or throwing mailer is reported to Sentry, never an unhandled rejection that
- * ends the process. Past 5 strikes no warning is sent at all, because `wrongHashMessage` refuses a count over 5
- * by throwing; this flow has no lockout, so the counter keeps climbing while the hash stays guessable only in
- * theory (50 random characters), and the owner has already been told five times.
+ * The warning is the optional `wrongHashNotice` of the mailer, which counts nothing down: this flow has no lockout, so a text
+ * that promised "attempts remaining" would be false. A mailer without that member gets the older `wrongHash(email, strike)`, with
+ * the strike this attempt makes (`requestTimes + 1`, as `handleIfHashBad` does). The mail is detached (`notify`): a failing or
+ * throwing mailer is reported to Sentry, never an unhandled rejection that ends the process. Past 5 strikes no warning is sent at
+ * all (`MAX_WRONG_HASH_MAILS`; the older template refuses a count over 5 by throwing): the counter keeps climbing, the hash stays
+ * guessable only in theory (250 random bits), and the owner has already been told five times. No strike limit disposes of or
+ * cancels the pending change, which would only let anybody cancel it.
  */
 export async function handleHashMismatch(ctx: IVerifyContext) {
 	// hash failed
@@ -159,7 +80,8 @@ export async function handleHashMismatch(ctx: IVerifyContext) {
 
 	const strike = requestTimes + 1
 	if (strike <= MAX_WRONG_HASH_MAILS) {
-		notify(() => ctx.mailer.wrongHash(ctx.uEmail, strike))
+		const wrongHashNotice = optionalNotice(ctx.mailer, (m) => m.wrongHashNotice)
+		notify(() => (wrongHashNotice === undefined ? ctx.mailer.wrongHash(ctx.uEmail, strike) : wrongHashNotice(ctx.uEmail)))
 	}
 	return false
 }
@@ -168,6 +90,12 @@ export async function handleHashMismatch(ctx: IVerifyContext) {
  * The submitted hash matches: enforce the freshness/account guards and, if the target email is still
  * free, accept it. Moved out of `emailChangeHashVerify.mts` to keep that file inside the FTA score target.
  * The two notifications are detached (`notify`), so a failing mailer cannot leave an unhandled rejection.
+ *
+ * A link older than 3 days is answered with the optional `emailChangeRequestTooOld` notice, which speaks of the change of address
+ * and never of the activation link or of registering again; a mailer without that member gets `hashReqTooOld`. The address-free
+ * check and the write are two operations, so two pending changes for one address can both pass the check; the unique index on
+ * the login address (declared by `UserBase`, when the server could build it) makes the second write fail with a duplicate key,
+ * which is answered `false`, the same as the sequential "address taken" answer. Any other error of the write goes on to the caller.
  */
 export async function handleValidHash(ctx: IVerifyContext) {
 	const { deps, user, uId, uEmail, mailer } = ctx
@@ -187,7 +115,8 @@ export async function handleValidHash(ctx: IVerifyContext) {
 	if (StrLibObj.isoToTimestamp(day3ago) > StrLibObj.isoToTimestamp(dateLastReq)) {
 		// dateLastReq too old then 3 days
 
-		notify(() => mailer.hashReqTooOld(uEmail))
+		const tooOld = optionalNotice(mailer, (m) => m.emailChangeRequestTooOld)
+		notify(() => (tooOld === undefined ? mailer.hashReqTooOld(uEmail) : tooOld(uEmail)))
 		return false
 	}
 
@@ -213,6 +142,14 @@ export async function handleValidHash(ctx: IVerifyContext) {
 	}
 
 	// accept new email
-	await deps.confirmNewEmail(uId, uEmail)
+	try {
+		await deps.confirmNewEmail(uId, uEmail)
+	} catch (e: unknown) {
+		// The unique index on the login address refused the write: another account took the address between the check and the write.
+		if (isDuplicateKeyError(e)) {
+			return false
+		}
+		throw e
+	}
 	return true
 }

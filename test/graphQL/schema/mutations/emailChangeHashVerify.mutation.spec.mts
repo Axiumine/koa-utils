@@ -66,6 +66,7 @@ describe('emailChangeHashVerify — mutation guards', () => {
 		const result = await mutation.resolve(null, { email: 'new@test.com', hash: 'correctHash' })
 
 		expect(result).to.equal(true)
+		expect(mailer.emailChangeRequestTooOld.called).to.equal(false)
 		expect(mailer.hashReqTooOld.called).to.equal(false)
 		expect(confirmNewEmail.calledOnce).to.equal(true)
 	})
@@ -79,7 +80,9 @@ describe('emailChangeHashVerify — mutation guards', () => {
 		await flushDetached()
 
 		expect(result).to.equal(false)
-		expect(mailer.hashReqTooOld.calledOnceWithExactly('new@test.com')).to.equal(true)
+		// email-change notice, not the activation one (5.4): the old method is only the fallback of a mailer without it
+		expect(mailer.emailChangeRequestTooOld.calledOnceWithExactly('new@test.com')).to.equal(true)
+		expect(mailer.hashReqTooOld.called).to.equal(false)
 		expect(confirmNewEmail.called).to.equal(false)
 	})
 })

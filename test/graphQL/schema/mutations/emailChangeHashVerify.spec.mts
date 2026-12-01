@@ -5,14 +5,15 @@
  * - email empty / > 255 chars → 400 before any DB call (checkEmailLen); padded + mixed case → normalised
  * - user === null (email not found) → return false
  * - hash match + dateLastReq undefined → throw 500
- * - hash match + link too old (> 3 days) → return false, mail hashReqTooOld
+ * - hash match + link too old (> 3 days) → return false, mail emailChangeRequestTooOld (mailer w/o it → hashReqTooOld)
  * - hash match + link fresh + account.deleted → return false
  * - hash match + link fresh + account.disabled → return false, mail accountDisabled
  * - hash match + link fresh + valid + qty > 0 (email taken) → return false
  * - hash match + link fresh + valid + qty = 0 → confirmNewEmail → return true
+ * - confirmNewEmail duplicate key (unique index on login.email) → return false, other error → rethrown as is
  * - hash mismatch + requestTimes undefined → throw 500
- * - hash mismatch + requestTimes defined → incReqTimes + mail wrongHash(requestTimes + 1) → return false
- * - strike > 5 → no wrongHash mail (builder throw past 5)
+ * - hash mismatch + requestTimes defined → incReqTimes + mail wrongHashNotice(email), no count (mailer w/o it → wrongHash(email, requestTimes + 1)) → return false
+ * - strike > 5 → no wrong-hash mail (older builder throw past 5)
  * - sent hash not a string (direct call) → wrong hash, 1 strike + 1 mail, false, no TypeError
  * - stored hash '' → never match, even for sent ''
  * - stored = digest (new rows) or raw 50 chars (rows before upgrade) → right token matches; other shape → never matches
@@ -20,7 +21,9 @@
  * - several rows share newEmailTmp → row whose stored hash match is the one confirmed; none match → first struck
  * - read has NO sort (index walk costs more than scan), cap 100 examined (101 read), rows put in _id order in memory
  * - at cap → as before; past cap → Sentry (fixed text), a miss strikes nobody
- * - mailer reject / sync throw (wrongHash, hashReqTooOld, accountDisabled) → still false, Sentry, no unhandledRejection
+ * - past cap, owner row not examined → 2nd read by address + digest of token (3rd by raw text only for 50 chars [0-9a-v]),
+ *   row judged by matchesStoredToken, then normal valid-hash path; planted digest sent as token → false; db lie → refused
+ * - mailer reject / sync throw (wrongHashNotice, emailChangeRequestTooOld, older pair, accountDisabled) → still false, Sentry, no unhandledRejection
  * - projection cover every field resolve() read (regression: requestTimes was missing)
  *
  * emailChangeHashVerify use NO mongoose.startSession — direct model calls.
@@ -35,11 +38,11 @@ import { UserBase } from '@models/MongoDB/UserBase.mjs'
 import { SocketLabsLib } from '@email/SocketLabsLib.mjs'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import { Types } from 'mongoose'
+import mongoose, { Types } from 'mongoose'
 
 import { expectGraphQLErrorAsync } from '../../../helpers/assertGraphQLError.mjs'
 import { probeDigestInputs } from '../../../helpers/digestInputProbe.mjs'
-import { fakeVerifyEmailMailer } from '../../../helpers/fakeVerifyEmailMailer.mjs'
+import { fakeLegacyVerifyEmailMailer, fakeVerifyEmailMailer } from '../../../helpers/fakeVerifyEmailMailer.mjs'
 import { flushDetached } from '../../../helpers/flushDetached.mjs'
 import { probeSentry } from '../../../helpers/sentryProbe.mjs'
 import { STORED_A, STORED_B, TOKEN_A, TOKEN_B } from '../../../helpers/tokenFixtures.mjs'
@@ -140,9 +143,13 @@ describe('emailChangeHashVerify — resolve', () => {
 	let findStub: sinon.SinonStub
 	let countDocumentsStub: sinon.SinonStub
 	let updateOneStub: sinon.SinonStub
+	// stubs on SocketLabsLib.prototype: what the default mailer reaches. It has the optional notices → old `wrongHash` /
+	// `hashReqTooOld` stubs stay as "never called" witnesses.
 	let hashReqTooOldStub: sinon.SinonStub
 	let accountDisabledStub: sinon.SinonStub
 	let wrongHashStub: sinon.SinonStub
+	let wrongHashNoticeStub: sinon.SinonStub
+	let tooOldNoticeStub: sinon.SinonStub
 
 	beforeEach(() => {
 		selectedFields = ''
@@ -154,6 +161,8 @@ describe('emailChangeHashVerify — resolve', () => {
 		hashReqTooOldStub = sinon.stub(SocketLabsLib.prototype, 'hashReqTooOld').resolves()
 		accountDisabledStub = sinon.stub(SocketLabsLib.prototype, 'accountDisabled').resolves()
 		wrongHashStub = sinon.stub(SocketLabsLib.prototype, 'wrongHash').resolves()
+		wrongHashNoticeStub = sinon.stub(SocketLabsLib.prototype, 'wrongHashNotice').resolves()
+		tooOldNoticeStub = sinon.stub(SocketLabsLib.prototype, 'emailChangeRequestTooOld').resolves()
 	})
 
 	afterEach(() => {
@@ -189,7 +198,7 @@ describe('emailChangeHashVerify — resolve', () => {
 		)
 	})
 
-	it('hash matches + link too old (> 3 days) → returns false and sends hashReqTooOld', async () => {
+	it('hash matches + link too old (> 3 days) → returns false and sends the email-change notice, not hashReqTooOld', async () => {
 		// 4 days ago — must be a Date object (isoToTimestamp calls .getTime())
 		const fourDaysAgo = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000)
 		findStub.returns(makeFindOneChain(fakeUser({ hash: 'correctHash', dateLastReq: fourDaysAgo })))
@@ -198,7 +207,9 @@ describe('emailChangeHashVerify — resolve', () => {
 		await flushDetached()
 
 		expect(result).to.equal(false)
-		expect(hashReqTooOldStub.calledOnce).to.equal(true)
+		expect(tooOldNoticeStub.calledOnceWithExactly('u@test.com')).to.equal(true)
+		// that text speaks of an activation link and of registering again: wrong for an email change
+		expect(hashReqTooOldStub.called).to.equal(false)
 	})
 
 	it('hash matches + fresh link + account.deleted → returns false', async () => {
@@ -241,6 +252,66 @@ describe('emailChangeHashVerify — resolve', () => {
 		expect(updateOneStub.calledOnce).to.equal(true)
 	})
 
+	// The "address free" check and the write are two operations: two pending changes for one address can both pass the check.
+	// The unique index on `login.email` (declared by `UserBase`) makes the second write fail with E11000. Answer = the
+	// sequential "address taken" answer. Anything else the write throws is not hidden.
+	describe('the write is refused by the unique index on the login address', () => {
+		const boundTo = (confirmNewEmail: sinon.SinonStub, mailer = fakeVerifyEmailMailer()) =>
+			createEmailChangeHashVerifyMutation({
+				model: UserBase as never,
+				paths: DEFAULT_VERIFY_EMAIL_PATHS,
+				confirmNewEmail: confirmNewEmail as never,
+				incReqTimes: sinon.stub().resolves() as never,
+				mailer
+			})
+
+		for (const [label, error] of [
+			['errorResponse.code', { errorResponse: { code: 11000 }, message: 'E11000 duplicate key error' }],
+			['parent.errorResponse.code', { parent: { errorResponse: { code: 11000 } }, message: 'E11000 duplicate key error' }]
+		] as const) {
+			it(`a duplicate key (${label} 11000) → false, nothing struck or mailed, nothing reported`, async () => {
+				const mailer = fakeVerifyEmailMailer()
+				const confirmNewEmail = sinon.stub().rejects(error)
+				findStub.returns(makeFindOneChain(fakeUser({ hash: 'correctHash' })))
+				countDocumentsStub.returns(makeCountQuery(0))
+
+				let result: unknown
+				const events = await probeSentry(async () => {
+					result = await boundTo(confirmNewEmail, mailer).resolve(null, { email: 'dup@test.com', hash: 'correctHash' })
+					await flushDetached()
+				})
+
+				expect(result).to.equal(false)
+				expect(confirmNewEmail.calledOnce).to.equal(true)
+				expect(updateOneStub.called).to.equal(false) // no strike
+				expect(events).to.deep.equal([])
+				for (const method of Object.values(mailer)) expect((method as sinon.SinonStub).called).to.equal(false)
+			})
+		}
+
+		for (const [label, error] of [
+			['a plain Error', new Error('connection reset')],
+			['another server error code (91)', Object.assign(new Error('shutdown in progress'), { errorResponse: { code: 91 } })],
+			['a value that is not an Error', 'boom']
+		] as const) {
+			it(`${label} is not hidden: the call rejects with that very value`, async () => {
+				// callsFake, not rejects(error): sinon turn a string into an Error named by it, and the spec pin the very value
+				const confirmNewEmail = sinon.stub().callsFake(() => Promise.reject(error))
+				findStub.returns(makeFindOneChain(fakeUser({ hash: 'correctHash' })))
+				countDocumentsStub.returns(makeCountQuery(0))
+
+				let thrown: unknown
+				try {
+					await boundTo(confirmNewEmail).resolve(null, { email: 'dup@test.com', hash: 'correctHash' })
+				} catch (e) {
+					thrown = e
+				}
+
+				expect(thrown).to.equal(error)
+			})
+		}
+	})
+
 	// -------------------------------------------------------------------------
 	// hash mismatch
 	// -------------------------------------------------------------------------
@@ -257,7 +328,7 @@ describe('emailChangeHashVerify — resolve', () => {
 		)
 	})
 
-	it('hash mismatch + requestTimes defined → incReqTimes + sends wrongHash with the strike this attempt makes → returns false', async () => {
+	it('hash mismatch + requestTimes defined → incReqTimes + sends the wrong-hash notice with no count → returns false', async () => {
 		findStub.returns(makeFindOneChain(fakeUser({ hash: 'differentHash', requestTimes: 2 })))
 
 		const result = await emailChangeHashVerify.resolve(null, { email: 'u@test.com', hash: 'wrongHash' })
@@ -265,9 +336,9 @@ describe('emailChangeHashVerify — resolve', () => {
 
 		expect(result).to.equal(false)
 		expect(updateOneStub.calledOnce).to.equal(true) // incReqTimes
-		expect(wrongHashStub.calledOnce).to.equal(true)
-		// stored counter 2 + this attempt = strike 3, same figure handleIfHashBad mail (requestTimes + 1)
-		expect(wrongHashStub.firstCall.args[1]).to.equal(3)
+		// the address only: this flow locks nothing, so no "attempts remaining" figure goes out
+		expect(wrongHashNoticeStub.calledOnceWithExactly('u@test.com')).to.equal(true)
+		expect(wrongHashStub.called).to.equal(false)
 	})
 
 	it('near-miss hash (prefix, longer, empty) → strike path like any wrong hash, never confirms', async () => {
@@ -275,14 +346,14 @@ describe('emailChangeHashVerify — resolve', () => {
 		// Own address per iteration: default mailer debounce per address + template, process-wide.
 		// last: stored digest itself, off DB copy
 		for (const [i, sent] of ['differentHas', 'differentHash!', '', tokenDigest('differentHash')].entries()) {
-			wrongHashStub.resetHistory()
+			wrongHashNoticeStub.resetHistory()
 			findStub.returns(makeFindOneChain(fakeUser({ hash: 'differentHash', requestTimes: 2 })))
 
 			const result = await emailChangeHashVerify.resolve(null, { email: `near-miss-${i}@test.com`, hash: sent })
 			await flushDetached()
 
 			expect(result, sent).to.equal(false)
-			expect(wrongHashStub.calledOnce, sent).to.equal(true)
+			expect(wrongHashNoticeStub.calledOnce, sent).to.equal(true)
 		}
 		expect(countDocumentsStub.called, 'confirm path never reached').to.equal(false)
 	})
@@ -293,7 +364,7 @@ describe('emailChangeHashVerify — resolve', () => {
 		const sentValues: unknown[] = [undefined, 42, { toString: () => TOKEN_A }, Buffer.from(TOKEN_A)]
 		for (const [i, sent] of sentValues.entries()) {
 			updateOneStub.resetHistory()
-			wrongHashStub.resetHistory()
+			wrongHashNoticeStub.resetHistory()
 			findStub.returns(makeFindOneChain(fakeUser({ hash: TOKEN_A, requestTimes: 2 })))
 
 			const result = await emailChangeHashVerify.resolve(null, { email: `non-string-${i}@test.com`, hash: sent as string })
@@ -301,8 +372,7 @@ describe('emailChangeHashVerify — resolve', () => {
 
 			expect(result, String(i)).to.equal(false)
 			expect(updateOneStub.calledOnce, `strike ${i}`).to.equal(true)
-			expect(wrongHashStub.calledOnce, `mail ${i}`).to.equal(true)
-			expect(wrongHashStub.firstCall.args[1], `strike figure ${i}`).to.equal(3)
+			expect(wrongHashNoticeStub.calledOnceWithExactly(`non-string-${i}@test.com`), `mail ${i}`).to.equal(true)
 		}
 		expect(countDocumentsStub.called, 'confirm path never reached').to.equal(false)
 	})
@@ -316,7 +386,7 @@ describe('emailChangeHashVerify — resolve', () => {
 		await flushDetached()
 
 		expect(result).to.equal(false)
-		expect(wrongHashStub.calledOnce).to.equal(true)
+		expect(wrongHashNoticeStub.calledOnce).to.equal(true)
 	})
 
 	// -------------------------------------------------------------------------
@@ -343,7 +413,7 @@ describe('emailChangeHashVerify — resolve', () => {
 			findStub.returns(makeFindOneChain(fakeUser({ stored: TOKEN_A, requestTimes: 2 })))
 			expect(await emailChangeHashVerify.resolve(null, { email: 'legacy-row-2@test.com', hash: TOKEN_B })).to.equal(false)
 			await flushDetached()
-			expect(wrongHashStub.calledOnce).to.equal(true)
+			expect(wrongHashNoticeStub.calledOnce).to.equal(true)
 		})
 
 		// digest read off DB copy, submitted as token → raw compare would confirm change
@@ -354,7 +424,7 @@ describe('emailChangeHashVerify — resolve', () => {
 			await flushDetached()
 
 			expect(result).to.equal(false)
-			expect(wrongHashStub.calledOnce).to.equal(true)
+			expect(wrongHashNoticeStub.calledOnce).to.equal(true)
 			expect(countDocumentsStub.called).to.equal(false)
 		})
 
@@ -424,7 +494,7 @@ describe('emailChangeHashVerify — resolve', () => {
 
 		expect(result).to.equal(false)
 		expectOneDigestCompare(probe)
-		expect(wrongHashStub.calledOnce).to.equal(true)
+		expect(wrongHashNoticeStub.calledOnce).to.equal(true)
 	})
 
 	it('constant-time compare: forced "equal" verdict confirms the change on a different hash, via 2 digests', async () => {
@@ -437,7 +507,7 @@ describe('emailChangeHashVerify — resolve', () => {
 
 		expect(result).to.equal(true)
 		expectOneDigestCompare(probe)
-		expect(wrongHashStub.called).to.equal(false)
+		expect(wrongHashNoticeStub.called).to.equal(false)
 	})
 
 	it('constant-time compare: forced "different" verdict strikes the identical hash', async () => {
@@ -449,7 +519,7 @@ describe('emailChangeHashVerify — resolve', () => {
 
 		expect(result).to.equal(false)
 		expectOneDigestCompare(probe)
-		expect(wrongHashStub.calledOnce).to.equal(true)
+		expect(wrongHashNoticeStub.calledOnce).to.equal(true)
 		expect(countDocumentsStub.called).to.equal(false)
 	})
 
@@ -460,7 +530,7 @@ describe('emailChangeHashVerify — resolve', () => {
 	// safeEqualSecret('', '') is true and the GraphQL `hash: String!` arg accept ''. Layout / migration storing ''
 	// → anyone confirm the email change by sending ''. Empty stored hash = no secret = mismatch.
 	describe('SECURITY: stored hash is empty', () => {
-		it('sent "" does not confirm the change: strike + wrongHash, never confirmNewEmail', async () => {
+		it('sent "" does not confirm the change: strike + wrong-hash notice, never confirmNewEmail', async () => {
 			findStub.returns(makeFindOneChain(fakeUser({ stored: '', requestTimes: 2 })))
 			countDocumentsStub.returns(makeCountQuery(0))
 
@@ -470,7 +540,7 @@ describe('emailChangeHashVerify — resolve', () => {
 			expect(result).to.equal(false)
 			expect(updateOneStub.calledOnce).to.equal(true) // incReqTimes only
 			expect(updateOneStub.firstCall.args[1]).to.deep.equal({ $inc: { 'account.email.requestTimes': 1 } })
-			expect(wrongHashStub.calledOnce).to.equal(true)
+			expect(wrongHashNoticeStub.calledOnce).to.equal(true)
 			expect(countDocumentsStub.called).to.equal(false)
 		})
 
@@ -564,7 +634,7 @@ describe('emailChangeHashVerify — resolve', () => {
 			expect(result).to.equal(true)
 			expect(confirmNewEmail.calledOnceWithExactly(owner._id, 'y@x.com')).to.equal(true)
 			expect(incReqTimes.called).to.equal(false)
-			expect(mailer.wrongHash.called).to.equal(false)
+			expect(mailer.wrongHashNotice.called).to.equal(false)
 		})
 
 		it('the freshness and account checks run on the matched row, not on the first one', async () => {
@@ -608,7 +678,7 @@ describe('emailChangeHashVerify — resolve', () => {
 
 			expect(result).to.equal(false)
 			expect(incReqTimes.calledOnceWithExactly(squatter._id)).to.equal(true)
-			expect(mailer.wrongHash.calledOnceWithExactly('y@x.com', 2)).to.equal(true)
+			expect(mailer.wrongHashNotice.calledOnceWithExactly('y@x.com')).to.equal(true)
 		})
 
 		it('reads the candidates with no sort, one past the cap of 100, and keeps the hash out of the query', async () => {
@@ -661,7 +731,7 @@ describe('emailChangeHashVerify — resolve', () => {
 
 			expect(result).to.equal(false)
 			expect(incReqTimes.calledOnceWithExactly(rows[1]?._id)).to.equal(true)
-			expect(mailer.wrongHash.calledOnceWithExactly('y@x.com', 2)).to.equal(true)
+			expect(mailer.wrongHashNotice.calledOnceWithExactly('y@x.com')).to.equal(true)
 		})
 
 		it('every candidate is compared in constant time (one digest compare per row until one matches)', async () => {
@@ -698,6 +768,19 @@ describe('emailChangeHashVerify — resolve', () => {
 			)
 		}
 
+		/**
+		 * `find` the way the server answers it: the address filter hands back every row, in the order given (server natural order);
+		 * a filter that also names the token slot keeps the rows whose stored text is exactly that value. `makeFindChain` caps by `.limit`.
+		 */
+		function serverFind(rows: unknown[]) {
+			return (filter: Record<string, unknown>) => {
+				const wanted = filter[DEFAULT_VERIFY_EMAIL_PATHS.hash]
+				return makeFindChain(
+					wanted === undefined ? rows : rows.filter((row) => (row as ReturnType<typeof fakeUser>).account.email.hash === wanted)
+				)
+			}
+		}
+
 		function bind(rows: unknown[], mailer = fakeVerifyEmailMailer()) {
 			const confirmNewEmail = sinon.stub().resolves()
 			const incReqTimes = sinon.stub().resolves()
@@ -708,7 +791,7 @@ describe('emailChangeHashVerify — resolve', () => {
 				incReqTimes: incReqTimes as never,
 				mailer
 			})
-			findStub.returns(makeFindChain(rows))
+			findStub.callsFake(serverFind(rows))
 			countDocumentsStub.returns(makeCountQuery(0))
 			return { mutation, confirmNewEmail, incReqTimes, mailer }
 		}
@@ -742,7 +825,7 @@ describe('emailChangeHashVerify — resolve', () => {
 
 			expect(result).to.equal(false)
 			expect(incReqTimes.calledOnceWithExactly(rows[0]?._id)).to.equal(true)
-			expect(mailer.wrongHash.calledOnceWithExactly('y@x.com', 2)).to.equal(true)
+			expect(mailer.wrongHashNotice.calledOnceWithExactly('y@x.com')).to.equal(true)
 			expect(events).to.deep.equal([])
 		})
 
@@ -758,17 +841,18 @@ describe('emailChangeHashVerify — resolve', () => {
 			expect(events).to.deep.equal([{ message: POLLUTED, level: 'warning', exceptionMessage: undefined }])
 		})
 
-		// server hand back rows high _id first, 101 read, none sorted by it → resolver sort, left out = highest _id
-		it('101 rows handed back in reverse, the owner has the highest _id → left out, false, nothing struck, mailed or confirmed', async () => {
+		// server hand back rows high _id first, 101 read, none sorted by it → resolver sort, left out = highest _id.
+		// The owner's row is the one left out → found by the second read, by the digest of its token.
+		it('101 rows handed back in reverse, the owner has the highest _id (left out of the 100 examined) → found by its token, confirmed, still reported', async () => {
 			const rows = crowd(101, 100)
 			const { mutation, confirmNewEmail, incReqTimes, mailer } = bind(rows.toReversed())
 
 			const { result, events } = await run(mutation, 'ownerHash')
 
-			expect(result).to.equal(false)
-			expect(confirmNewEmail.called).to.equal(false)
+			expect(result).to.equal(true)
+			expect(confirmNewEmail.calledOnceWithExactly(rows[100]?._id, 'y@x.com')).to.equal(true)
 			expect(incReqTimes.called).to.equal(false)
-			expect(mailer.wrongHash.called).to.equal(false)
+			expect(mailer.wrongHashNotice.called).to.equal(false)
 			expect(events).to.deep.equal([{ message: POLLUTED, level: 'warning', exceptionMessage: undefined }])
 		})
 
@@ -784,18 +868,219 @@ describe('emailChangeHashVerify — resolve', () => {
 			expect(events).to.deep.equal([{ message: POLLUTED, level: 'warning', exceptionMessage: undefined }])
 		})
 
-		it('101 rows, the owner is the 101st (never examined) → false, nothing struck, mailed or confirmed, reported without the address', async () => {
+		it('101 rows, the owner is the 101st (never examined) → confirmed through the second read, reported without the address', async () => {
 			const rows = crowd(101, 100)
 			const { mutation, confirmNewEmail, incReqTimes, mailer } = bind(rows)
 
 			const { result, events } = await run(mutation, 'ownerHash')
 
-			expect(result).to.equal(false)
-			expect(confirmNewEmail.called).to.equal(false)
+			expect(result).to.equal(true)
+			expect(confirmNewEmail.calledOnceWithExactly(rows[100]?._id, 'y@x.com')).to.equal(true)
 			expect(incReqTimes.called).to.equal(false)
-			expect(mailer.wrongHash.called).to.equal(false)
+			expect(mailer.wrongHashNotice.called).to.equal(false)
 			expect(events).to.deep.equal([{ message: POLLUTED, level: 'warning', exceptionMessage: undefined }])
 			expect(POLLUTED).to.not.contain('x.com')
+		})
+
+		it('the second read asks for the address and the digest of the submitted token, with the same projection and cap, and no sort', async () => {
+			const { mutation } = bind(crowd(101, 100))
+
+			await run(mutation, 'ownerHash')
+
+			expect(findStub.args.map((call) => call[0] as unknown)).to.deep.equal([
+				{ [DEFAULT_VERIFY_EMAIL_PATHS.newEmailTmp]: 'y@x.com' },
+				{ [DEFAULT_VERIFY_EMAIL_PATHS.newEmailTmp]: 'y@x.com', [DEFAULT_VERIFY_EMAIL_PATHS.hash]: tokenDigest('ownerHash') }
+			])
+			expect(limitUsed).to.equal(100)
+			expect(sortCalls).to.deep.equal([])
+			for (const field of ['_id', 'account.email.hash', 'account.email.dateLastReq', 'account.email.requestTimes', 'account.deleted', 'account.disabled']) {
+				expect(selectedFields.split(/\s+/), field).to.include(field)
+			}
+		})
+
+		// no operator in either filter → `mongoose.sanitizeFilter` leaves them as they are, so the reads work on a connection that turns it on
+		it('neither filter holds an operator: mongoose.sanitizeFilter leaves both unchanged', async () => {
+			const { mutation } = bind(crowd(101, 100))
+
+			await run(mutation, 'ownerHash')
+			await run(bind(crowd(101, 100)).mutation, TOKEN_A)
+
+			expect(findStub.args.length).to.equal(5)
+			for (const [filter] of findStub.args as Array<[Record<string, unknown>]>) {
+				expect(mongoose.sanitizeFilter(structuredClone(filter))).to.deep.equal(filter)
+			}
+		})
+
+		describe('SECURITY: the owner of the link wins over the cap, nobody else does', () => {
+			// owner row stores `stored` verbatim, 101st by _id; 100 squatters before it
+			const ownerOver = (stored: string) =>
+				Array.from({ length: 101 }, (_, i) =>
+					withId(i === 100 ? fakeUser({ stored }) : fakeUser({ hash: `squatterHash${i}` }), i + 1)
+				)
+
+			it('a token minted by the package (stored digest): confirmed, one extra read, no raw read', async () => {
+				const rows = ownerOver(STORED_A)
+				const { mutation, confirmNewEmail, incReqTimes } = bind(rows)
+
+				const { result } = await run(mutation, TOKEN_A)
+
+				expect(result).to.equal(true)
+				expect(confirmNewEmail.calledOnceWithExactly(rows[100]?._id, 'y@x.com')).to.equal(true)
+				expect(incReqTimes.called).to.equal(false)
+				expect(findStub.callCount).to.equal(2)
+			})
+
+			it('a token from before the upgrade (stored raw, 50 characters of [0-9a-v]): confirmed by the third read, the raw one', async () => {
+				const rows = ownerOver(TOKEN_A)
+				const { mutation, confirmNewEmail } = bind(rows)
+
+				const { result } = await run(mutation, TOKEN_A)
+
+				expect(result).to.equal(true)
+				expect(confirmNewEmail.calledOnceWithExactly(rows[100]?._id, 'y@x.com')).to.equal(true)
+				expect(findStub.args.map((call) => call[0] as unknown)).to.deep.equal([
+					{ [DEFAULT_VERIFY_EMAIL_PATHS.newEmailTmp]: 'y@x.com' },
+					{ [DEFAULT_VERIFY_EMAIL_PATHS.newEmailTmp]: 'y@x.com', [DEFAULT_VERIFY_EMAIL_PATHS.hash]: STORED_A },
+					{ [DEFAULT_VERIFY_EMAIL_PATHS.newEmailTmp]: 'y@x.com', [DEFAULT_VERIFY_EMAIL_PATHS.hash]: TOKEN_A }
+				])
+			})
+
+			it('a digest planted over the cap, submitted as the token: false, nothing struck, mailed or confirmed, never put in a filter as it stands', async () => {
+				const rows = ownerOver(STORED_A)
+				const { mutation, confirmNewEmail, incReqTimes, mailer } = bind(rows)
+
+				const { result, events } = await run(mutation, STORED_A)
+
+				expect(result).to.equal(false)
+				expect(confirmNewEmail.called).to.equal(false)
+				expect(incReqTimes.called).to.equal(false)
+				expect(mailer.wrongHashNotice.called).to.equal(false)
+				expect(events.map((e) => e.message)).to.deep.equal([POLLUTED])
+				// 43 characters of base64url: not the shape of a raw token, so no read by the raw text, and the one read made asks
+				// for the digest of the digest
+				expect(findStub.args.map((call) => (call[0] as Record<string, unknown>)[DEFAULT_VERIFY_EMAIL_PATHS.hash])).to.deep.equal([
+					undefined,
+					tokenDigest(STORED_A)
+				])
+			})
+
+			it('a wrong 50-character hash over the cap: false, nothing struck or mailed, both reads made', async () => {
+				const { mutation, incReqTimes, mailer } = bind(ownerOver(STORED_A))
+
+				const { result } = await run(mutation, TOKEN_B)
+
+				expect(result).to.equal(false)
+				expect(incReqTimes.called).to.equal(false)
+				expect(mailer.wrongHashNotice.called).to.equal(false)
+				expect(findStub.callCount).to.equal(3)
+			})
+
+			it('exactly 100 rows and a wrong hash: no second read', async () => {
+				const { mutation } = bind(crowd(100, -1))
+
+				const { result } = await run(mutation, TOKEN_B)
+
+				expect(result).to.equal(false)
+				expect(findStub.callCount).to.equal(1)
+			})
+
+			it('a hash that is not a string over the cap: false, no second read, no TypeError', async () => {
+				const { mutation, incReqTimes } = bind(ownerOver(STORED_A))
+
+				const { result } = await run(mutation, undefined as unknown as string)
+
+				expect(result).to.equal(false)
+				expect(incReqTimes.called).to.equal(false)
+				expect(findStub.callCount).to.equal(1)
+			})
+
+			it('an empty hash never opens the cap, even for a row that stores the digest of ""', async () => {
+				const { mutation, confirmNewEmail, incReqTimes } = bind(ownerOver(tokenDigest('')))
+
+				const { result } = await run(mutation, '')
+
+				expect(result).to.equal(false)
+				expect(confirmNewEmail.called).to.equal(false)
+				expect(incReqTimes.called).to.equal(false)
+			})
+
+			// the database is not trusted: a row it hands back is judged by matchesStoredToken like any other
+			for (const [label, submitted] of [
+				['by the digest', 'ownerHash'],
+				['by the raw text too', TOKEN_B]
+			] as const) {
+				it(`a row the database hands back although its stored token is not the one sent (${label}) is refused`, async () => {
+					const lying = withId(fakeUser({ stored: STORED_A }), 500)
+					const { mutation, confirmNewEmail, incReqTimes, mailer } = bind(crowd(101, -1))
+					findStub.callsFake((filter: Record<string, unknown>) =>
+						makeFindChain(filter[DEFAULT_VERIFY_EMAIL_PATHS.hash] === undefined ? crowd(101, -1) : [lying])
+					)
+
+					const { result } = await run(mutation, submitted)
+
+					expect(result).to.equal(false)
+					expect(confirmNewEmail.called).to.equal(false)
+					expect(incReqTimes.called).to.equal(false)
+					expect(mailer.wrongHashNotice.called).to.equal(false)
+					expect(findStub.callCount).to.equal(submitted === TOKEN_B ? 3 : 2)
+				})
+			}
+
+			it('two rows hold the same token over the cap: the lowest _id is confirmed', async () => {
+				const low = withId(fakeUser({ hash: 'ownerHash' }), 0x800)
+				const high = withId(fakeUser({ hash: 'ownerHash' }), 0x900)
+				const { mutation, confirmNewEmail } = bind(crowd(101, -1))
+				findStub.callsFake((filter: Record<string, unknown>) =>
+					makeFindChain(filter[DEFAULT_VERIFY_EMAIL_PATHS.hash] === undefined ? crowd(101, -1) : [high, low])
+				)
+
+				const { result } = await run(mutation, 'ownerHash')
+
+				expect(result).to.equal(true)
+				expect(confirmNewEmail.calledOnceWithExactly(low._id, 'y@x.com')).to.equal(true)
+			})
+
+			it('the freshness and account checks still run on the row found over the cap', async () => {
+				const rows = crowd(101, 100)
+				const owner = rows[100]
+				if (owner === undefined) throw new Error('crowd has 101 rows')
+				owner.account.disabled = true
+				const { mutation, confirmNewEmail, mailer } = bind(rows)
+
+				const { result } = await run(mutation, 'ownerHash')
+
+				expect(result).to.equal(false)
+				expect(confirmNewEmail.called).to.equal(false)
+				expect(mailer.accountDisabled.calledOnceWithExactly('y@x.com')).to.equal(true)
+			})
+
+			// forced verdicts at the new compare site: 100 examined rows judged "different" first, then the row found over the cap
+			it('constant-time compare over the cap: a forced "equal" verdict on the found row confirms a row the database lied about', async () => {
+				const probe = stubTimingSafeEqual(false)
+				probe.onCall(100).returns(true)
+				const lying = withId(fakeUser({ stored: STORED_B }), 500)
+				const { mutation, confirmNewEmail } = bind(crowd(101, -1))
+				findStub.callsFake((filter: Record<string, unknown>) =>
+					makeFindChain(filter[DEFAULT_VERIFY_EMAIL_PATHS.hash] === undefined ? crowd(101, -1) : [lying])
+				)
+
+				const { result } = await run(mutation, 'ownerHash')
+
+				expect(result).to.equal(true)
+				expect(confirmNewEmail.calledOnceWithExactly(lying._id, 'y@x.com')).to.equal(true)
+				expect(probe.callCount).to.equal(101)
+			})
+
+			it('constant-time compare over the cap: a forced "different" verdict refuses the right owner', async () => {
+				const probe = stubTimingSafeEqual(false)
+				const { mutation, confirmNewEmail } = bind(crowd(101, 100))
+
+				const { result } = await run(mutation, 'ownerHash')
+
+				expect(result).to.equal(false)
+				expect(confirmNewEmail.called).to.equal(false)
+				expect(probe.callCount).to.equal(101)
+			})
 		})
 
 		it('more than 101 rows exist, no match → same: false, no strike on a squatter row, and at most 100 digest compares', async () => {
@@ -807,7 +1092,7 @@ describe('emailChangeHashVerify — resolve', () => {
 
 			expect(result).to.equal(false)
 			expect(incReqTimes.called).to.equal(false)
-			expect(mailer.wrongHash.called).to.equal(false)
+			expect(mailer.wrongHashNotice.called).to.equal(false)
 			expect(events.map((e) => e.message)).to.deep.equal([POLLUTED])
 			// work per anonymous request is bounded by the cap, not by the number of squatters
 			expect(timing.callCount).to.equal(100)
@@ -867,7 +1152,8 @@ describe('emailChangeHashVerify — resolve', () => {
 			expect(await mutationWith(mailer).resolve(null, { email: 'u@test.com', hash: 'wrongHash' })).to.equal(false)
 			await flushDetached()
 
-			expect(mailer.wrongHash.calledOnceWithExactly('u@test.com', 5)).to.equal(true)
+			expect(mailer.wrongHashNotice.calledOnceWithExactly('u@test.com')).to.equal(true)
+			expect(mailer.wrongHash.called).to.equal(false)
 		})
 
 		it('stored counter 5 → strike 6 → no warning is built, answer stays false', async () => {
@@ -877,10 +1163,32 @@ describe('emailChangeHashVerify — resolve', () => {
 			expect(await mutationWith(mailer).resolve(null, { email: 'u@test.com', hash: 'wrongHash' })).to.equal(false)
 			await flushDetached()
 
+			expect(mailer.wrongHashNotice.called).to.equal(false)
 			expect(mailer.wrongHash.called).to.equal(false)
 		})
 
-		it('the real SocketLabs builder past the cap: false, no unhandled rejection, nothing sent', async () => {
+		// a mailer written before `wrongHashNotice` existed: the older method, with the strike figure, under the same cap
+		it('a mailer without wrongHashNotice: stored counter 4 → wrongHash(email, 5) is mailed', async () => {
+			const mailer = fakeLegacyVerifyEmailMailer()
+			findStub.returns(makeFindOneChain(fakeUser({ hash: 'differentHash', requestTimes: 4 })))
+
+			expect(await mutationWith(mailer as never).resolve(null, { email: 'u@test.com', hash: 'wrongHash' })).to.equal(false)
+			await flushDetached()
+
+			expect(mailer.wrongHash.calledOnceWithExactly('u@test.com', 5)).to.equal(true)
+		})
+
+		it('a mailer without wrongHashNotice: stored counter 5 → strike 6 → nothing is mailed', async () => {
+			const mailer = fakeLegacyVerifyEmailMailer()
+			findStub.returns(makeFindOneChain(fakeUser({ hash: 'differentHash', requestTimes: 5 })))
+
+			expect(await mutationWith(mailer as never).resolve(null, { email: 'u@test.com', hash: 'wrongHash' })).to.equal(false)
+			await flushDetached()
+
+			expect(mailer.wrongHash.called).to.equal(false)
+		})
+
+		it('the real SocketLabs builder of a mailer without wrongHashNotice past the cap: false, no unhandled rejection, nothing sent', async () => {
 			// restore real wrongHash → wrongHashMessage(7) throws inside the async method if it is ever reached
 			wrongHashStub.restore()
 			const unhandled: unknown[] = []
@@ -893,7 +1201,7 @@ describe('emailChangeHashVerify — resolve', () => {
 					confirmNewEmail: sinon.stub().resolves() as never,
 					incReqTimes: sinon.stub().resolves() as never,
 					mailer: {
-						...fakeVerifyEmailMailer(),
+						...fakeLegacyVerifyEmailMailer(),
 						wrongHash: (email: string, times: number) => new SocketLabsLib().wrongHash(email, times)
 					}
 				})
@@ -921,36 +1229,45 @@ describe('emailChangeHashVerify — resolve', () => {
 	describe('SECURITY: a failing mailer never escapes', () => {
 		type TFailure = 'rejects' | 'throws'
 
-		const failing = (method: 'wrongHash' | 'hashReqTooOld' | 'accountDisabled', how: TFailure) => {
-			const mailer = fakeVerifyEmailMailer()
+		type TMethod = 'wrongHash' | 'wrongHashNotice' | 'hashReqTooOld' | 'emailChangeRequestTooOld' | 'accountDisabled'
+
+		// `legacy`: a mailer without the optional notices, so the older method is the one called and the one that fails
+		const failing = (method: TMethod, how: TFailure, legacy: boolean) => {
+			const mailer = legacy ? (fakeLegacyVerifyEmailMailer() as ReturnType<typeof fakeVerifyEmailMailer>) : fakeVerifyEmailMailer()
 			const err = new Error(`${method} ${how}`)
 			if (how === 'rejects') mailer[method].rejects(err)
 			else mailer[method].throws(err)
 			return { mailer, err }
 		}
 
+		const tooOldUser = () => fakeUser({ hash: 'correctHash', dateLastReq: new Date(Date.now() - 4 * 24 * 60 * 60 * 1000) })
 		const scenarios = [
 			{
-				method: 'wrongHash',
+				method: 'wrongHashNotice',
+				legacy: false,
 				user: () => fakeUser({ hash: 'differentHash', requestTimes: 2 }),
 				hash: 'wrongHash'
 			},
 			{
-				method: 'hashReqTooOld',
-				user: () => fakeUser({ hash: 'correctHash', dateLastReq: new Date(Date.now() - 4 * 24 * 60 * 60 * 1000) }),
-				hash: 'correctHash'
+				method: 'wrongHash',
+				legacy: true,
+				user: () => fakeUser({ hash: 'differentHash', requestTimes: 2 }),
+				hash: 'wrongHash'
 			},
+			{ method: 'emailChangeRequestTooOld', legacy: false, user: tooOldUser, hash: 'correctHash' },
+			{ method: 'hashReqTooOld', legacy: true, user: tooOldUser, hash: 'correctHash' },
 			{
 				method: 'accountDisabled',
+				legacy: false,
 				user: () => fakeUser({ hash: 'correctHash', disabled: true }),
 				hash: 'correctHash'
 			}
 		] as const
 
-		for (const { method, user, hash } of scenarios) {
+		for (const { method, legacy, user, hash } of scenarios) {
 			for (const how of ['rejects', 'throws'] as const) {
-				it(`${method} ${how} → resolves false, error reported to Sentry, no unhandled rejection`, async () => {
-					const { mailer, err } = failing(method, how)
+				it(`${method}${legacy ? ' (mailer without the optional notices)' : ''} ${how} → resolves false, error reported to Sentry, no unhandled rejection`, async () => {
+					const { mailer, err } = failing(method, how, legacy)
 					const mutation = createEmailChangeHashVerifyMutation({
 						model: UserBase as never,
 						paths: DEFAULT_VERIFY_EMAIL_PATHS,
@@ -983,7 +1300,7 @@ describe('emailChangeHashVerify — resolve', () => {
 
 		it('a mailer that never settles does not hold the answer', async () => {
 			const mailer = fakeVerifyEmailMailer()
-			mailer.wrongHash.returns(new Promise(() => undefined))
+			mailer.wrongHashNotice.returns(new Promise(() => undefined))
 			const mutation = createEmailChangeHashVerifyMutation({
 				model: UserBase as never,
 				paths: DEFAULT_VERIFY_EMAIL_PATHS,
@@ -1066,12 +1383,41 @@ describe('emailChangeHashVerify — resolve', () => {
 			expect(await mutation.resolve(null, { email: 'u@test.com', hash: 'wrongHash' })).to.equal(false)
 			await flushDetached()
 
-			expect(mailer.hashReqTooOld.calledOnceWithExactly('u@test.com')).to.equal(true)
+			expect(mailer.emailChangeRequestTooOld.calledOnceWithExactly('u@test.com')).to.equal(true)
 			expect(mailer.accountDisabled.calledOnceWithExactly('u@test.com')).to.equal(true)
-			expect(mailer.wrongHash.calledOnceWithExactly('u@test.com', 3)).to.equal(true)
+			expect(mailer.wrongHashNotice.calledOnceWithExactly('u@test.com')).to.equal(true)
+			// the older methods are the fallback of a mailer without the notices: this one has them, so they stay unused
+			expect(mailer.hashReqTooOld.called).to.equal(false)
+			expect(mailer.wrongHash.called).to.equal(false)
 			expect(hashReqTooOldStub.called).to.equal(false)
+			expect(tooOldNoticeStub.called).to.equal(false)
 			expect(accountDisabledStub.called).to.equal(false)
 			expect(wrongHashStub.called).to.equal(false)
+			expect(wrongHashNoticeStub.called).to.equal(false)
+		})
+
+		it('a mailer without the optional notices gets the older methods: hashReqTooOld(email), wrongHash(email, strike)', async () => {
+			const mailer = fakeLegacyVerifyEmailMailer()
+			const mutation = createEmailChangeHashVerifyMutation({
+				model: UserBase as never,
+				paths: DEFAULT_VERIFY_EMAIL_PATHS,
+				confirmNewEmail: sinon.stub().resolves() as never,
+				incReqTimes: sinon.stub().resolves() as never,
+				mailer
+			})
+			const fourDaysAgo = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000)
+
+			findStub.returns(makeFindOneChain(fakeUser({ hash: 'correctHash', dateLastReq: fourDaysAgo })))
+			expect(await mutation.resolve(null, { email: 'u@test.com', hash: 'correctHash' })).to.equal(false)
+			findStub.returns(makeFindOneChain(fakeUser({ hash: 'differentHash', requestTimes: 2 })))
+			expect(await mutation.resolve(null, { email: 'u@test.com', hash: 'wrongHash' })).to.equal(false)
+			await flushDetached()
+
+			expect(mailer.hashReqTooOld.calledOnceWithExactly('u@test.com')).to.equal(true)
+			// stored counter 2 + this attempt = strike 3, the figure `handleIfHashBad` mails (requestTimes + 1)
+			expect(mailer.wrongHash.calledOnceWithExactly('u@test.com', 3)).to.equal(true)
+			expect(tooOldNoticeStub.called).to.equal(false)
+			expect(wrongHashNoticeStub.called).to.equal(false)
 		})
 	})
 })

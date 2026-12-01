@@ -10,3 +10,10 @@ export const EMAIL_CHECK_LINK = '/x/email-check'
  * down), so the same bound keeps the fallback to it from throwing.
  */
 export const MAX_WRONG_HASH_MAILS = 5
+
+/**
+ * Most rows `emailChangeHashVerify` examines for one pending address. A real address has one or two (the owner, plus someone who
+ * asked for the same new address), so 100 is far above any honest case; the cap only bounds the work one anonymous request can
+ * cause when a collection is polluted. One row more than this is read, to tell "exactly the cap" from "more than the cap".
+ */
+export const MAX_PENDING_ROWS = 100

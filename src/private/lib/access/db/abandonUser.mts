@@ -20,6 +20,20 @@ export interface ICreateAbandonUserArgs {
 }
 
 /**
+ * Wrap a writer the consumer supplied so that every call hands it the guarded filter as its third argument: the same
+ * object `buildAbandonFilter` gives the built-in writers for that address and reason (the address alone when `reason`
+ * is `undefined`). The wrapper is the one writer the flow builds, so the guards run it and `flow.deleteUserByEmail`
+ * returns it.
+ *
+ * A third argument of the caller is dropped, never passed on: a caller cannot widen the filter. A writer that ignores
+ * the argument still deletes by whatever it builds itself; the package cannot make it use the filter.
+ */
+export const guardCustomWriter = (writer: TDeleteUserByEmail, paths: IVerifyEmailPaths): TDeleteUserByEmail =>
+	function guardedDeleteUserByEmail(email: string, reason?: TAbandonReason) {
+		return writer(email, reason, buildAbandonFilter(paths, email, reason))
+	}
+
+/**
  * Build the writer the abandonment guard calls — `handleIfMoreThan3DaysPassed` (link older than 3 days). It was one of
  * two guards through 11.x; a wrong hash no longer disposes of a registration.
  *

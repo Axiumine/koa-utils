@@ -1,6 +1,7 @@
 import { UserBase } from '@models/MongoDB/UserBase.mjs'
 import { expect } from 'chai'
 import mongoose, { Types } from 'mongoose'
+import sinon from 'sinon'
 
 describe('graphQL/models/MongoDB/UserBase', () => {
 	it('UserBase -> collection "user" with nested login + account.email', () => {
@@ -89,6 +90,37 @@ describe('graphQL/models/MongoDB/UserBase', () => {
 		const expected = [...Object.keys(FIELDS), '_id']
 
 		expect([...new Set(declared)].sort()).to.deep.equal([...expected].sort())
+	})
+
+	// Index list = contract. Mutants drop an option or a key. Real-server build + conflicts: userIndexes.mongod.spec.mts.
+	describe('indexes', () => {
+		it('declares exactly two: unique login.email, sparse account.email.newEmailTmp', () => {
+			expect(UserBase.schema.indexes()).to.deep.equal([
+				[{ 'login.email': 1 }, { unique: true }],
+				[{ 'account.email.newEmailTmp': 1 }, { sparse: true }]
+			])
+		})
+
+		it('no index is declared on a secret path, a token slot or a flag', () => {
+			const keys = UserBase.schema.indexes().flatMap(([key]) => Object.keys(key))
+
+			for (const path of ['login.password', 'account.email.hash', 'account.resetHash', 'account.disabled', 'account.deleted']) {
+				expect(keys).to.not.include(path)
+			}
+		})
+
+		// wiring: failure of one index → one console.error line, label of this model. Event emitted by mongoose once per index.
+		it('reports an index the server refused to build, through console.error, with the model name', () => {
+			const consoleError = sinon.stub(console, 'error')
+			try {
+				UserBase.emit('index-single-done', Object.assign(new Error('E11000'), { code: 11000, codeName: 'DuplicateKey' }), { 'login.email': 1 }, { unique: true })
+
+				expect(consoleError.callCount).to.equal(1)
+				expect(String(consoleError.firstCall.args[0])).to.contain('[koa-utils] UserBase: the index {"login.email":1} {"unique":true} was not built')
+			} finally {
+				consoleError.restore()
+			}
+		})
 	})
 
 	describe('secret paths: select false + toJSON', () => {
@@ -212,15 +244,18 @@ describe('graphQL/models/MongoDB/UserBase', () => {
 			}
 		})
 
-		// pin documented limit, not wanted behaviour: global transform returning mongoose internals (`doc._doc`, spread of it)
-		// → delete run on sub-docs whose getters live on prototype → secrets stay in output. Plain object or mutate `ret` → safe.
+		// pin documented limit, not wanted behaviour: global transform returning mongoose internals (`doc._doc`, spread of it,
+		// object holding `doc.login` / `doc.account` / `doc.get('account')`) → delete run on sub-docs whose getters live on
+		// prototype → secrets stay in output. `ret`, copy of `ret`, `toObject()`, JSON round trip, mutate `ret` → safe.
 		// Lead decision: narrow claim in docs, no deep copy (would change what `doc.toJSON()` return).
 		it('a global toJSON transform that returns doc._doc (mongoose internals) defeats the delete: documented limit', () => {
 			const saved = mongoose.get('toJSON')
 			try {
 				for (const [label, transform] of [
 					['doc._doc', (doc: { _doc: unknown }) => doc._doc],
-					['a spread of doc._doc', (doc: { _doc: object }) => ({ ...doc._doc })]
+					['a spread of doc._doc', (doc: { _doc: object }) => ({ ...doc._doc })],
+					['a hand-built object holding doc.login and doc.account', (doc: { login: unknown; account: unknown }) => ({ login: doc.login, account: doc.account })],
+					['a hand-built object holding doc.get(...)', (doc: { get: (path: string) => unknown }) => ({ login: doc.get('login'), account: doc.get('account') })]
 				] as const) {
 					mongoose.set('toJSON', { transform } as never)
 
@@ -231,7 +266,12 @@ describe('graphQL/models/MongoDB/UserBase', () => {
 					expect(text, label).to.include('IFAi40KLfIJ2zyR7NuTlEttWUeXLNHLCU9nuiTqKx1A')
 				}
 				// same global transform returning `ret` or a plain copy of it: safe, the secrets go
-				for (const transform of [(_doc: unknown, ret: object) => ret, (_doc: unknown, ret: object) => ({ ...ret })]) {
+				for (const transform of [
+					(_doc: unknown, ret: object) => ret,
+					(_doc: unknown, ret: object) => ({ ...ret }),
+					(doc: { toObject: () => object }) => doc.toObject(),
+					(_doc: unknown, ret: object) => JSON.parse(JSON.stringify(ret)) as object
+				]) {
 					mongoose.set('toJSON', { transform } as never)
 
 					const json = new UserBase(fullRow()).toJSON() as unknown as Record<string, unknown>

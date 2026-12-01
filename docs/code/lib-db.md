@@ -1,6 +1,6 @@
 # Lib — DB Operations & Logging
 
-This section covers the package's direct MongoDB write helpers: fire-and-forget usage/error logging (`hitStat`, `logGlobalError`, and the deprecated no-ops `logGraphql` and `logThrow`), the typed shapes used when building `$set` / `$unset` updates against a user's login state (`ILoginSetPaths`, `ILoginUnsetPaths`, and the deprecated `ILoginSet`, `ILoginUnset`), and the two building blocks of the sign-up flow (`registerNewUser`, `userExist`). All of these sit directly on Mongoose models from `@models/MongoDB/**` and are the lowest-level DB layer consumed by GraphQL mutations and Koa middleware higher up the stack.
+This section covers the package's direct MongoDB write helpers: fire-and-forget usage/error logging (`hitStat`, `logGlobalError`, and the deprecated no-ops `logGraphql` and `logThrow`), the typed shapes used when building `$set` / `$unset` updates against a user's login state (`ILoginSetPaths`, `ILoginUnsetPaths`, and the deprecated `ILoginSet`, `ILoginUnset`), the two building blocks of the sign-up flow (`registerNewUser`, `userExist`), and `ensurePendingRegistrationTtl`, an opt-in partial TTL index that makes the server delete pending registrations. Except `ensurePendingRegistrationTtl`, which takes any Mongoose model you pass, all of these sit directly on the models of `@models/MongoDB/**` and are the lowest-level DB layer consumed by GraphQL mutations and Koa middleware higher up the stack.
 
 ## `hitStat`
 
@@ -211,9 +211,9 @@ await ensurePendingRegistrationTtl(UserBase, { expireAfterSeconds: 7 * 24 * 60 *
 **The life.** `expireAfterSeconds` must be a whole number of seconds, at most 2147483647, and longer than 3 days (259200 seconds), the life of the activation link: a shorter life would delete a row whose link still works. A value outside that range is a `RangeError` and nothing is touched. The guard counts calendar days, so on a daylight-saving change the link can live an hour longer than 72 hours: choose a life with a margin (seven days is a reasonable value).
 
 **Steps, in order.**
-1. The life is checked (`RangeError`).
+1. The life is checked (`RangeError`), then `paths.valid` and `paths.dateLastReq`, which must be non-empty strings (`TypeError`, an explicit `undefined` included). Nothing is sent to the database before both pass.
 2. The collection is created if it does not exist.
-3. The indexes are read. An index with the wanted options (the same key, `expireAfterSeconds` and `partialFilterExpression`, and no other option), under any name, is left alone: the answer is `{ name, created: false }`. This is why a second call, at every start-up, is harmless.
+3. The indexes are read. An index with the wanted options (the same key, `expireAfterSeconds` and `partialFilterExpression`, and no other option), under any name, is left alone: the answer is `{ name, created: false }`. This is why a second call, at every start-up, is harmless. On a collection created with a default collation the server lists that collation on every index, including one built without asking for it: the wanted options carry that collation, so the second call is still a no-op there. An index with an explicitly different collation is other options.
 4. An index on the same key, or under the name `pendingRegistrationTtl`, with other options is **reported** with an `Error` that names it and lists its options and the wanted ones. Nothing is changed. To change the life, drop the index (`model.collection.dropIndex('pendingRegistrationTtl')`) and call the helper again.
 5. Otherwise the index is built and the answer is `{ name: 'pendingRegistrationTtl', created: true }`. An error of the server (a refused build) propagates unchanged.
 
@@ -231,7 +231,7 @@ const rows = await UserBase.countDocuments({
 
 **Other things to know.** `Model.syncIndexes()` drops every index the schema does not declare, this one included: call this helper after it, or do not use `syncIndexes()` on that model. The index bounds the stock of pending rows, not the rate of sign-ups: each `signUp` still costs one bcrypt hash and one insert, so limit the rate at the proxy (`docs/security.md`, L3). On a model whose layout differs from `UserBase`, pass the paths of that layout; the helper reads only `valid` and `dateLastReq`.
 
-**Throws:** `RangeError` for a life out of range; `Error` for an index with the same key or name and other options. Specs: `test/lib/db/ensurePendingRegistrationTtl.spec.mts` runs the helper against a real `mongod` with the TTL monitor at one second and shows which rows the server deletes and which it leaves.
+**Throws:** `RangeError` for a life out of range; `TypeError` for a `valid` or `dateLastReq` path that is not a non-empty string; `Error` for an index with the same key or name and other options. Specs: `test/lib/db/ensurePendingRegistrationTtl.spec.mts` runs the helper against a real `mongod` with the TTL monitor at one second and shows which rows the server deletes and which it leaves.
 
 ## `registerNewUser`
 
@@ -259,7 +259,7 @@ and inserts it via `UserBase.create(newUsers, { session })`.
 
 **Returns:** `Promise<string>` — the generated `hashConfirmEmail` (from `emailHash()`), the raw activation token, used by the caller to build the "verify your email" link/email. The row holds only its digest, so this return value is the one place the token exists: a caller that drops it cannot send the same link again and has to mint a new token (`setEmailHash` writes one for an existing row and returns it).
 
-**Notes:** Emits no output. Through 5.5.0 it dumped the constructed `newUsers` array — including the bcrypt hash and the activation hash — via `console.debug` before insert; that line was removed in 5.6.0. Called from `signUp` (`src/graphQL/schema/mutations/signUp.mts`) only after its reader found no row for the email, inside the same `mongoose.startSession()` / `session.withTransaction(...)` block. Depends on `emailHash` (`@lib/emailHash.mjs`) and `encryptPassword` (`@lib/encryptPassword.mjs`) — neither is part of this file's exports.
+**Notes:** Emits no output. Through 5.5.0 it dumped the constructed `newUsers` array — including the bcrypt hash and the activation hash — via `console.debug` before insert; that line was removed in 5.6.0. Called from `signUp` (`src/graphQL/schema/mutations/signUp.mts`) only after its reader found no row for the email, inside the same `mongoose.startSession()` / `session.withTransaction(...)` block. Depends on `emailHash` (`@lib/emailHash.mjs`) and `encryptPassword` (`@lib/encryptPassword.mjs`) — neither is part of this file's exports. Since 12.0.0 `UserBase` has a unique index on `login.email`: once it is built, inserting an address that already has a row rejects with a duplicate-key error (code 11000). `signUp` passes it to `tryCatchRethrow`, which answers `409`; a sign-up of your own that calls `registerNewUser` must do the same (`tryCatchRethrow` or `throwIfMongoErr`) or catch it (`errorResponse.code` 11000, on the error or on its `parent`).
 
 ## `userExist`
 
@@ -281,4 +281,4 @@ Checks whether a user with the given email already exists in the `user` collecti
 
 **Returns:** `Promise<boolean>` — `true` if a matching `UserBase` document exists, `false` if `findOne` returned `null`.
 
-**Notes:** The lookup is a collection scan unless you create an index on `login.email`, and the check-then-insert of `signUp` is not atomic: the `user` collection has no unique index on `login.email` unless you create one (see `UserBase` in [GraphQL — Mongoose Models](./graphql-models.md)). Public and unchanged (same signature, same `boolean`). `signUp` no longer calls it: it uses a private lean reader that also returns the `valid`, `disabled` and `deleted` values, so it can pick the notice for an existing row (see `signUp` in [GraphQL Mutations](./graphql-mutations.md)). A consumer's own sign-up that wants only "is it taken" keeps using this function.
+**Notes:** The lookup is an index read since 12.0.0: `UserBase` declares a unique index on `login.email`, which also makes the check-then-insert of `signUp` safe against two parallel calls for one address (the second answers 409), once the index has been built (see "Indexes" in `UserBase`, [GraphQL — Mongoose Models](./graphql-models.md#userbase), for a database that holds duplicates). Public and unchanged (same signature, same `boolean`). `signUp` no longer calls it: it uses a private lean reader that also returns the `valid`, `disabled` and `deleted` values, so it can pick the notice for an existing row (see `signUp` in [GraphQL Mutations](./graphql-mutations.md)). A consumer's own sign-up that wants only "is it taken" keeps using this function.

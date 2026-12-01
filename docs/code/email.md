@@ -201,7 +201,7 @@ Sends an internal alert to the dev team when a 500-level error occurs. Recipient
 async wrongHash(emailTo: string, times: number): Promise<boolean>
 ```
 
-Notifies the user that they submitted an incorrect activation/verification hash, and how many attempts remain. If `times > 5`, calls `throwInternalError()` instead of sending. The activation route no longer uses it when the mailer has [`wrongHashNotice`](#wronghashnoticeemailto), which says the same without a count: no number of wrong hashes disposes of a registration, so "attempts remaining" would be false there. The email-change flow still calls this one. Otherwise, `remainingTimes = 5 - times`; subject is `Wrong activation link` and the body reads `Hi, you or someone else is trying to verify your email with a wrong link. You have ${remainingTimes} attempts remaining.`
+Notifies the user that they submitted an incorrect activation/verification hash, and how many attempts remain. If `times > 5`, calls `throwInternalError()` instead of sending. The activation route no longer uses it when the mailer has [`wrongHashNotice`](#wronghashnoticeemailto), which says the same without a count: no number of wrong hashes disposes of a registration, so "attempts remaining" would be false there. The email-change flow (`emailChangeHashVerify`) takes the same choice: it calls `wrongHashNotice` when the mailer has it, and this method only for a mailer without it. A mailer derived from the default one (a spread of `socketLabsVerifyEmailMailer`, an instance or a subclass of `SocketLabsLib`) has `wrongHashNotice`, so an overridden `wrongHash` is not called there either. Otherwise, `remainingTimes = 5 - times`; subject is `Wrong activation link` and the body reads `Hi, you or someone else is trying to verify your email with a wrong link. You have ${remainingTimes} attempts remaining.`
 
 **Parameters:**
 
@@ -248,6 +248,21 @@ Notifies the user that the activation link they're using is more than 3 days old
 
 **Returns:** `Promise<boolean>` — send success/failure.
 
+### `emailChangeRequestTooOld(emailTo)`
+
+**Signature:**
+```ts
+async emailChangeRequestTooOld(emailTo: string): Promise<boolean>
+```
+
+Tells the owner of a new address that the link to confirm the change of email is older than 3 days and has expired, so the address on the account has not changed. Subject: `Email change link expired`. Text: `Hi, the link to confirm your new email address is older than 3 days and has expired, so your email address has not been changed. If you still want to change it, ask for the change again from your account.` It never mentions the activation link or registering again, which `hashReqTooOld` does and which would mislead a person who is changing the address of an account they already use. New in 12.0.0, the optional `emailChangeRequestTooOld` member of [`IVerifyEmailMailer`](./lib-access.md#iverifyemailmailer); `emailChangeHashVerify` sends it and falls back to `hashReqTooOld(email)` when the mailer lacks it. `throttleMailer` offers it only when the wrapped mailer has it, under the key `emailChangeRequestTooOld:<address>`.
+
+| Name | Type | Description |
+|---|---|---|
+| emailTo | string | Recipient address. |
+
+**Returns:** `Promise<boolean>` — send success/failure.
+
 ### `wrongHashNotice(emailTo)`
 
 **Signature:**
@@ -255,7 +270,7 @@ Notifies the user that the activation link they're using is more than 3 days old
 async wrongHashNotice(emailTo: string): Promise<boolean>
 ```
 
-Notifies the user that someone submitted a wrong activation hash for their address, with no count of attempts and no word of a limit. Subject: `Wrong activation link`. Text: `Hi, you or someone else is trying to verify your email with a wrong link. If it was not you, you can ignore this mail: the correct link in your own mail still works until it expires.` New in 12.0.0, the optional `wrongHashNotice` member of [`IVerifyEmailMailer`](./lib-access.md#iverifyemailmailer); `handleIfHashBad` sends it while the strike is at most 5 and falls back to `wrongHash(email, strike)` when the mailer lacks it.
+Notifies the user that someone submitted a wrong activation hash for their address, with no count of attempts and no word of a limit. Subject: `Wrong activation link`. Text: `Hi, you or someone else is trying to verify your email with a wrong link. If it was not you, you can ignore this mail: the correct link in your own mail still works until it expires.` New in 12.0.0, the optional `wrongHashNotice` member of [`IVerifyEmailMailer`](./lib-access.md#iverifyemailmailer); `handleIfHashBad` (the activation route) and `emailChangeHashVerify` send it while the strike is at most 5 and fall back to `wrongHash(email, strike)` when the mailer lacks it. The email-change flow has no lockout, so it sends no count of attempts remaining.
 
 | Name | Type | Description |
 |---|---|---|
@@ -471,7 +486,7 @@ Public closing counterpart to `getHtmlHeader`: `'</p></td>' + '  </tr>' + ' </ta
 private async sendTemplate(emailTo: string, content: IEmailContent): Promise<boolean>
 ```
 
-Called by every public send method (`sendEmailVerify`, `sendEmailChangeVerify`, `sendWelcome`, `accountDisabled`, `accountBanned`, `alertDevTeam`, `wrongHash`, `wrongHashNotice`, `tooMuchVerifyRequests`, `hashReqTooOld`, `registrationPending`, `emailAlreadyValid`, `sendSubscriptionEmail`, `sendResetPwdConfirmation`, `sendResetPwdConfirmationHash`, `sendEmailReset`, `sendOTP`, `sendEmailPostReported`). Builds one [`createSocketLabsSender`](#createsocketlabssender) per call with `client: this.client` (so a replaced `client` is honoured) and an `onError` that reports to Sentry, then calls it with the from-address/name (`emailFrom` / `platformName`), the subject, the text body, and an HTML body computed as `emailHtmlHeader1 + escapeHtml(subject) + emailHtmlHeader2 + htmlBody + emailHtmlFooter` (every message is wrapped in the constructor's header/footer template, with the HTML-escaped subject re-inserted between the two header halves). The sender builds the `BasicMessage` and calls `client.send(basicMessage)`. The subject line and the text body are set unescaped.
+Called by every public send method (`sendEmailVerify`, `sendEmailChangeVerify`, `sendWelcome`, `accountDisabled`, `accountBanned`, `alertDevTeam`, `wrongHash`, `wrongHashNotice`, `tooMuchVerifyRequests`, `hashReqTooOld`, `emailChangeRequestTooOld`, `registrationPending`, `emailAlreadyValid`, `sendSubscriptionEmail`, `sendResetPwdConfirmation`, `sendResetPwdConfirmationHash`, `sendEmailReset`, `sendOTP`, `sendEmailPostReported`). Builds one [`createSocketLabsSender`](#createsocketlabssender) per call with `client: this.client` (so a replaced `client` is honoured) and an `onError` that reports to Sentry, then calls it with the from-address/name (`emailFrom` / `platformName`), the subject, the text body, and an HTML body computed as `emailHtmlHeader1 + escapeHtml(subject) + emailHtmlHeader2 + htmlBody + emailHtmlFooter` (every message is wrapped in the constructor's header/footer template, with the HTML-escaped subject re-inserted between the two header halves). The sender builds the `BasicMessage` and calls `client.send(basicMessage)`. The subject line and the text body are set unescaped.
 
 **Parameters:**
 

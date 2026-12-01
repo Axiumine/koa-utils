@@ -62,8 +62,11 @@ export interface IResetPwdFlow {
  * same `$set` that writes the new password, because the reset link proves the inbox as the activation link does. A flow with
  * its own layout inherits that default path from the plain spread over `DEFAULT_RESET_PWD_PATHS`, so it must pass its own
  * `valid` path, or `valid: undefined` to write nothing; otherwise its reset writes `account.email.valid` into its
- * documents (a schema validator that forbids unknown fields would then refuse every reset). Only that one path is
- * written: a reset never reads or writes the activation hash (`IVerifyEmailPaths.hash`), `requestTimes` or `dateLastReq`.
+ * documents (only `strict: true`, the default, drops the field; a schema with `strict: 'throw'` and a validator that forbids
+ * unknown fields refuse every reset, answered 500 with the password unchanged). Only that one path is written: a reset
+ * never reads or writes the activation hash (`IVerifyEmailPaths.hash`), `requestTimes` or `dateLastReq`. Activation by reset
+ * does not call `IVerifyEmailMailer.sendWelcome` or any other activation step, so a consumer that does work on activation
+ * must handle the reset path too.
  *
  * ```ts
  * const { resetPwd, updatePassword } = createResetPwdFlow({

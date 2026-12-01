@@ -8,12 +8,12 @@
  * collection, not `user`. A wrong hash never disposes of anything, whatever the count.
  */
 import { createVerifyEmailFlow } from '../../../dist/lib/access/createVerifyEmailFlow.mjs'
-import type { TAccessModel } from '@lib/access/accessPaths.mjs'
+import type { TAbandonReason, TAccessModel } from '@lib/access/accessPaths.mjs'
 import { ALWAYS_MAIL } from '@lib/access/createMailThrottle.mjs'
 import { tokenDigest } from '@lib/access/tokenDigest.mjs'
 import { SocketLabsLib } from '@email/SocketLabsLib.mjs'
 import { expect } from 'chai'
-import { Types } from 'mongoose'
+import mongoose, { Types } from 'mongoose'
 import sinon from 'sinon'
 
 import { fakeVerifyEmailMailer } from '../../helpers/fakeVerifyEmailMailer.mjs'
@@ -112,9 +112,11 @@ describe('createVerifyEmailFlow', () => {
 	let wrongHash: sinon.SinonStub
 	let wrongHashNotice: sinon.SinonStub
 	let hashReqTooOld: sinon.SinonStub
+	let emailChangeRequestTooOld: sinon.SinonStub
 	let alreadyValid: sinon.SinonStub
 
 	beforeEach(() => {
+		emailChangeRequestTooOld = sinon.stub(SocketLabsLib.prototype, 'emailChangeRequestTooOld').resolves()
 		sendWelcome = sinon.stub(SocketLabsLib.prototype, 'sendWelcome').resolves()
 		wrongHash = sinon.stub(SocketLabsLib.prototype, 'wrongHash').resolves()
 		wrongHashNotice = sinon.stub(SocketLabsLib.prototype, 'wrongHashNotice').resolves()
@@ -281,8 +283,22 @@ describe('createVerifyEmailFlow', () => {
 
 			const [, update] = model.updateOne.firstCall.args
 			expect(update).to.deep.equal({ $inc: { 'verification.requestTimes': 1 } })
-			// stored counter 1 + this attempt = strike 2
-			expect(wrongHash.calledOnceWithExactly(EMAIL, 2)).to.equal(true)
+			// default mailer has the notice without a count → the email-change flow sends it too, in place of wrongHash
+			expect(wrongHashNotice.calledOnceWithExactly(EMAIL)).to.equal(true)
+			expect(wrongHash.called).to.equal(false)
+		})
+
+		it('a link older than 3 days answers false and mails the email-change notice, not the registration one', async () => {
+			const old = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000)
+			const model = makeModel(makeDoc({ verification: { hash: STORED_A, dateLastReq: old, requestTimes: 1 } }), 0)
+			const flow = createVerifyEmailFlow({ model, paths: PATHS })
+
+			expect(await flow.emailChangeHashVerify.resolve(null, { email: EMAIL, hash: HASH })).to.equal(false)
+			await flushDetached()
+
+			expect(emailChangeRequestTooOld.calledOnceWithExactly(EMAIL)).to.equal(true)
+			expect(hashReqTooOld.called).to.equal(false)
+			expect(model.updateOne.called).to.equal(false)
 		})
 	})
 
@@ -369,12 +385,110 @@ describe('createVerifyEmailFlow', () => {
 
 			await flow.routerVerifyEmail()(makeCtx().ctx)
 
-			expect(custom.calledOnceWithExactly(EMAIL, 'expired')).to.equal(true)
+			// 3 args now: address, reason, guarded filter. Filter shape → next spec
+			expect(custom.calledOnce).to.equal(true)
+			expect(custom.firstCall.args).to.have.lengthOf(3)
+			expect(custom.firstCall.args.slice(0, 2)).to.deep.equal([EMAIL, 'expired'])
 			expect(model.deleteOne.called).to.equal(false)
 			expect(model.updateOne.called).to.equal(false)
-			// Returned member = the same writer the guards hold → report the policy in force,
-			// not a second ignored copy.
-			expect(flow.deleteUserByEmail).to.equal(custom)
+			// Returned member = the wrapper the guards hold, not the consumer fn → it carry the filter too.
+			expect(flow.deleteUserByEmail).to.not.equal(custom)
+			await flow.deleteUserByEmail(EMAIL, 'expired')
+			expect(custom.calledTwice).to.equal(true)
+			expect(custom.secondCall.args).to.have.lengthOf(3)
+		})
+
+		it('SECURITY: a custom writer gets the filter the built-in writer runs: same keys, same values, operators trusted', async () => {
+			// frozen clock → both cutoffs equal, compared whole
+			const clock = sinon.useFakeTimers({ now: new Date('2026-06-15T12:00:00.000Z'), toFake: ['Date'] })
+			try {
+				const builtInModel = makeModel(staleDoc())
+				const builtIn = createVerifyEmailFlow({ model: builtInModel, paths: PATHS, mailer: fakeVerifyEmailMailer() })
+				await builtIn.routerVerifyEmail()(makeCtx().ctx)
+
+				const received: unknown[][] = []
+				const customFlow = createVerifyEmailFlow({
+					model: makeModel(staleDoc()),
+					paths: PATHS,
+					deleteUserByEmail: (...args: unknown[]) => {
+						received.push(args)
+						return Promise.resolve()
+					},
+					mailer: fakeVerifyEmailMailer()
+				})
+				await customFlow.routerVerifyEmail()(makeCtx().ctx)
+
+				const ownFilter = builtInModel.deleteOne.firstCall.args[0] as Record<string, unknown>
+				const handedFilter = received[0]?.[2] as Record<string, unknown>
+				expect(received).to.have.lengthOf(1)
+				expect(Object.keys(handedFilter)).to.deep.equal(['mail', 'verified', 'verification.dateLastReq'])
+				expect(handedFilter).to.deep.equal(ownFilter)
+				// mongo sanitizeFilter (MongoDBConnect turn it on) must leave it whole, else a custom writer delete nothing
+				const before = plain(handedFilter)
+				expect(plain(mongoose.sanitizeFilter(handedFilter))).to.deep.equal(before)
+				expect(before).to.deep.equal({
+					mail: EMAIL,
+					verified: { $ne: true },
+					'verification.dateLastReq': { $lt: '2026-06-12T12:00:00.000Z' }
+				})
+			} finally {
+				clock.restore()
+			}
+		})
+
+		it('a direct flow.deleteUserByEmail(email) call hands a custom writer the address-only filter', async () => {
+			const custom = sinon.stub().resolves()
+			const flow = createVerifyEmailFlow({
+				model: makeModel(null),
+				paths: PATHS,
+				deleteUserByEmail: custom as never,
+				mailer: fakeVerifyEmailMailer()
+			})
+
+			await flow.deleteUserByEmail(EMAIL)
+
+			expect(custom.calledOnceWithExactly(EMAIL, undefined, { mail: EMAIL })).to.equal(true)
+		})
+
+		it('SECURITY: a filter passed by the caller of the returned member is dropped, the guarded one wins', async () => {
+			const custom = sinon.stub().resolves()
+			const flow = createVerifyEmailFlow({
+				model: makeModel(null),
+				paths: PATHS,
+				deleteUserByEmail: custom as never,
+				mailer: fakeVerifyEmailMailer()
+			})
+
+			await flow.deleteUserByEmail(EMAIL, 'expired', { mail: { $ne: 'nobody' } })
+
+			const handed = custom.firstCall.args[2] as Record<string, unknown>
+			expect(Object.keys(handed)).to.deep.equal(['mail', 'verified', 'verification.dateLastReq'])
+			expect(handed['mail']).to.equal(EMAIL)
+		})
+
+		it('a custom writer that ignores the filter still compiles and runs: the address-only and the (email, reason) shapes', async () => {
+			// plain typed fns, no cast: the 3rd param of TDeleteUserByEmail optional → fn with fewer params assignable (typecheck:tests)
+			const seen: string[] = []
+			const oneParam = (email: string): Promise<void> => {
+				seen.push(`one:${email}`)
+				return Promise.resolve()
+			}
+			const twoParams = (email: string, reason?: TAbandonReason): Promise<void> => {
+				seen.push(`two:${email}:${reason}`)
+				return Promise.resolve()
+			}
+
+			for (const writer of [oneParam, twoParams]) {
+				const model = makeModel(staleDoc())
+				const flow = createVerifyEmailFlow({ model, paths: PATHS, deleteUserByEmail: writer, mailer: fakeVerifyEmailMailer() })
+				const { ctx, redirects } = makeCtx()
+
+				await flow.routerVerifyEmail()(ctx)
+
+				expect(model.deleteOne.called, 'the built-in writer is not run beside it').to.equal(false)
+				expect(redirects).to.deep.equal(['/x/email-check'])
+			}
+			expect(seen).to.deep.equal([`one:${EMAIL}`, `two:${EMAIL}:expired`])
 		})
 
 		it('the returned deleteUserByEmail is the writer the guards run, not a separate default', async () => {

@@ -224,6 +224,16 @@ export class SocketLabsLib {
 	}
 
 	/**
+	 * Tell the owner of a new address that the link to confirm the change of email is older than 3 days and has expired, so the
+	 * address on the account has not changed. Sent by the email-change flow in place of `hashReqTooOld`, whose text is about an
+	 * activation link and a new registration.
+	 * @param emailTo
+	 */
+	async emailChangeRequestTooOld(emailTo: string) {
+		return await this.sendTemplate(emailTo, notice.EMAIL_CHANGE_REQUEST_TOO_OLD)
+	}
+
+	/**
 	 * Send subscription email
 	 * @param emailTo
 	 * @param otp

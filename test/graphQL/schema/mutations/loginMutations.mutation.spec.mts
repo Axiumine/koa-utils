@@ -3,7 +3,8 @@
  *
  * 3 resolvers share 1 shape → 1 table-driven spec. Each case pin 1 survivor of Stryker:
  * arg schema types, email normalisation, `checkPwdLen` call, `accessToken` initial value,
- * `Sentry.captureException` in catch, session + cookie created once, after the commit.
+ * Sentry: expected GraphQLError never reported, unexpected Error reported once (via `tryCatchRethrow`),
+ * session + cookie created once, after the commit.
  * Revoke: callback order = creds → ensureLoginStamp → stats write; session after commit with stamp of LAST run;
  * ensure fail / hang → 500, no stats write, no session, no cookie.
  */
@@ -262,10 +263,12 @@ for (const c of cases) {
 			await probe.flush()
 
 			expect(ctx.cookies.set.calledOnce, 'the throwing cookie write was reached').to.equal(true)
-			expect(probe.texts()).to.include('cookie boom')
+			// exactly 1 event: login catch no longer capture, only tryCatchRethrow do. 2 = direct capture came back
+			expect(probe.texts()).to.deep.equal(['cookie boom'])
 		})
 
-		it('reports a failed login (GraphQLError) to Sentry exactly once', async () => {
+		it('SECURITY: an unknown address (401) is answered and not reported to Sentry', async () => {
+			// 1 event per wrong login = anyone burn consumer Sentry quota, no limiter on this route
 			findOneStub.returns(makeQuery(null))
 
 			await expectGraphQLErrorAsync(
@@ -275,7 +278,39 @@ for (const c of cases) {
 			)
 			await probe.flush()
 
-			expect(probe.texts()).to.deep.equal(['Unauthorized'])
+			expect(probe.events).to.have.lengthOf(0)
+		})
+
+		it('SECURITY: a wrong password (403) is answered and not reported to Sentry', async () => {
+			findOneStub.returns(makeQuery(fakeUser()))
+			const bcryptMod = (await import('@node-rs/bcrypt')).default
+			;(bcryptMod.compare as unknown as sinon.SinonStub).resolves(false)
+			const ctx = makeCtx()
+
+			await expectGraphQLErrorAsync(
+				() => c.mutation.resolve(null, { email: 'a@b.it', password: 'validpass12', ...c.extraArgs }, ctx),
+				403,
+				'Forbidden'
+			)
+			await probe.flush()
+
+			expect(probe.events).to.have.lengthOf(0)
+			expect(ctx.cookies.set.called, 'no cookie').to.equal(false)
+		})
+
+		it('SECURITY: a disabled account (403) is answered and not reported to Sentry', async () => {
+			const user = fakeUser()
+			user.account.disabled = true
+			findOneStub.returns(makeQuery(user))
+
+			await expectGraphQLErrorAsync(
+				() => c.mutation.resolve(null, { email: 'a@b.it', password: 'validpass12', ...c.extraArgs }, makeCtx()),
+				403,
+				'Forbidden'
+			)
+			await probe.flush()
+
+			expect(probe.events).to.have.lengthOf(0)
 		})
 
 		it('SECURITY: inside the callback the order is credential read, stamp ensure, stats write; the session comes after the commit', async () => {
