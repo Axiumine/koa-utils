@@ -42,6 +42,7 @@ import sinon from 'sinon'
 
 import { expectGraphQLErrorAsync } from '../../../helpers/assertGraphQLError.mjs'
 import { fakeRedisStore, type IFakeRedisStore } from '../../../helpers/fakeRedisStore.mjs'
+import '../../../helpers/refreshCookieEnv.mjs'
 import { ISentryProbe, startSentryProbe } from '../../../helpers/sentryProbeS2.mjs'
 
 // ---------------------------------------------------------------------------
@@ -439,8 +440,8 @@ describe('revoke interleavings', () => {
 			expect(live()).to.deep.equal([])
 		})
 
-		it('row 7: two refreshes with one cookie against R: both successors carry the same old stamp and both are dead', async () => {
-			// B-07 (two live lineages without a revoke) is NOT closed, only that a revoke ends both
+		it('row 7: two refreshes with one cookie against R: the second gets 498 and no successor, the first lineage is dead', async () => {
+			// B-07 closed: refresh token single use. 2nd refresh pass its guard before the 1st deleted the old key → its DEL answer 0
 			seed(OLD_STAMP, OLD_STAMP)
 			const second = refreshActor()
 			const first = refreshActor()
@@ -450,11 +451,34 @@ describe('revoke interleavings', () => {
 				await revokeUserSessions(HEX)
 			})
 
-			expect(secondOutcome).to.equal('ok')
-			expect(first.newToken()).to.not.equal(second.newToken())
+			expect(secondOutcome).to.equal('498')
+			expect(second.cookies.set.called, 'the loser sets no cookie').to.equal(false)
 			expect(live()).to.deep.equal([])
+			// left: seed access hash + the two of the first. The loser wrote two more and deleted them again
+			const firstAccess = store.hashes.get(refreshKey(first.newToken()))?.['access'] as string
+			expect([...store.hashes.keys()].sort()).to.deep.equal(
+				[accessKey(ACCESS), accessKey(firstAccess), refreshKey(first.newToken())].sort()
+			)
 			const stamps = [...store.hashes.values()].map((h) => h['stamp'])
 			expect(new Set(stamps)).to.deep.equal(new Set([OLD_STAMP]))
+		})
+
+		it('row 7b (no revoke): two refreshes with one cookie → exactly one live lineage, the second gets 498', async () => {
+			seed(OLD_STAMP, OLD_STAMP)
+			const second = refreshActor()
+			const first = refreshActor()
+
+			const secondOutcome = await parked(second.run, 'multi:hSet,expire', 0, async () => {
+				expect(await settle(first.run())).to.equal('ok')
+			})
+
+			expect(secondOutcome).to.equal('498')
+			expect(second.cookies.set.called).to.equal(false)
+			// the first lineage: its refresh hash is live and no other refresh hash is. Loser keys deleted, old refresh key gone.
+			const refreshKeys = [...store.hashes.keys()].filter((key) => key.startsWith(`${PREFIX}refresh:`))
+			expect(refreshKeys).to.deep.equal([refreshKey(first.newToken())])
+			expect(store.hashes.has(refreshKey(REFRESH)), 'the redeemed key is gone').to.equal(false)
+			expect([...store.hashes.keys()].filter((key) => key.startsWith(`${PREFIX}access:`))).to.have.lengthOf(2)
 		})
 	})
 
@@ -717,8 +741,8 @@ describe('revoke interleavings', () => {
 			}
 		})
 
-		it('row 15 (not closed, B-07 kind): a refresh parked after its guard survives a logout that completes meanwhile', async () => {
-			// documented limit (docs/security.md L26): revoke change nothing here. Spec fail if a fix lands → then update docs too.
+		it('row 15: a refresh parked after its guard is refused (498) when a logout that completes meanwhile deleted its refresh key', async () => {
+			// B-07 closed: the refresh DEL of the old key answer 0 → loser delete its 2 successors, no cookie. Logout still win.
 			seed(OLD_STAMP, OLD_STAMP)
 			const actor = refreshActor()
 
@@ -726,8 +750,46 @@ describe('revoke interleavings', () => {
 				expect(await settle(logoutActor().run())).to.equal('ok')
 			})
 
-			expect(outcome).to.equal('ok')
-			expect(live(), 'a live successor after the logout').to.have.lengthOf(2)
+			expect(outcome).to.equal('498')
+			expect(actor.cookies.set.called, 'no cookie for a session the logout ended').to.equal(false)
+			expect(live(), 'no live successor after the logout').to.deep.equal([])
+			expect([...store.hashes.keys()], 'the loser left no key behind').to.deep.equal([])
+		})
+
+		it('row 15b (not closed): a logout with the old cookie AFTER a finished refresh answers 204 and the successor stays alive', async () => {
+			// Reverse order of row 15, documented limit (docs/security.md R2, L26). Old refresh key already deleted by the
+			// refresh → logout find nothing, clear the cookie, delete nothing. Successor session never named by that cookie.
+			// Spec fail the day a fix lands → then update docs too.
+			seed(OLD_STAMP, OLD_STAMP)
+			const actor = refreshActor()
+			expect(await settle(actor.run())).to.equal('ok')
+			const successor = actor.newToken()
+
+			expect(await settle(logoutActor().run()), 'logout with the old cookie: already done').to.equal('204')
+
+			expect(live(), 'the successor refresh hash is still live').to.include(refreshKey(successor))
+			const successorAccess = store.hashes.get(refreshKey(successor))?.['access'] as string
+			expect(live(), 'and so is its access hash').to.include(accessKey(successorAccess))
+			// the successor works: it refreshes again
+			expect(await settle(refreshActor(successor).run())).to.equal('ok')
+		})
+
+		it('row 15c (not closed): a logout that passed its guard before the refresh DEL, and deletes after it, answers true and the successor stays alive', async () => {
+			// Wider than 15b: logout already past its guard (hGet found the old key) when the refresh run. Its own delete of the
+			// old key then find nothing → no way to name the successor. Documented limit (docs/security.md R2, L26).
+			// Spec fail the day a fix lands → then update docs too.
+			seed(OLD_STAMP, OLD_STAMP)
+			const actor = refreshActor()
+
+			const outcome = await parked(logoutActor().run, 'multi:hGet,del', 0, async () => {
+				expect(await settle(actor.run()), 'refresh finishes while the logout is parked').to.equal('ok')
+			})
+
+			expect(outcome, 'the logout answers true').to.equal('ok')
+			const successor = actor.newToken()
+			expect(live(), 'the successor refresh hash is still live').to.include(refreshKey(successor))
+			const successorAccess = store.hashes.get(refreshKey(successor))?.['access'] as string
+			expect(live(), 'and so is its access hash').to.include(accessKey(successorAccess))
 		})
 
 		it('row 16: revoke against revoke: last write wins, a session made between them dies at the second', async () => {

@@ -9,6 +9,7 @@ import { restoreIntrospectionCode, saveIntrospectionCode } from '../../helpers/i
 import { dotenvConfigRanOnFreshImport } from '../../helpers/dotenvProbe.mjs'
 import { FAKE_SEED_STAMP, fakeRedisMulti, type IFakeMulti, type TExecHandler } from '../../helpers/fakeRedisMulti.mjs'
 import { restoreNodeEnv, saveNodeEnv } from '../../helpers/nodeEnv.mjs'
+import { setRefreshCookieMode } from '../../helpers/refreshCookieEnv.mjs'
 
 // Real Keygrip → valid signed cookies → verifySignedRefreshToken
 // (non-stubbable ESM export) pass for real.
@@ -96,6 +97,93 @@ describe('authenticatedAuthorizationHandler', () => {
 			401,
 			'Unauthorized'
 		)
+	})
+
+	it('SECURITY: refuses duplicate refresh cookies with 401: no Redis read, no ensure, next never called', async () => {
+		// B-31: last cookie used to win → planted pair signed with the victim keys would be read. Now refused before the signature.
+		const hGetAll = sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ id: USER_ID })
+		const mw = authenticatedAuthorizationHandler(keys)
+		for (const cookie of [`${VALID_COOKIE}; refresh_token=${TOKEN}`, `${VALID_COOKIE}; refresh_token.sig=${SIG}`, `refresh_token=x; ${VALID_COOKIE}`]) {
+			const ctx = { request: { header: { cookie } }, state: {} } as never
+			let nextCalled = false
+			await expectGraphQLErrorAsync(() => mw(ctx, async () => void (nextCalled = true)), 401, 'Unauthorized', 'Duplicate Refresh Cookie')
+			expect(nextCalled).to.equal(false)
+			expect(userOf(ctx)).to.equal(undefined)
+		}
+		expect(hGetAll.called).to.equal(false)
+		expect(multi.stub.called).to.equal(false)
+	})
+
+	describe('REFRESH_COOKIE_HOST_PREFIX', () => {
+		const HOST_TOKEN = 'host-refresh-uuid'
+		const HOST_COOKIE = `__Host-refresh_token=${HOST_TOKEN}; __Host-refresh_token.sig=${keys.sign(`__Host-refresh_token=${HOST_TOKEN}`)}`
+
+		it('SECURITY: a bad value stops the app when the middleware is created, not at the first request', () => {
+			setRefreshCookieMode('yes')
+
+			expect(() => authenticatedAuthorizationHandler(keys)).to.throw(Error, 'REFRESH_COOKIE_HOST_PREFIX')
+		})
+
+		it('a valid value in each mode builds the middleware', () => {
+			for (const value of [undefined, '', 'false', 'migrate', 'true']) {
+				setRefreshCookieMode(value)
+				expect(authenticatedAuthorizationHandler(keys), String(value)).to.be.a('function')
+			}
+		})
+
+		it('SECURITY: a bad value set after the middleware was created is an Error at the request, before any Redis read', async () => {
+			const mw = authenticatedAuthorizationHandler(keys)
+			const hGetAll = sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ id: USER_ID })
+			setRefreshCookieMode('yes')
+
+			let caught: unknown
+			try {
+				await mw({ request: { header: { cookie: VALID_COOKIE } }, state: {} } as never, async () => undefined)
+			} catch (e) {
+				caught = e
+			}
+
+			expect((caught as Error).message).to.include('REFRESH_COOKIE_HOST_PREFIX')
+			expect(hGetAll.called).to.equal(false)
+		})
+
+		it('true: finds the session of the __Host- cookie, under refresh:<uuid> of its token', async () => {
+			setRefreshCookieMode('true')
+			const hGetAll = sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ id: USER_ID })
+			const ctx = { request: { header: { cookie: `${VALID_COOKIE}; ${HOST_COOKIE}` } }, state: {} } as never
+
+			await authenticatedAuthorizationHandler(keys)(ctx, async () => undefined)
+
+			expect(hGetAll.calledOnceWithExactly(`${process.env['REDIS_KEY']}refresh:${HOST_TOKEN}`)).to.equal(true)
+			expect(userOf(ctx)?.refreshToken).to.equal(`refresh:${HOST_TOKEN}`)
+		})
+
+		it('true: the old cookie alone is no session: 499, no Redis read', async () => {
+			setRefreshCookieMode('true')
+			const hGetAll = sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ id: USER_ID })
+
+			await expectGraphQLErrorAsync(
+				() => authenticatedAuthorizationHandler(keys)({ request: { header: { cookie: VALID_COOKIE } }, state: {} } as never, async () => undefined),
+				499,
+				'Token Required',
+				'Refresh Token Required.'
+			)
+			expect(hGetAll.called).to.equal(false)
+		})
+
+		it('migrate: the old cookie alone is read as today; a complete __Host- cookie wins when both are there', async () => {
+			setRefreshCookieMode('migrate')
+			const hGetAll = sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ id: USER_ID })
+
+			await authenticatedAuthorizationHandler(keys)({ request: { header: { cookie: VALID_COOKIE } }, state: {} } as never, async () => undefined)
+			await authenticatedAuthorizationHandler(keys)(
+				{ request: { header: { cookie: `${VALID_COOKIE}; ${HOST_COOKIE}` } }, state: {} } as never,
+				async () => undefined
+			)
+
+			const prefix = process.env['REDIS_KEY']
+			expect(hGetAll.getCalls().map((c) => c.args[0])).to.deep.equal([`${prefix}${REDIS_REFRESH_KEY}`, `${prefix}refresh:${HOST_TOKEN}`])
+		})
 	})
 
 	it('populates ctx.state.user and calls next when valid session found in Redis', async () => {

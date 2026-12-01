@@ -14,6 +14,7 @@ import sinon from 'sinon'
 
 import { expectGraphQLErrorAsync } from '../../../../helpers/assertGraphQLError.mjs'
 import { fakeRedisMulti, type ISessionWrite } from '../../../../helpers/fakeRedisMulti.mjs'
+import { setRefreshCookieMode } from '../../../../helpers/refreshCookieEnv.mjs'
 
 // stamp as the login transaction read it, passed through untouched
 const STAMP = `s${'cd34'.repeat(8)}`
@@ -94,5 +95,61 @@ describe('issueLoginSession', () => {
 		await expectGraphQLErrorAsync(() => issueLoginSession(ctx, new Types.ObjectId(), STAMP), 500, 'Internal Server Error')
 
 		expect(ctx.cookies.set.called).to.equal(false)
+	})
+
+	describe('REFRESH_COOKIE_HOST_PREFIX', () => {
+		it('SECURITY: a bad value rejects with an Error before the first Redis write, and sets no cookie', async () => {
+			// setLoginCookies would throw it after the session was stored → session left in Redis with no cookie for it
+			setRefreshCookieMode('1')
+			const multi = fakeRedisMulti()
+			const ctx = makeCtx()
+
+			let caught: unknown
+			try {
+				await issueLoginSession(ctx, new Types.ObjectId(), STAMP)
+			} catch (e) {
+				caught = e
+			}
+
+			expect((caught as Error).message).to.include('REFRESH_COOKIE_HOST_PREFIX')
+			expect(multi.stub.called, 'no hash written').to.equal(false)
+			expect(ctx.cookies.set.called).to.equal(false)
+		})
+
+		it('off: 1 cookie, refresh_token', async () => {
+			fakeRedisMulti()
+			const ctx = makeCtx()
+
+			await issueLoginSession(ctx, new Types.ObjectId(), STAMP)
+
+			expect(ctx.cookies.set.getCalls().map((c) => c.args[0])).to.deep.equal(['refresh_token'])
+		})
+
+		it('migrate, a context with no request header: both names, the same token, the one that was stored', async () => {
+			setRefreshCookieMode('migrate')
+			const multi = fakeRedisMulti()
+			const ctx = makeCtx()
+
+			await issueLoginSession(ctx, new Types.ObjectId(), STAMP)
+
+			const calls = ctx.cookies.set.getCalls().map((c) => c.args as [string, string])
+			expect(calls.map((c) => c[0])).to.deep.equal(['__Host-refresh_token', 'refresh_token'])
+			expect(calls[0]?.[1]).to.match(UUID)
+			expect(calls[1]?.[1]).to.equal(calls[0]?.[1])
+			expect((multi.sessionWrites()[1] as ISessionWrite).key.endsWith(`refresh:${calls[0]?.[1]}`)).to.equal(true)
+		})
+
+		it('true: the __Host- cookie with the stored token, and the old name expired', async () => {
+			setRefreshCookieMode('true')
+			fakeRedisMulti()
+			const ctx = makeCtx()
+
+			await issueLoginSession(ctx, new Types.ObjectId(), STAMP)
+
+			const calls = ctx.cookies.set.getCalls().map((c) => c.args as [string, string])
+			expect(calls[0]?.[0]).to.equal('__Host-refresh_token')
+			expect(calls[0]?.[1]).to.match(UUID)
+			expect(calls[1]?.slice(0, 2)).to.deep.equal(['refresh_token', ''])
+		})
 	})
 })

@@ -763,19 +763,19 @@ MariaDB equivalent of the Mongo `updateLoginStats*` helpers: runs `UPDATE user S
 export async function issueLoginSession(ctx: IContextLogin, userId: Types.ObjectId, stamp: string): Promise<string>
 ```
 
-Creates the login session of an authenticated user and returns its access token: generates an access token and a refresh token (uuid v4 each) and an `accessTokenExpiry()` (30–90 minute jitter), stores them with `setRedisLoginSession(userId, { accessToken, accTokenExp, refreshToken, stamp })`, then sets the `refresh_token` cookie with `setLoginCookies(ctx, refreshToken)`. `stamp` is the user's mark as the login transaction read it (`ensureLoginStamp`), taken from the last run of the transaction callback. Both hashes carry it. Never read the mark again here: a revoke that landed after the transaction read it must leave this session stamped with the older mark, dead at its first use. The cookie is set only after the Redis write succeeded; a failed write throws `throwInternalError()` (see `setRedisLoginSession`) and sets no cookie. `loginRememberme`, `login4Ever` and `loginAdmin` call it once per login, **after** their transaction has committed. The MongoDB driver re-runs a `withTransaction` callback when the commit fails with a `TransientTransactionError`, so a session created inside the callback would be created once per run: one token pair and one `Set-Cookie` header each, with the earlier Redis keys left behind, and a commit that finally failed would still leave a live session and a cookie behind a `500`.
+Creates the login session of an authenticated user and returns its access token: generates an access token and a refresh token (uuid v4 each) and an `accessTokenExpiry()` (30–90 minute jitter), stores them with `setRedisLoginSession(userId, { accessToken, accTokenExp, refreshToken, stamp })`, then sets the refresh cookie with `setLoginCookies(ctx, refreshToken)` (named by `REFRESH_COOKIE_HOST_PREFIX`: `refresh_token`, or `__Host-refresh_token`, see `lib-core.md`). A bad value of that variable throws a plain `Error` first, before the first Redis write (`refreshCookieMode()` is called at the top), so no session is stored with no cookie. `stamp` is the user's mark as the login transaction read it (`ensureLoginStamp`), taken from the last run of the transaction callback. Both hashes carry it. Never read the mark again here: a revoke that landed after the transaction read it must leave this session stamped with the older mark, dead at its first use. The cookie is set only after the Redis write succeeded; a failed write throws `throwInternalError()` (see `setRedisLoginSession`) and sets no cookie. `loginRememberme`, `login4Ever` and `loginAdmin` call it once per login, **after** their transaction has committed. The MongoDB driver re-runs a `withTransaction` callback when the commit fails with a `TransientTransactionError`, so a session created inside the callback would be created once per run: one token pair and one `Set-Cookie` header each, with the earlier Redis keys left behind, and a commit that finally failed would still leave a live session and a cookie behind a `500`.
 
 **Parameters:**
 
 | Name | Type | Description |
 |---|---|---|
-| ctx | IContextLogin | The Koa context; only `cookies.set` is used |
+| ctx | IContextLogin | The Koa context; `cookies.set` is used, and `request.header.cookie` when there is one (`setLoginCookies`, under `REFRESH_COOKIE_HOST_PREFIX=migrate`) |
 | userId | Types.ObjectId | The authenticated user's Mongo `_id` |
 | stamp | string | The user's mark, from `ensureLoginStamp` |
 
 **Returns:** `Promise<string>` — the new access token.
 
-**Throws:** `throwInternalError()` — when `setRedisLoginSession` fails.
+**Throws:** `throwInternalError()` — when `setRedisLoginSession` fails. A plain `Error` that names `REFRESH_COOKIE_HOST_PREFIX` when the variable holds an unknown value, before anything is written.
 
 ### `setRedisLoginSession`
 
@@ -875,7 +875,7 @@ The user's mark for a login, ensured under a deadline: `withDeadline(ensureUserS
 export function readRefreshState(ctx: IContextRefresh): { oldRefresh: string; userId: string; stamp: string }
 ```
 
-The 499 check of the `refresh` resolver, moved out to keep `refresh.resolve` inside the complexity and 50-line caps. Throws `throwRefreshTokenRequired()` (499) unless `ctx.state.user` exists, `refreshToken` is a non-empty string, `id` is neither `undefined` nor `null`, and `stamp` is a non-empty string. Returns the key of the session being rotated, the user id as text, and the stamp the successor inherits. Of this package's middleware only `authenticatedAuthorizationHandler` sets all three. A missing or empty `stamp` gets the same 499: a successor without a stamp would be a legacy session, valid again after a revoke.
+The 499 check of the `refresh` resolver, moved out to keep `refresh.resolve` inside the complexity and 50-line caps. Throws `throwRefreshTokenRequired()` (499) unless `ctx.state.user` exists, `refreshToken` is a non-empty string, `id` is an ObjectId or a string whose text is exactly 24 hexadecimal digits (any case), and `stamp` is a non-empty string. The id is read structurally and `toString()` is never called, here or later in `refresh` (the access hash is built from a copy of `ctx.state.user` that leaves `id` out of the stringification, and `id` comes from the text returned here): a string is taken as it is, anything with a `toHexString()` method is read through it, and the text is lower-cased and tested against `/^[0-9a-f]{24}$/`; `0`, `false`, `{}`, `[]`, `''`, a string of 23 or 25 digits, an object whose `toHexString()` returns `zz` or something that is not a string, all get the 499. The pattern is written out in this file, with no `mongoose` import, so that `refresh` does not add `mongoose` to its runtime reach in `peer-reach.json`. Returns the key of the session being rotated, the user id as 24 lower-case hex digits (which `refresh` writes into both new hashes), and the stamp the successor inherits. Of this package's middleware only `authenticatedAuthorizationHandler` sets all three. A missing or empty `stamp` gets the same 499: a successor without a stamp would be a legacy session, valid again after a revoke.
 
 ### `updateAdminLoginStats`
 
@@ -1266,6 +1266,52 @@ It exists because the constructor is too lenient to take a Redis value as it com
 ## `lib/withDeadline`
 
 `withDeadline(work, milliseconds, message)` answers what the promise `work` answers, or rejects with `Error(message)` when it has not settled in time; the longest delay is the one a Node.js timer takes (2147483647 ms). It does not stop the work. `files/scanVirus` wraps every call to `clamscan` in it.
+
+## `lib/readCookiePair`
+
+**Import:** _internal — not exported_ (`src/private/lib/readCookiePair.mts`)
+
+**Signature:**
+```ts
+export interface ICookiePair {
+	token: string | undefined
+	signature: string | undefined
+	tokenCount: number
+	signatureCount: number
+}
+
+export function readCookiePair(header: string, name: string): ICookiePair
+```
+
+The one place that reads the signed refresh cookie from the raw `Cookie` header; `verifySignedRefreshToken` calls it through `readRefreshCookiePair` (below) with the name that `REFRESH_COOKIE_HOST_PREFIX` picks, and both `authenticatedAuthorizationHandler` and `authenticatedLogoutHandler` reach it through that function. It splits the header on `;`, then each pair on `=` (the value is the text up to the next `=`, as the parser read it before), and looks at two names only, `name` and `<name>.sig`, each into its own variable: a cookie named `__proto__` or `constructor` changes nothing, because no object is keyed by a client-chosen name. `token` and `signature` are the last value of each name (`undefined` when absent); `tokenCount` and `signatureCount` count the cookies of each name, counted by name, so an empty value (`name=`) or a name with no `=` counts as present. The function refuses nothing: `verifySignedRefreshToken` answers 401 (`Duplicate Refresh Cookie`) when either count is above 1. Names are case sensitive and matched whole (`refresh_token2` is not `refresh_token`).
+
+The same file holds three more functions for the `__Host-` name. `isCompletePair(pair)` is `true` when both counts are above 0 (both names occur; an empty value counts). `carriesHostPair(header)` is `true` when the header, `undefined` for a request with none, holds a complete `__Host-refresh_token` pair: `setLoginCookies` uses it as its proof that this browser and this proxy handle the new name. `readRefreshCookiePair(header, mode)` returns the pair of `readCookiePair` plus the `name` it was read under: mode `off` reads `refresh_token`; `host` reads `__Host-refresh_token` only, whatever else the header holds; `migrate` reads `__Host-refresh_token` when its pair is complete and `refresh_token` otherwise, so a half `__Host-` pair does not hide the old one. The caller refuses a count above 1 of the picked pair and checks the signature over `<name>=<token>`.
+
+## `lib/refreshCookieMode`
+
+**Import:** _internal — not exported_ (`src/private/lib/refreshCookieMode.mts`)
+
+**Signature:**
+```ts
+export const REFRESH_COOKIE_NAME = 'refresh_token'
+export const REFRESH_COOKIE_HOST_NAME = '__Host-refresh_token'
+export type TRefreshCookieName = typeof REFRESH_COOKIE_NAME | typeof REFRESH_COOKIE_HOST_NAME
+export type TRefreshCookieMode = 'off' | 'migrate' | 'host'
+export function refreshCookieMode(): TRefreshCookieMode
+```
+
+The two names of the refresh cookie, and the reader of the switch `REFRESH_COOKIE_HOST_PREFIX`. Every site that names the cookie takes the name from here: `setLoginCookies`, `clearRefreshCookies`, `verifySignedRefreshToken` (through `readCookiePair`), and, as a type, `ICookies` and `TCookieRefreshToken` (which stay type-only files, with no runtime code). `refreshCookieMode()` answers `'off'` for an unset, empty or `false` variable, `'migrate'` for `migrate` and `'host'` for `true`; any other value, compared exactly (`TRUE`, ` true`), throws a plain `Error` that names the variable. It reads `process.env` at each call and keeps nothing: a module-level constant would be frozen by the module cache and read before the importers ran `loadEnv()`. The module imports nothing, `loadEnv` included, so it adds nothing to the runtime reach of any subpath in `peer-reach.json`. It is called when `authenticatedAuthorizationHandler(keys)` and `authenticatedLogoutHandler(keys)` are created (a bad value stops the app at start), and at each use, before anything is written or swallowed: in `verifySignedRefreshToken`, before the `try` of the `logout` mutation (its `catch` ignores errors), and before the first Redis write of `issueLoginSession` and of `refresh`.
+
+## `lib/clearRefreshCookies`
+
+**Import:** _internal — not exported_ (`src/private/lib/clearRefreshCookies.mts`)
+
+**Signature:**
+```ts
+export function clearRefreshCookies(ctx: { cookies: ICookies }, mode: TRefreshCookieMode): void
+```
+
+Expires the refresh cookie in the browser: `ctx.cookies.set(<name>, '', refreshTokenOptions)`, which Koa turns into a `Set-Cookie` with an empty value and an expiry in 1970, plus the `.sig` cookie when the app has keys (the `.sig` of an expired cookie keeps a value, only its expiry matters). Mode `off` expires `refresh_token` only, in exactly one call, as before the variable existed. `migrate` and `host` expire `__Host-refresh_token` first and then `refresh_token`, because the browser may hold either pair. The caller passes the mode it read before anything was written: the `logout` mutation reads it before its `try`, `authenticatedLogoutHandler` on its `204` path. The headers are pinned on a real Koa app in `test/koa/refreshCookie.koa.spec.mts`; a browser was not run.
 
 ## `lib/createLimiter`
 

@@ -15,6 +15,7 @@ import { Types } from 'mongoose'
 import { expectGraphQLErrorAsync } from '../../../helpers/assertGraphQLError.mjs'
 import { envLoadedByImport } from '../../../helpers/dotenvProbeS2.mjs'
 import { fakeRedisMulti, type IFakeMulti, type ISessionWrite } from '../../../helpers/fakeRedisMulti.mjs'
+import '../../../helpers/refreshCookieEnv.mjs'
 import { ISentryProbe, startSentryProbe } from '../../../helpers/sentryProbeS2.mjs'
 
 // stamp guard validated session against, in ctx.state.user.stamp
@@ -96,6 +97,34 @@ describe('refresh — mutation guards', () => {
 		expect(keys[0]).to.match(new RegExp(`^pfx:access:${UUID}$`, 'i'))
 		expect(keys[1]).to.match(new RegExp(`^pfx:refresh:${UUID}$`, 'i'))
 		expect(probe.texts()).to.deep.equal(['Redis connection lost'])
+	})
+
+	it('lost race (the DEL of the old key answers 0): 498, no Sentry report, both new keys deleted, no cookie', async () => {
+		// Expected outcome of 2 tabs with 1 cookie, not an error: reporting it would fire an alert per double click.
+		// Catch path reports every other failure → this spec fail if the claim check move inside the try and throw.
+		const ctx = makeCtx(new Types.ObjectId())
+		delStub.callsFake((key: string) => Promise.resolve(key === 'pfx:refresh:oldToken' ? 0 : 1))
+
+		await expectGraphQLErrorAsync(() => refresh.resolve(null, {}, ctx), 498, 'Invalid Token', 'Refresh Token is expired or deleted by Admin.')
+		await probe.flush()
+
+		expect(probe.events, 'lost race is not reported').to.have.lengthOf(0)
+		const keys = delStub.getCalls().map((c) => c.args[0] as string)
+		expect(keys).to.have.lengthOf(3)
+		expect(keys[0]).to.equal('pfx:refresh:oldToken')
+		expect(keys[1]).to.match(new RegExp(`^pfx:access:${UUID}$`, 'i'))
+		expect(keys[2]).to.match(new RegExp(`^pfx:refresh:${UUID}$`, 'i'))
+		expect((ctx as unknown as { cookies: { set: sinon.SinonStub } }).cookies.set.called).to.equal(false)
+	})
+
+	it('a failing DEL of the old key IS reported (once) and answers 500: only the lost race is silent', async () => {
+		// pair of the spec above: same place, other cause → the report must stay
+		delStub.callsFake((key: string) => (key === 'pfx:refresh:oldToken' ? Promise.reject(new GraphQLError('Redis down')) : Promise.resolve(1)))
+
+		await expectGraphQLErrorAsync(() => refresh.resolve(null, {}, makeCtx(new Types.ObjectId())), 500, 'Redis down')
+		await probe.flush()
+
+		expect(probe.texts()).to.deep.equal(['Redis down'])
 	})
 
 	it('failing cleanup: the ORIGINAL error is reported to Sentry and the client still gets the fixed 500', async () => {

@@ -62,16 +62,16 @@ Guard for the **refresh endpoint only** — not a general resource handler. The 
 
 | Name | Type | Description |
 |---|---|---|
-| keys | Keygrip | Keygrip instance (secret keys) used to verify the `refresh_token`/`refresh_token.sig` cookie pair. |
+| keys | Keygrip | Keygrip instance (secret keys) used to verify the refresh cookie pair: `refresh_token` / `refresh_token.sig`, or `__Host-refresh_token` / `__Host-refresh_token.sig` under `REFRESH_COOKIE_HOST_PREFIX` (see `verifySignedRefreshToken`). |
 
 **Returns:** `(ctx, next) => Promise<unknown>` — the Koa middleware; resolves with whatever `next()` resolves with.
 
-**Throws:** everything `verifySignedRefreshToken` can throw (`412`, `499` ×2, `401` — see below), plus:
+**Throws:** a plain `Error` that names `REFRESH_COOKIE_HOST_PREFIX` when the factory is called with that variable set to a value other than unset, empty, `false`, `migrate` or `true`, so the app stops at start; the same `Error` at each request if the variable changed since. Everything `verifySignedRefreshToken` can throw (`412`, `499` ×2, `401` — see below), plus:
 - `403 Forbidden` (`throwForbiddenError`) — session marked `disabled`/`deleted`.
 - `498 Invalid Token` (`throwRefreshTokenExpiredOrDeleted`) — no Redis session for the refresh key and no valid `x-introspectioncode` (a matching header does not count outside `NODE_ENV` `'development'` / `'test'`), **or** a Redis hash exists but its `id` is missing or is not 24 hex digits, **or** the session is no longer current under the user's mark, a revoke (the introspection header never rescues those two cases).
 - `500 Internal Server Error` — the `HGETALL` or the ensure transaction fails (the Redis user of the refresh service needs `MULTI`, `EXEC`, `SETNX`, `EXPIRE` and `GET` as well).
 
-**Notes:** `ctx.state.user.refreshToken` is stored **with** its `refresh:` prefix already applied — do not re-prefix it downstream. Reads env `REDIS_KEY`, `INTROSPECTION_CODE`, `NODE_ENV` (the last two via `verifyIntrospectionCode` — `NODE_ENV` gates whether `INTROSPECTION_CODE` is consulted at all, 6.0.0+). A `disabled`/`deleted` flag on the refresh hash gives `403` here and stops further refreshes, but the access tokens already issued stay valid until their TTL, and `refresh` does not revoke the previous access token. To end all of them at once call `revokeUserSessions`: see "Ending the sessions of a user" under `authenticatedResourceHandler`. `refresh` refuses (`499`) a call unless `ctx.state.user` exists, its `refreshToken` is a non-empty string, its `id` is neither `undefined` nor `null` and its `stamp` is a non-empty string. This handler is the only one in this package that sets all three (`authenticatedLogoutHandler` sets `refreshToken` but no `id`, `authenticatedResourceHandler` sets the `id` and the hash's own `stamp` but no `refreshToken`), so it has to sit in front of `refresh`. A guard of your own in front of `refresh` must set `ctx.state.user.stamp` to the mark it validated the session against (`ensureUserStamp`, then `isStampCurrent`). `refresh` copies that stamp into the new session and never reads the mark itself.
+**Notes:** `ctx.state.user.refreshToken` is stored **with** its `refresh:` prefix already applied — do not re-prefix it downstream. Reads env `REDIS_KEY`, `INTROSPECTION_CODE`, `NODE_ENV` (the last two via `verifyIntrospectionCode` — `NODE_ENV` gates whether `INTROSPECTION_CODE` is consulted at all, 6.0.0+). A `disabled`/`deleted` flag on the refresh hash gives `403` here and stops further refreshes, but the access tokens already issued stay valid until their TTL, and `refresh` does not revoke the previous access token. To end all of them at once call `revokeUserSessions`: see "Ending the sessions of a user" under `authenticatedResourceHandler`. `refresh` refuses (`499`) a call unless `ctx.state.user` exists, its `refreshToken` is a non-empty string, its `id` is an ObjectId or a string of exactly 24 hexadecimal digits and its `stamp` is a non-empty string (the id is read as text and lower-cased, any other shape gets the `499`). This handler is the only one in this package that sets all three (`authenticatedLogoutHandler` sets `refreshToken` but no `id`, `authenticatedResourceHandler` sets the `id` and the hash's own `stamp` but no `refreshToken`), so it has to sit in front of `refresh`. A guard of your own in front of `refresh` must set `ctx.state.user.stamp` to the mark it validated the session against (`ensureUserStamp`, then `isStampCurrent`). `refresh` copies that stamp into the new session and never reads the mark itself. A refresh token works once: of two `refresh` calls with one cookie, the one whose `DEL` of the old refresh key answers `1` gets the new session and the other answers `498` (see [`refresh`](./graphql-mutations.md#refresh)), which a client must expect from a second tab.
 
 ## `verifySignedRefreshToken`
 
@@ -82,7 +82,7 @@ Guard for the **refresh endpoint only** — not a general resource handler. The 
 export function verifySignedRefreshToken(ctx: IContextRefresh, keys: Keygrip): string
 ```
 
-Parses the raw `Cookie` header (`ctx.request.header.cookie`) by hand — splitting on `;` then `=` per pair — rather than relying on `ctx.cookies`. Only the `refresh_token` and `refresh_token.sig` pairs are kept, each in its own local variable; every other cookie is ignored, so a cookie name chosen by the client is never used as a property key. It then verifies the signature with `keys.index(\`refresh_token=${refreshToken}\`, signature)` (Keygrip). Returns the Redis-ready key.
+Parses the raw `Cookie` header (`ctx.request.header.cookie`) by hand — splitting on `;` then `=` per pair — rather than relying on `ctx.cookies`. Which pair is read follows `REFRESH_COOKIE_HOST_PREFIX`, read at each call (`refreshCookieMode()`, a private function; see `setLoginCookies` in `lib-core.md`): unset, empty or `false` reads the `refresh_token` pair; `true` reads the `__Host-refresh_token` pair only, and a `refresh_token` pair in the same request is ignored (neither a duplicate nor an error); `migrate` reads the `__Host-` pair when both of its names occur, and otherwise the `refresh_token` pair, so a half `__Host-` pair does not hide the old one. The reading is done by one private helper, `readCookiePair(header, name)` (`src/private/lib/readCookiePair.mts`; `readRefreshCookiePair` picks the name by the mode), which keeps only the two names of the pair, each in its own local variable, and counts how often each name occurs (an empty value counts); every other cookie is ignored, so a cookie name chosen by the client is never used as a property key. A request that carries more than one cookie of either name of the picked pair (`refresh_token` and `refresh_token.sig`, or the two `__Host-` names) is refused with `401` before anything else is checked: a browser can hold two cookies of one name (a sibling subdomain can plant one for the parent domain, or an old one outlives a change of path), the last one used to win, and the server cannot tell which of two is the real one. `authenticatedLogoutHandler` calls this same function, so it refuses a request with duplicates too. It then verifies the signature with `keys.index(\`${name}=${refreshToken}\`, signature)` (Keygrip), where `name` is the name of the pair that was picked: a pair signed under one name never verifies under the other. Returns the Redis-ready key, `refresh:<uuid>`, under either name.
 
 **Parameters:**
 
@@ -94,9 +94,11 @@ Parses the raw `Cookie` header (`ctx.request.header.cookie`) by hand — splitti
 **Returns:** `string` — `` `refresh:${refreshToken}` `` — the `refresh:` prefix is **already included**; callers must not prepend it again (a documented double-prefix pitfall).
 
 **Throws:**
+- a plain `Error` that names `REFRESH_COOKIE_HOST_PREFIX` — the variable holds a value other than unset, empty, `false`, `migrate` or `true`. Read first, so it is thrown also when the request has no `Cookie` header (not a `412`).
 - `412 Precondition Failed` (`throwPreconditionFailedNoAuthCookie`) — no `Cookie` header at all.
-- `499 Token Required` (`throwRefreshTokenRequired`) — `refresh_token` cookie missing.
-- `499 Token Required` (`throwRefreshTokenSignatureRequired`) — `refresh_token.sig` cookie missing.
+- `401 Unauthorized` (`throwUnauthorizedError('Duplicate Refresh Cookie')`) — more than one cookie of either name of the picked pair (`refresh_token` / `refresh_token.sig`, or `__Host-refresh_token` / `__Host-refresh_token.sig`; an empty value counts as a cookie). Checked first among the cookie checks, before the two `499` below and before the signature. A browser that holds two such cookies can neither refresh nor log out through the package until the stray cookie is removed at the client or the proxy, or expires (up to 90 days); see L28 of `docs/security.md`.
+- `499 Token Required` (`throwRefreshTokenRequired`) — the cookie of the picked pair is missing (`refresh_token`, or `__Host-refresh_token`). With `true`, a request that carries the old pair only is this case.
+- `499 Token Required` (`throwRefreshTokenSignatureRequired`) — the `.sig` cookie of the picked pair is missing.
 - `401 Unauthorized` (`throwUnauthorizedError('Invalid Refresh Cookie signature')`) — `keys.index(...)` returns `-1` (signature doesn't match any registered Keygrip secret).
 
 **Notes:** source carries a `@todo`: *"deve controllare il cookie o l'header o entrambi e cosa fare se manca uno dei due"* (should also consider validating via header, and what to do if only one of cookie/header is present) — currently only the cookie path is implemented; do not silently resolve this without coordinating with the owner.
@@ -108,12 +110,13 @@ Parses the raw `Cookie` header (`ctx.request.header.cookie`) by hand — splitti
 **Signature:**
 ```ts
 export type TCookieRefreshToken = {
-	refresh_token?: string
-	'refresh_token.sig'?: string
+	[Key in TRefreshCookieName | `${TRefreshCookieName}.sig`]?: string
 }
 ```
 
-Shape of the two refresh cookies as a map. Both fields are optional because either may be absent from the raw `Cookie` header. `verifySignedRefreshToken` no longer builds this map — it reads the two values into local variables — so the type is kept only for consumers that already import it.
+where `TRefreshCookieName` is `'refresh_token' | '__Host-refresh_token'` (a type of the private module `refreshCookieMode`; the `.d.mts` imports it by relative path), so the type has the four optional keys `refresh_token`, `refresh_token.sig`, `__Host-refresh_token` and `__Host-refresh_token.sig`.
+
+Shape of the refresh cookies as a map. Both fields are optional because either may be absent from the raw `Cookie` header. `verifySignedRefreshToken` no longer builds this map — it reads the two values into local variables — so the type is kept only for consumers that already import it.
 
 ## `authenticatedLogoutHandler`
 
@@ -132,12 +135,14 @@ Middleware for the logout endpoint. Reads the signed refresh cookie (`ctx.reques
 |---|---|---|
 | keys | Keygrip | Keygrip instance used by `verifySignedRefreshToken` to verify the refresh cookie signature. |
 
+A bad `REFRESH_COOKIE_HOST_PREFIX` throws a plain `Error` when the factory is called (so the app stops at start) and again at each request.
+
 **Returns:** `(ctx, next) => Promise<unknown>` — the Koa middleware; resolves with whatever `next()` resolves with.
 
 **Throws:**
 - `412 Precondition Failed` (`throwPreconditionFailedNoAuthCookie`) — cookie header missing and no valid `x-introspectioncode` (a matching header does not count outside `NODE_ENV` `'development'` / `'test'`).
-- everything `verifySignedRefreshToken` can throw (`412`, `499` ×2, `401`) when parsing/verifying the refresh cookie.
-- `204 No Content` (`throwAlreadyDone()`) — refresh key not found in Redis (already logged out). The `refresh_token` cookie is expired first (`Set-Cookie` with an empty value, plus the `.sig` cookie when the app has `keys`): the throw ends the request before the `logout` mutation runs, and JavaScript cannot remove an `httpOnly` cookie, so without this a dead 90-day cookie would stay in the browser. `tdwKoaErrorHandler` keeps the header and skips the response body for status `204`, so clients must not expect a JSON payload here. The context needs `cookies` (a Koa context always has it).
+- everything `verifySignedRefreshToken` can throw (`412`, `499` ×2, `401` for a bad signature or for duplicate refresh cookies) when parsing/verifying the refresh cookie. A request with two cookies of one name of the picked pair is refused here too, before any Redis read and before the cookie is cleared.
+- `204 No Content` (`throwAlreadyDone()`) — refresh key not found in Redis (already logged out). The refresh cookie is expired first (`clearRefreshCookies`: with `REFRESH_COOKIE_HOST_PREFIX` unset that is `refresh_token` only, `Set-Cookie` with an empty value, plus the `.sig` cookie when the app has `keys`; with `migrate` or `true` both `__Host-refresh_token` and `refresh_token`, each with its `.sig`): the throw ends the request before the `logout` mutation runs, and JavaScript cannot remove an `httpOnly` cookie, so without this a dead 90-day cookie would stay in the browser. `tdwKoaErrorHandler` keeps the header and skips the response body for status `204`, so clients must not expect a JSON payload here. The context needs `cookies` (a Koa context always has it).
 
 **Notes:** reads env `REDIS_KEY`, `INTROSPECTION_CODE`, `NODE_ENV` (the last two via `verifyIntrospectionCode` — `NODE_ENV` gates whether `INTROSPECTION_CODE` is consulted at all, 6.0.0+). The access-token half of the flow is deliberately soft-failing (no throw, header optional) — only the refresh half is mandatory for a successful logout. Through 11.0.0 a missing `Authorization` header threw `412` (`throwPreconditionFailedNoAuthHeader`) even though this page called the token optional, and `ctx.state` was replaced wholesale. It never reads the user's mark (see `revokeUserSessions`): a session that was revoked can still log out, which deletes its keys.
 

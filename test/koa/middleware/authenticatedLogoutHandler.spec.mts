@@ -11,6 +11,7 @@ import { refreshTokenOptions } from '../../../dist/lib/tokenOptions.mjs'
 import { expectGraphQLErrorAsync } from '../../helpers/assertGraphQLError.mjs'
 import { restoreIntrospectionCode, saveIntrospectionCode } from '../../helpers/introspectionCode.mjs'
 import { restoreNodeEnv, saveNodeEnv } from '../../helpers/nodeEnv.mjs'
+import { setRefreshCookieMode } from '../../helpers/refreshCookieEnv.mjs'
 
 // Real Keygrip: verifySignedRefreshToken is a non-stubbable ESM export →
 // supply a properly signed cookie, pass it for real.
@@ -391,6 +392,102 @@ describe('authenticatedLogoutHandler', () => {
 		await expectGraphQLErrorAsync(() => mw(ctx, async () => undefined), 204, '')
 		expect(set.callCount).to.equal(1)
 		expect(set.firstCall.args).to.deep.equal(['refresh_token', '', refreshTokenOptions])
+	})
+
+	it('SECURITY: refuses duplicate refresh cookies with 401 before any Redis read, clears no cookie, sets no user', async () => {
+		// same reader as the refresh guard (B-31): planted pair + real pair → neither is trusted, logout refused too
+		const hGet = sinon.stub(RedisMod.redisClient, 'hGet').resolves('uid')
+		const set = sinon.stub()
+		const mw = authenticatedLogoutHandler(keys)
+		const dupToken = `${VALID_COOKIE}; refresh_token=${TOKEN}`
+		const dupSig = `${VALID_COOKIE}; refresh_token.sig=${SIG}`
+		for (const cookie of [dupToken, dupSig]) {
+			const ctx = { request: { header: { cookie, authorization: `Bearer access:${ACCESS_UUID}` } }, state: {}, cookies: { set } } as never
+			await expectGraphQLErrorAsync(() => mw(ctx, async () => undefined), 401, 'Unauthorized', 'Duplicate Refresh Cookie')
+			expect((ctx as unknown as { state: { user?: unknown } }).state.user).to.equal(undefined)
+		}
+		expect(hGet.called).to.equal(false)
+		expect(set.called).to.equal(false)
+	})
+
+	describe('REFRESH_COOKIE_HOST_PREFIX', () => {
+		const HOST_TOKEN = 'host-logout-uuid'
+		const HOST_COOKIE = `__Host-refresh_token=${HOST_TOKEN}; __Host-refresh_token.sig=${keys.sign(`__Host-refresh_token=${HOST_TOKEN}`)}`
+		const sets = (set: sinon.SinonStub) => set.getCalls().map((c) => c.args)
+
+		it('SECURITY: a bad value stops the app when the middleware is created, not at the first logout', () => {
+			setRefreshCookieMode('migrat')
+
+			expect(() => authenticatedLogoutHandler(keys)).to.throw(Error, 'REFRESH_COOKIE_HOST_PREFIX')
+		})
+
+		it('SECURITY: a bad value set after the middleware was created is an Error at the request, before any Redis read or cookie', async () => {
+			const mw = authenticatedLogoutHandler(keys)
+			const hGet = sinon.stub(RedisMod.redisClient, 'hGet').resolves(null)
+			const set = sinon.stub()
+			setRefreshCookieMode('yes')
+
+			let caught: unknown
+			try {
+				await mw({ request: { header: { cookie: VALID_COOKIE } }, state: {}, cookies: { set } } as never, async () => undefined)
+			} catch (e) {
+				caught = e
+			}
+
+			expect((caught as Error).message).to.include('REFRESH_COOKIE_HOST_PREFIX')
+			expect(hGet.called).to.equal(false)
+			expect(set.called).to.equal(false)
+		})
+
+		it('204 path in migrate and true: both names expired, __Host- first', async () => {
+			for (const value of ['migrate', 'true']) {
+				setRefreshCookieMode(value)
+				sinon.restore()
+				sinon.stub(RedisMod.redisClient, 'hGet').resolves(null)
+				const set = sinon.stub()
+				const cookie = value === 'true' ? HOST_COOKIE : VALID_COOKIE
+				const ctx = { request: { header: { cookie } }, state: {}, cookies: { set } } as never
+
+				await expectGraphQLErrorAsync(() => authenticatedLogoutHandler(keys)(ctx, async () => undefined), 204, '')
+
+				expect(sets(set), value).to.deep.equal([
+					['__Host-refresh_token', '', refreshTokenOptions],
+					['refresh_token', '', refreshTokenOptions]
+				])
+			}
+		})
+
+		it('204 path in off: the old name only, in 1 call, whatever the request carries', async () => {
+			sinon.stub(RedisMod.redisClient, 'hGet').resolves(null)
+			const set = sinon.stub()
+			const ctx = { request: { header: { cookie: `${VALID_COOKIE}; ${HOST_COOKIE}` } }, state: {}, cookies: { set } } as never
+
+			await expectGraphQLErrorAsync(() => authenticatedLogoutHandler(keys)(ctx, async () => undefined), 204, '')
+
+			expect(sets(set)).to.deep.equal([['refresh_token', '', refreshTokenOptions]])
+		})
+
+		it('true: reads the session of the __Host- cookie and leaves the cookie to the logout mutation', async () => {
+			setRefreshCookieMode('true')
+			const hGet = sinon.stub(RedisMod.redisClient, 'hGet').resolves('uid')
+			const set = sinon.stub()
+			const ctx = { request: { header: { cookie: `${VALID_COOKIE}; ${HOST_COOKIE}` } }, state: {}, cookies: { set } } as never
+
+			await authenticatedLogoutHandler(keys)(ctx, async () => undefined)
+
+			expect(hGet.calledOnceWithExactly(`${process.env['REDIS_KEY']}refresh:${HOST_TOKEN}`, 'id')).to.equal(true)
+			expect((ctx as unknown as { state: { user: { refreshToken: string } } }).state.user.refreshToken).to.equal(`refresh:${HOST_TOKEN}`)
+			expect(set.called).to.equal(false)
+		})
+
+		it('true: the old cookie alone is no session: 499 and no Redis read', async () => {
+			setRefreshCookieMode('true')
+			const hGet = sinon.stub(RedisMod.redisClient, 'hGet').resolves('uid')
+			const ctx = { request: { header: { cookie: VALID_COOKIE } }, state: {}, cookies: { set: sinon.stub() } } as never
+
+			await expectGraphQLErrorAsync(() => authenticatedLogoutHandler(keys)(ctx, async () => undefined), 499, 'Token Required')
+			expect(hGet.called).to.equal(false)
+		})
 	})
 
 	it('does not touch the cookie on the success path (the logout mutation clears it)', async () => {

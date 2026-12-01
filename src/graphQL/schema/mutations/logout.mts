@@ -2,9 +2,10 @@ import { IContextLogout } from '@context/IContextLogout.mjs'
 import { redisClient } from '@dataSources/Redis.mjs'
 import { isValidUuidV4 } from '@lib/isValidUuidV4.mjs'
 import { buildPrefixedRedisKey } from '@lib/Redis/buildPrefixedRedisKey.mjs'
-import { refreshTokenOptions } from '@lib/tokenOptions.mjs'
 import { deleteRefreshSession } from '@private/graphQL/schema/mutations/deleteRefreshSession.mjs'
+import { clearRefreshCookies } from '@private/lib/clearRefreshCookies.mjs'
 import { loadEnv } from '@private/lib/loadEnv.mjs'
+import { refreshCookieMode } from '@private/lib/refreshCookieMode.mjs'
 import * as Sentry from '@private/lib/sentry.mjs'
 import { GraphQLBoolean, GraphQLNonNull } from 'graphql'
 
@@ -14,9 +15,13 @@ export const logout = {
 	description: 'logout',
 	type: new GraphQLNonNull(GraphQLBoolean),
 	async resolve(_: unknown, {}, ctx: IContextLogout) {
+		// A bad REFRESH_COOKIE_HOST_PREFIX is a mistake of the deployment, not a failure of this logout: read it before the try,
+		// whose catch ignores errors, so that it reaches the app
+		const mode = refreshCookieMode()
+
 		try {
 			// clear the cookie first: a Redis failure below must not leave the cookie in the browser
-			ctx.cookies.set('refresh_token', '', refreshTokenOptions)
+			clearRefreshCookies(ctx, mode)
 
 			// delete the refresh session used to make this call
 			// buildPrefixedRedisKey is idempotent: the tokens are already prefixed when ctx.state.user

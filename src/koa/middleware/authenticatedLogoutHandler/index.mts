@@ -2,8 +2,9 @@ import { IContextLogout } from '@context/IContextLogout.mjs'
 import { IContextRefresh } from '@context/IContextRefresh.mjs'
 import { redisClient } from '@dataSources/Redis.mjs'
 import { isValidUuidV4 } from '@lib/isValidUuidV4.mjs'
-import { refreshTokenOptions } from '@lib/tokenOptions.mjs'
+import { clearRefreshCookies } from '@private/lib/clearRefreshCookies.mjs'
 import { loadEnv } from '@private/lib/loadEnv.mjs'
+import { refreshCookieMode } from '@private/lib/refreshCookieMode.mjs'
 import { verifyIntrospectionCode } from '@private/lib/verifyIntrospectionCode.mjs'
 import { throwAlreadyDone } from '@throw/throwAlreadyDone.mjs'
 import { throwPreconditionFailedNoAuthCookie } from '@throw/throwPreconditionFailedNoAuthCookie.mjs'
@@ -26,7 +27,7 @@ const extractBearerAccessToken = (authorization: string | undefined): string =>
 		? authorization.replace('Bearer ', '')
 		: ''
 
-export const authenticatedLogoutHandler = (keys: Keygrip) => async (ctx: IContextLogout, next: Next) => {
+const logoutHandler = (keys: Keygrip) => async (ctx: IContextLogout, next: Next) => {
 	/***************************
 	 * CLIENT:
 	 * - in authorization: ctx.request.header.authorization = Bearer ACCESS_TOKEN_HERE (optional)
@@ -48,7 +49,7 @@ export const authenticatedLogoutHandler = (keys: Keygrip) => async (ctx: IContex
 		if (redRefreshSession == null) {
 			// The session is gone but the signed httpOnly cookie is still in the browser, and only a Set-Cookie
 			// can remove it: expire it here, because the throw below stops the request before the logout mutation.
-			ctx.cookies.set('refresh_token', '', refreshTokenOptions)
+			clearRefreshCookies(ctx, refreshCookieMode())
 			throw throwAlreadyDone()
 		}
 		// keep the other keys of ctx.state: earlier middleware (request id, locale, tracing) put them there.
@@ -74,4 +75,11 @@ export const authenticatedLogoutHandler = (keys: Keygrip) => async (ctx: IContex
 		}
 	} // else introspection
 	return next() as Promise<unknown>
+}
+
+export const authenticatedLogoutHandler = (keys: Keygrip) => {
+	// a bad REFRESH_COOKIE_HOST_PREFIX stops the app at start, not at the first logout
+	refreshCookieMode()
+
+	return logoutHandler(keys)
 }

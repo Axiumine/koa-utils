@@ -5,8 +5,7 @@ loadEnv()
 const baseOptions = {
 	httpOnly: true,
 	sameSite: 'Strict',
-	secure: false, // rewrite a true in Nginx !
-	expirationDate: 0
+	secure: false // rewrite a true in Nginx !
 }
 
 export const accessTokenOptions = {

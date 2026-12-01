@@ -20,6 +20,7 @@ import mongoose, { Types } from 'mongoose'
 
 import { expectGraphQLErrorAsync } from '../../../helpers/assertGraphQLError.mjs'
 import { fakeRedisMulti, type IFakeMulti, type TExecHandler } from '../../../helpers/fakeRedisMulti.mjs'
+import '../../../helpers/refreshCookieEnv.mjs'
 import { ISentryProbe, startSentryProbe } from '../../../helpers/sentryProbeS2.mjs'
 
 interface ILoginCase {

@@ -11,6 +11,7 @@ import sinon from 'sinon'
 
 import { envLoadedByImport } from '../../../helpers/dotenvProbeS2.mjs'
 import { fakeRedisMulti, type IFakeMulti } from '../../../helpers/fakeRedisMulti.mjs'
+import '../../../helpers/refreshCookieEnv.mjs'
 import { ISentryProbe, startSentryProbe } from '../../../helpers/sentryProbeS2.mjs'
 
 function makeCtx(refreshToken: string, accessToken?: string) {

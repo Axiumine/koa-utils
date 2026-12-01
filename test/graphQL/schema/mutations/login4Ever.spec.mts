@@ -14,6 +14,7 @@ import mongoose, { Types } from 'mongoose'
 
 import { expectGraphQLErrorAsync } from '../../../helpers/assertGraphQLError.mjs'
 import { FAKE_SEED_STAMP, fakeRedisMulti, type IFakeMulti } from '../../../helpers/fakeRedisMulti.mjs'
+import '../../../helpers/refreshCookieEnv.mjs'
 
 // ---------------------------------------------------------------------------
 

@@ -19,6 +19,7 @@ import { createClient } from 'redis'
 import { expectGraphQLErrorAsync } from '../../../helpers/assertGraphQLError.mjs'
 import { fakeRedisMulti, type IFakeMulti } from '../../../helpers/fakeRedisMulti.mjs'
 import { startFakeRedisServer } from '../../../helpers/fakeRedisServer.mjs'
+import { setRefreshCookieMode } from '../../../helpers/refreshCookieEnv.mjs'
 
 // ---------------------------------------------------------------------------
 
@@ -361,6 +362,81 @@ describe('refresh — order and cleanup', () => {
 		expect(delStub.callCount).to.equal(3)
 	})
 
+	describe('single use: only the call whose DEL removed the old refresh key gets a session (B-07)', () => {
+		// del of the old key answers 0: another request redeemed it first, or a logout deleted it after the guard read it
+		const lose = () => delStub.callsFake((key: string) => Promise.resolve(key.includes('refresh:oldToken') ? 0 : 1))
+
+		it('SECURITY: answers 498 and sets no cookie when the old key was already gone', async () => {
+			const multi = fakeRedisMulti()
+			lose()
+			const ctx = makeCtx({ refreshToken: 'refresh:oldToken' })
+
+			await expectGraphQLErrorAsync(
+				() => refresh.resolve(null, {}, ctx),
+				498,
+				'Invalid Token',
+				'Refresh Token is expired or deleted by Admin.'
+			)
+
+			expect(ctx.cookies.set.called, 'no Set-Cookie for a refused refresh').to.equal(false)
+			expect(multi.execs, 'both successors were written before the claim').to.have.lengthOf(2)
+		})
+
+		it('SECURITY: deletes both new keys, and only them besides the old key', async () => {
+			// loser holds no live session: nobody has the 2 successors yet
+			const multi = fakeRedisMulti()
+			lose()
+
+			await expectGraphQLErrorAsync(() => refresh.resolve(null, {}, makeCtx({ refreshToken: 'refresh:oldToken' })), 498, 'Invalid Token')
+
+			const written = multi.execs.map((exec) => exec[0]?.args[0] as string)
+			const deleted = delStub.getCalls().map((c) => c.args[0] as string)
+			expect(deleted).to.have.lengthOf(3)
+			expect(deleted[0]).to.include('refresh:oldToken')
+			expect(deleted.slice(1)).to.have.members(written)
+		})
+
+		it('still answers 498 when the cleanup of the new keys fails', async () => {
+			// cleanup is best effort: dead hashes expire by TTL, the answer must not turn into a 500
+			fakeRedisMulti()
+			delStub.callsFake((key: string) => (key.includes('refresh:oldToken') ? Promise.resolve(0) : Promise.reject(new Error('Redis down'))))
+
+			await expectGraphQLErrorAsync(() => refresh.resolve(null, {}, makeCtx({ refreshToken: 'refresh:oldToken' })), 498, 'Invalid Token')
+		})
+
+		it('refuses on any reply but 1: a reply of 2 or undefined is no claim either', async () => {
+			// 1 = this call removed the key. Anything else = no proof → no session
+			fakeRedisMulti()
+			for (const reply of [2, undefined]) {
+				delStub.callsFake((key: string) => Promise.resolve(key.includes('refresh:oldToken') ? reply : 1))
+				const ctx = makeCtx({ refreshToken: 'refresh:oldToken' })
+
+				await expectGraphQLErrorAsync(() => refresh.resolve(null, {}, ctx), 498, 'Invalid Token')
+
+				expect(ctx.cookies.set.called, `reply ${String(reply)}`).to.equal(false)
+			}
+		})
+
+		it('2 refreshes with one cookie: one wins and sets its cookie, the other gets 498', async () => {
+			// stateful: del of a key answers 1 once, then 0 → models the 2nd DEL of the same key
+			fakeRedisMulti()
+			const gone = new Set<string>()
+			delStub.callsFake((key: string) => {
+				const first = !gone.has(key)
+				gone.add(key)
+				return Promise.resolve(first ? 1 : 0)
+			})
+			const winnerCtx = makeCtx({ refreshToken: 'refresh:oldToken' })
+			const loserCtx = makeCtx({ refreshToken: 'refresh:oldToken' })
+
+			const outcomes = await Promise.allSettled([refresh.resolve(null, {}, winnerCtx), refresh.resolve(null, {}, loserCtx)])
+
+			expect(outcomes.map((o) => o.status)).to.deep.equal(['fulfilled', 'rejected'])
+			expect(winnerCtx.cookies.set.calledOnce).to.equal(true)
+			expect(loserCtx.cookies.set.called).to.equal(false)
+		})
+	})
+
 	it('SECURITY: a failing cleanup does not leak the driver error: still 500 Internal Server Error', async () => {
 		// Cleanup del rejecting (Redis down) skipped tryCatchRethrow → raw driver text reached the client.
 		fakeRedisMulti(() => Promise.reject(new Error('The client is closed')))
@@ -425,6 +501,25 @@ describe('refresh — precondition: a refresh session was authenticated', () => 
 		await expectRefused(makeCtxWithState({ id: null, refreshToken: 'refresh:oldToken', stamp: STAMP }))
 	})
 
+	it('SECURITY: refuses an id that is not 24 hex digits: nothing is written, nothing deleted, no cookie', async () => {
+		// bad id once made 2 junk hashes (90 d refresh, 30-90 min access) + a cookie; own guards answer 498 at 1st use
+		const hex = new Types.ObjectId().toHexString()
+		const bad: unknown[] = ['', 'xyz', hex.slice(1), `${hex}0`, 0, false, Number.NaN, {}, [], { toHexString: () => 'zz' }, { toHexString: () => '0'.repeat(25) }]
+		for (const id of bad) {
+			await expectRefused(makeCtxWithState({ id, refreshToken: 'refresh:oldToken', stamp: STAMP }))
+		}
+	})
+
+	it('SECURITY: an id with a toString that throws gets 499, not a raw error', async () => {
+		// toString threw before the try → raw Error reached the client outside tryCatchRethrow
+		const id = {
+			toString() {
+				throw new Error('boom')
+			}
+		}
+		await expectRefused(makeCtxWithState({ id, refreshToken: 'refresh:oldToken', stamp: STAMP }))
+	})
+
 	it('SECURITY: refuses a missing state.user, as the x-introspectioncode bypass leaves it', async () => {
 		// authenticatedAuthorizationHandler skip ctx.state.user on the introspection path. Old code crashed
 		// with a raw TypeError on `ctx.state.user.id` there, so that path never reached a working refresh.
@@ -442,6 +537,56 @@ describe('refresh — precondition: a refresh session was authenticated', () => 
 	it('SECURITY: refuses a stamp that is not a string', async () => {
 		await expectRefused(makeCtxWithState({ id: new Types.ObjectId(), refreshToken: 'refresh:oldToken', stamp: 12345 }))
 		await expectRefused(makeCtxWithState({ id: new Types.ObjectId(), refreshToken: 'refresh:oldToken', stamp: null }))
+	})
+
+	it('writes the id as 24 lower-case hex digits into both hashes, whatever the case the guard left', async () => {
+		// upper-case hex = same ObjectId for the guards (`/i`) but another text → 2 spellings of 1 user in Redis
+		const hex = new Types.ObjectId().toHexString()
+		const result = (await refresh.resolve(null, {}, makeCtx({ id: hex.toUpperCase() }))) as { status: boolean }
+
+		expect(result.status).to.equal(true)
+		for (const name of ['access:', 'refresh:'] as const) {
+			expect(writtenHash(multi, name)['id'], name).to.equal(hex)
+		}
+	})
+
+	it('writes the id of a duck ObjectId (toHexString only) as its lower-case hex text', async () => {
+		const hex = new Types.ObjectId().toHexString()
+		await refresh.resolve(null, {}, makeCtx({ id: { toHexString: () => hex.toUpperCase() } }))
+
+		for (const name of ['access:', 'refresh:'] as const) {
+			expect(writtenHash(multi, name)['id'], name).to.equal(hex)
+		}
+	})
+
+	it('SECURITY: never calls toString on the id: a duck id with a valid toHexString and a throwing toString succeeds', async () => {
+		// access hash was built by String(value) over every field → toString of the id ran again after readRefreshState refused to call it
+		const hex = new Types.ObjectId().toHexString()
+		const id = {
+			toHexString: () => hex.toUpperCase(),
+			toString() {
+				throw new Error('boom')
+			}
+		}
+
+		const result = (await refresh.resolve(null, {}, makeCtx({ id }))) as { status: boolean }
+
+		expect(result.status).to.equal(true)
+		for (const name of ['access:', 'refresh:'] as const) {
+			expect(writtenHash(multi, name)['id'], name).to.equal(hex)
+		}
+	})
+
+	it('SECURITY: a null-prototype duck id with toHexString succeeds: String() on it would throw', async () => {
+		const hex = new Types.ObjectId().toHexString()
+		const id = Object.assign(Object.create(null) as object, { toHexString: () => hex })
+
+		const result = (await refresh.resolve(null, {}, makeCtx({ id }))) as { status: boolean }
+
+		expect(result.status).to.equal(true)
+		for (const name of ['access:', 'refresh:'] as const) {
+			expect(writtenHash(multi, name)['id'], name).to.equal(hex)
+		}
 	})
 
 	it('accepts a refreshToken that carries the refresh: prefix, as authenticatedAuthorizationHandler sets it', async () => {
@@ -483,5 +628,89 @@ describe('refresh — through a real node-redis client', () => {
 			await real.close()
 			await server.close()
 		}
+	})
+})
+
+// ---------------------------------------------------------------------------
+
+describe('refresh — REFRESH_COOKIE_HOST_PREFIX', () => {
+	let multi: IFakeMulti
+	let delStub: sinon.SinonStub
+
+	beforeEach(() => {
+		multi = fakeRedisMulti()
+		delStub = sinon.stub(redisClient, 'del').resolves(1)
+	})
+
+	afterEach(() => {
+		sinon.restore()
+	})
+
+	const names = (ctx: TCtx) => ctx.cookies.set.getCalls().map((c) => c.args[0] as string)
+
+	it('SECURITY: a bad value rejects with an Error before the first Redis write, and sets no cookie', async () => {
+		// setLoginCookies would throw it after the 2 hashes were stored → catch below would roll back and report it as a Redis failure
+		setRefreshCookieMode('yes')
+		const ctx = makeCtx()
+
+		let caught: unknown
+		try {
+			await refresh.resolve(null, {}, ctx)
+		} catch (e) {
+			caught = e
+		}
+
+		expect((caught as Error).message).to.include('REFRESH_COOKIE_HOST_PREFIX')
+		expect(multi.stub.called, 'no hash written').to.equal(false)
+		expect(delStub.called, 'nothing claimed or rolled back').to.equal(false)
+		expect(ctx.cookies.set.called).to.equal(false)
+	})
+
+	it('off: 1 cookie, refresh_token', async () => {
+		const ctx = makeCtx()
+
+		await refresh.resolve(null, {}, ctx)
+
+		expect(names(ctx)).to.deep.equal(['refresh_token'])
+	})
+
+	it('true: the __Host- cookie with the new token, and the old name expired', async () => {
+		setRefreshCookieMode('true')
+		const ctx = makeCtx()
+
+		await refresh.resolve(null, {}, ctx)
+
+		const calls = ctx.cookies.set.getCalls().map((c) => c.args as [string, string])
+		expect(calls[0]?.[0]).to.equal('__Host-refresh_token')
+		expect(calls[0]?.[1]).to.match(/^[0-9a-f-]{36}$/)
+		expect(calls[1]?.slice(0, 2)).to.deep.equal(['refresh_token', ''])
+		expect((multi.sessionWrites()[1]?.key ?? '').endsWith(`refresh:${calls[0]?.[1]}`)).to.equal(true)
+	})
+
+	it('migrate with a request that carries the old pair only: both names, the same new token', async () => {
+		setRefreshCookieMode('migrate')
+		const ctx = makeCtx()
+		;(ctx as unknown as { request: unknown }).request = { header: { cookie: 'refresh_token=o; refresh_token.sig=p' } }
+
+		await refresh.resolve(null, {}, ctx)
+
+		const calls = ctx.cookies.set.getCalls().map((c) => c.args as [string, string])
+		expect(calls.map((c) => c[0])).to.deep.equal(['__Host-refresh_token', 'refresh_token'])
+		expect(calls[1]?.[1]).to.equal(calls[0]?.[1])
+	})
+
+	it('migrate with a request that carries a complete __Host- pair: the new __Host- cookie and the old name expired', async () => {
+		setRefreshCookieMode('migrate')
+		const ctx = makeCtx()
+		;(ctx as unknown as { request: unknown }).request = {
+			header: { cookie: '__Host-refresh_token=a; __Host-refresh_token.sig=b' }
+		}
+
+		await refresh.resolve(null, {}, ctx)
+
+		const calls = ctx.cookies.set.getCalls().map((c) => c.args as [string, string])
+		expect(calls[0]?.[0]).to.equal('__Host-refresh_token')
+		expect(calls[0]?.[1]).to.match(/^[0-9a-f-]{36}$/)
+		expect(calls[1]?.slice(0, 2)).to.deep.equal(['refresh_token', ''])
 	})
 })

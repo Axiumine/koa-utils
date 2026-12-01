@@ -14,6 +14,7 @@ import { createClient } from 'redis'
 
 import { fakeRedisMulti, type IFakeMulti } from '../../../helpers/fakeRedisMulti.mjs'
 import { type IFakeRedisOptions, startFakeRedisServer } from '../../../helpers/fakeRedisServer.mjs'
+import { setRefreshCookieMode } from '../../../helpers/refreshCookieEnv.mjs'
 import { type ISentryProbe, startSentryProbe } from '../../../helpers/sentryProbeS2.mjs'
 
 // ---------------------------------------------------------------------------
@@ -257,6 +258,63 @@ describe('logout — cookie first', () => {
 		expect(ctx.cookies.set.calledWith('refresh_token', '')).to.equal(true)
 		expect(multi.stub.called).to.equal(false)
 		expect(delStub.called).to.equal(false)
+	})
+})
+
+// ---------------------------------------------------------------------------
+
+describe('logout — REFRESH_COOKIE_HOST_PREFIX', () => {
+	afterEach(() => {
+		sinon.restore()
+	})
+
+	it('off: expires refresh_token only, 1 call', async () => {
+		fakeRedisMulti()
+		sinon.stub(redisClient, 'del').resolves(1)
+		const ctx = makeCtx('refresh:rrr')
+
+		await logout.resolve(null, {}, ctx)
+
+		expect(ctx.cookies.set.callCount).to.equal(1)
+		expect(ctx.cookies.set.firstCall.args.slice(0, 2)).to.deep.equal(['refresh_token', ''])
+	})
+
+	for (const value of ['migrate', 'true']) {
+		it(`${value}: expires both names, __Host- first, before the first Redis command`, async () => {
+			setRefreshCookieMode(value)
+			const multi = fakeRedisMulti()
+			sinon.stub(redisClient, 'del').resolves(1)
+			const ctx = makeCtx('refresh:rrr')
+
+			const result = await logout.resolve(null, {}, ctx)
+
+			expect(result).to.equal(true)
+			expect(ctx.cookies.set.getCalls().map((c) => c.args.slice(0, 2))).to.deep.equal([
+				['__Host-refresh_token', ''],
+				['refresh_token', '']
+			])
+			expect(ctx.cookies.set.lastCall.calledBefore(multi.stub.firstCall)).to.equal(true)
+		})
+	}
+
+	it('SECURITY: a bad value is not swallowed by the catch that ignores errors: it rejects, nothing is cleared or deleted', async () => {
+		// catch ignore every error so logout never fail → a deployment mistake would hide here for good
+		setRefreshCookieMode('yes')
+		const multi = fakeRedisMulti()
+		const del = sinon.stub(redisClient, 'del').resolves(1)
+		const ctx = makeCtx('refresh:rrr', 'access:aaa')
+
+		let caught: unknown
+		try {
+			await logout.resolve(null, {}, ctx)
+		} catch (e) {
+			caught = e
+		}
+
+		expect((caught as Error).message).to.include('REFRESH_COOKIE_HOST_PREFIX')
+		expect(ctx.cookies.set.called).to.equal(false)
+		expect(multi.stub.called).to.equal(false)
+		expect(del.called).to.equal(false)
 	})
 })
 

@@ -1,6 +1,8 @@
+import type { TRefreshCookieName } from '@private/lib/refreshCookieMode.mjs'
+
 export type ICookies = {
-	set(key: 'access_token' | 'refresh_token', value: string, options: Options): void
-	get(key: 'access_token' | 'refresh_token'): string | undefined
+	set(key: 'access_token' | TRefreshCookieName, value: string, options: Options): void
+	get(key: 'access_token' | TRefreshCookieName): string | undefined
 }
 type Options = {
 	httpOnly?: boolean

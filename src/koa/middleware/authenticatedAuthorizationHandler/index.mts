@@ -4,6 +4,7 @@ import { isSessionBlocked } from '@lib/isSessionBlocked.mjs'
 import { parseSessionUserId } from '@private/lib/access/parseSessionUserId.mjs'
 import { requireRefreshStamp } from '@private/lib/access/requireRefreshStamp.mjs'
 import { loadEnv } from '@private/lib/loadEnv.mjs'
+import { refreshCookieMode } from '@private/lib/refreshCookieMode.mjs'
 import { verifyIntrospectionCode } from '@private/lib/verifyIntrospectionCode.mjs'
 import { throwForbiddenError } from '@throw/throwForbiddenError.mjs'
 import { throwRefreshTokenExpiredOrDeleted } from '@throw/throwRefreshTokenExpiredOrDeleted.mjs'
@@ -14,7 +15,7 @@ import { verifySignedRefreshToken } from './verifySignedRefreshToken.mjs'
 
 loadEnv()
 
-export const authenticatedAuthorizationHandler = (keys: Keygrip) => async (ctx: IContextRefresh, next: Next) => {
+const authorizationHandler = (keys: Keygrip) => async (ctx: IContextRefresh, next: Next) => {
 	/***************************
 	 * CLIENT:
 	 * - sends opaque token as cookie
@@ -52,4 +53,11 @@ export const authenticatedAuthorizationHandler = (keys: Keygrip) => async (ctx: 
 	} // else return next()
 
 	return next() as Promise<unknown>
+}
+
+export const authenticatedAuthorizationHandler = (keys: Keygrip) => {
+	// a bad REFRESH_COOKIE_HOST_PREFIX stops the app at start, not at the first refresh
+	refreshCookieMode()
+
+	return authorizationHandler(keys)
 }

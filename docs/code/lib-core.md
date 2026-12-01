@@ -64,11 +64,10 @@ export const accessTokenOptions: {
 	httpOnly: boolean
 	sameSite: string
 	secure: boolean
-	expirationDate: number
 }
 ```
 
-Cookie-options preset for an access-token cookie, built by spreading a private `baseOptions` object (`{ httpOnly: true, sameSite: 'Strict', secure: false, expirationDate: 0 }`) with no additional overrides. Not currently consumed elsewhere in this package (the access token is returned in the response body, not set as a cookie, in the shipped mutations) but is exported for consumers that do want to cookie-store the access token. Importing this module has the side effect of calling the internal `loadEnv()` (`dotenv.config()` when `dotenv` is installed).
+Cookie-options preset for an access-token cookie, built by spreading a private `baseOptions` object (`{ httpOnly: true, sameSite: 'Strict', secure: false }`) with no additional overrides. Through 11.x the preset also carried `expirationDate: 0`; it was removed in 12.0.0 because `expirationDate` is not an HTTP cookie attribute (it belongs to the browser-extension cookie API), the cookies library ignored it and it never reached a `Set-Cookie` header. Code that read `accessTokenOptions.expirationDate` no longer compiles. Not currently consumed elsewhere in this package (the access token is returned in the response body, not set as a cookie, in the shipped mutations) but is exported for consumers that do want to cookie-store the access token. Importing this module has the side effect of calling the internal `loadEnv()` (`dotenv.config()` when `dotenv` is installed).
 
 **Notes:** `secure: false` is intentional — TLS is terminated at Nginx, which is expected to rewrite/enforce `secure` at the reverse-proxy layer. Do not change this in source.
 
@@ -82,11 +81,10 @@ export const refreshTokenOptions: {
 	httpOnly: boolean
 	sameSite: string
 	secure: boolean
-	expirationDate: number
 }
 ```
 
-Cookie-options preset for the `refresh_token` cookie, spread from the same private `baseOptions` as `accessTokenOptions` (`{ httpOnly: true, sameSite: 'Strict', secure: false, expirationDate: 0 }`). Used by `setLoginCookies` (merged with `maxAge`) and directly, to clear the cookie (`ctx.cookies.set('refresh_token', '', refreshTokenOptions)`), by the `logout` mutation and by `authenticatedLogoutHandler` on its `204` path (the session is already gone, so the request ends before the mutation runs). Importing this module has the side effect of calling the internal `loadEnv()` (`dotenv.config()` when `dotenv` is installed).
+Cookie-options preset for the `refresh_token` cookie, spread from the same private `baseOptions` as `accessTokenOptions` (`{ httpOnly: true, sameSite: 'Strict', secure: false }`, without `expirationDate` since 12.0.0, see `accessTokenOptions`). Used by `setLoginCookies` (merged with `maxAge`) and, to clear the cookie (`ctx.cookies.set(<name>, '', refreshTokenOptions)`), by the `logout` mutation and by `authenticatedLogoutHandler` on its `204` path (the session is already gone, so the request ends before the mutation runs). The cookie name is not part of the preset: it is `refresh_token`, or `__Host-refresh_token` under `REFRESH_COOKIE_HOST_PREFIX` (see `setLoginCookies`). Importing this module has the side effect of calling the internal `loadEnv()` (`dotenv.config()` when `dotenv` is installed).
 
 **Notes:** `secure: false` is intentional — TLS is terminated at Nginx, not in this cookie config. Do not change this in source.
 
@@ -99,16 +97,20 @@ Cookie-options preset for the `refresh_token` cookie, spread from the same priva
 export function setLoginCookies(ctx: IContextLogin, refreshToken: string): void
 ```
 
-Sets the `refresh_token` cookie on the Koa context after a successful login. Merges `refreshTokenOptions` with a computed `maxAge` of `REFRESH_TOKEN_EXPIRY * 1000` (Koa's cookie `maxAge` is in milliseconds, while `REFRESH_TOKEN_EXPIRY` is in seconds). Call this once per login/relogin, immediately after generating and persisting the new refresh token to Redis.
+Sets the refresh cookie on the Koa context after a successful login or refresh. Merges `refreshTokenOptions` with a computed `maxAge` of `REFRESH_TOKEN_EXPIRY * 1000` (Koa's cookie `maxAge` is in milliseconds, while `REFRESH_TOKEN_EXPIRY` is in seconds). Call this once per login/relogin, immediately after generating and persisting the new refresh token to Redis.
+
+**The name of the cookie** follows the environment variable `REFRESH_COOKIE_HOST_PREFIX`, read at each call (a private function, `refreshCookieMode()`, never at module evaluation). Unset, empty or `false`: the cookie is `refresh_token`, one `ctx.cookies.set` call, exactly as before the variable existed. `true`: `__Host-refresh_token` is set and the old `refresh_token` pair is expired (two calls). `migrate`: `__Host-refresh_token` is set, and the old pair as well. If the request carries a complete `__Host-` pair (`ctx.request.header.cookie` holds `__Host-refresh_token` and `__Host-refresh_token.sig`; only the host itself can have set it, so this browser and this proxy handle the new name) the old pair is expired instead; otherwise the old pair is set with the same value, so a browser or a proxy rule that drops the new cookie leaves the user where they are today. A context with no `request` or no `Cookie` header counts as not proven. Koa adds the `.sig` cookie of each name, signed over `<name>=<value>`, when the app has keys. Any other value of the variable throws a plain `Error` that names it, before any cookie is set. The `__Host-` name is accepted by a browser only from the host itself, over TLS, with `Path=/` and no `Domain`: your proxy must add `Secure` to it (the package never does: `secure: false` stays in source). What the name stops and does not stop, the proxy rules, the order of the switch and what a return to unset costs are in `docs/security.md` (L28 and section 8 of "Upgrading from 11.x"). The unit specs prove these headers on a real Koa app, not a browser.
 
 **Parameters:**
 
 | Name | Type | Description |
 |---|---|---|
-| ctx | `IContextLogin` | Koa-like context exposing `cookies: ICookies` (only `ctx.cookies` is used) |
+| ctx | `IContextLogin` | Koa-like context exposing `cookies: ICookies`, and optionally `request.header.cookie` (read only under `migrate`, to see whether the browser holds a complete `__Host-` pair) |
 | refreshToken | `string` | The newly generated refresh token to store in the cookie |
 
 **Returns:** `void`.
+
+**Throws:** a plain `Error` that names `REFRESH_COOKIE_HOST_PREFIX` when it holds a value other than unset, empty, `false`, `migrate` or `true`.
 
 **Notes:** Does not implement "remember me" cookie variants (see inline comment `// if remember me, generate ?`) — currently a single fixed 90-day `maxAge` regardless of caller intent.
 
@@ -119,10 +121,11 @@ Sets the `refresh_token` cookie on the Koa context after a successful login. Mer
 **Signature:**
 ```ts
 export type ICookies = {
-	set(key: 'access_token' | 'refresh_token', value: string, options: Options): void
-	get(key: 'access_token' | 'refresh_token'): string | undefined
+	set(key: 'access_token' | TRefreshCookieName, value: string, options: Options): void
+	get(key: 'access_token' | TRefreshCookieName): string | undefined
 }
 ```
+where `TRefreshCookieName` is `'refresh_token' | '__Host-refresh_token'`, a type of the private module `refreshCookieMode` (it is not exported for use; the `.d.mts` imports it by relative path).
 where the (unexported) `Options` shape is:
 ```ts
 type Options = {
@@ -135,7 +138,7 @@ type Options = {
 }
 ```
 
-Minimal structural type for a Koa-style `ctx.cookies` object, restricted to the two cookie keys this library manages (`access_token`, `refresh_token`). Used as the shape backing `IContextLogin.cookies` and consumed by `setLoginCookies`; implement/mock this interface in tests instead of depending on the full Koa `Context` type.
+`expirationDate` stays in this options type, optional, so a consumer's own object literal or mock still compiles; the package presets no longer set it and nothing in the package reads it. Minimal structural type for a Koa-style `ctx.cookies` object, restricted to the cookie keys this library manages (`access_token`, `refresh_token` and `__Host-refresh_token`). Used as the shape backing `IContextLogin.cookies` and consumed by `setLoginCookies`; implement/mock this interface in tests instead of depending on the full Koa `Context` type.
 
 ## `encryptPassword`
 

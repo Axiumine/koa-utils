@@ -65,12 +65,15 @@ The context shape expected by resource APIs guarded by `authenticatedResourceHan
 ```ts
 export type IContextLogin = {
 	cookies: ICookies
+	request?: {
+		header?: TCommonHeaders & IncomingHttpHeaders
+	}
 }
 ```
 
-The minimal context shape needed by the `login*` family of mutations (`loginRememberme`, `login4Ever`, `loginAdmin`): access to `ctx.cookies` so the resolver can call `setLoginCookies` to set the signed `refresh_token` cookie after a successful login. It carries no `state` or `request.header` — login resolvers don't need pre-existing auth state, they create it.
+The minimal context shape needed by the `login*` family of mutations (`loginRememberme`, `login4Ever`, `loginAdmin`): access to `ctx.cookies` so the resolver can call `setLoginCookies` to set the signed refresh cookie (`refresh_token`, or `__Host-refresh_token` under `REFRESH_COOKIE_HOST_PREFIX`, see `lib-core.md`) after a successful login. It carries no `state` — login resolvers don't need pre-existing auth state, they create it. `request.header` is optional: `setLoginCookies` reads its `cookie` only under `REFRESH_COOKIE_HOST_PREFIX=migrate`, to see whether the browser holds a complete `__Host-` pair; a context without it counts as not proven, so a hand-built context of a spec or a consumer still works.
 
-**Notes:** `ICookies` (from `@lib/ICookies.mjs`, exported as `./lib/ICookies`) is the cookie-jar shape: `set(key: 'access_token' | 'refresh_token', value, options)` and `get(key)`, where `options` includes `httpOnly`, `sameSite`, `secure`, `path`, `expirationDate`, `maxAge`. Consistent with the project-wide convention, `secure` is set to `false` at the Koa/Nginx layer intentionally (TLS terminates at Nginx).
+**Notes:** `ICookies` (from `@lib/ICookies.mjs`, exported as `./lib/ICookies`) is the cookie-jar shape: `set(key: 'access_token' | 'refresh_token' | '__Host-refresh_token', value, options)` and `get(key)`, where `options` includes `httpOnly`, `sameSite`, `secure`, `path`, `expirationDate`, `maxAge`. Consistent with the project-wide convention, `secure` is set to `false` at the Koa/Nginx layer intentionally (TLS terminates at Nginx).
 
 ## `IContextLogout`
 
@@ -127,7 +130,7 @@ export type IContextRefresh = {
 
 The context shape used by the `refresh` mutation, following `authenticatedAuthorizationHandler`. `state.user.id` is the authenticated user's Mongo `ObjectId`, and `state.user.refreshToken` is the current refresh token value (already validated against Redis and Keygrip by the middleware) that the resolver uses to look up and then rotate/delete the session. `state.user.stamp` is the user's mark as `authenticatedAuthorizationHandler` validated the session against it; the resolver copies it into the two new hashes and never reads the mark itself. The type allows `undefined` because a custom guard may not set it, but then `refresh` answers `499`: a missing or empty `stamp` is refused. `cookies` lets the resolver set the new rotated refresh-token cookie, and `request.header` exposes the merged common/Node headers.
 
-**Notes:** Per the auth-flow convention documented for this codebase, `refresh` issues a new access token and a new refresh token (new random 30–90 min access TTL, 90-day refresh TTL), deletes the old refresh Redis entry, and sets a new cookie (the previous access token stays valid until its own TTL, unless the user is revoked, and `refresh` throws `499` when `state.user` is absent, `state.user.refreshToken` is not a non-empty string, `state.user.id` is `undefined` or `null`, or `state.user.stamp` is not a non-empty string) — this type only describes the inbound `ctx` shape the resolver reads, not that rotation logic itself. The commented-out `disabled?`/`deleted?` fields on the internal `ISessionAuthenticated` interface are omitted for the same reason as in `IContextAuthenticatedResource` (already gated upstream; Redis stores these as the strings `'true'`/`'false'`).
+**Notes:** Per the auth-flow convention documented for this codebase, `refresh` issues a new access token and a new refresh token (new random 30–90 min access TTL, 90-day refresh TTL), deletes the old refresh Redis entry, and sets a new cookie (the previous access token stays valid until its own TTL, unless the user is revoked, and `refresh` throws `499` when `state.user` is absent, `state.user.refreshToken` is not a non-empty string, `state.user.id` is not an ObjectId or a string of exactly 24 hexadecimal digits, or `state.user.stamp` is not a non-empty string; and when two requests redeem one refresh token, the one whose `DEL` of the old entry does not answer `1` gets `498` and no cookie) — this type only describes the inbound `ctx` shape the resolver reads, not that rotation logic itself. The commented-out `disabled?`/`deleted?` fields on the internal `ISessionAuthenticated` interface are omitted for the same reason as in `IContextAuthenticatedResource` (already gated upstream; Redis stores these as the strings `'true'`/`'false'`).
 
 ## `IContextKoaErrorHandler`
 

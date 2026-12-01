@@ -22,9 +22,9 @@ describe('tokenOptions', () => {
 		expect(refreshTokenOptions.secure).to.equal(false)
 	})
 
-	it('expirationDate = 0', () => {
-		expect(accessTokenOptions.expirationDate).to.equal(0)
-		expect(refreshTokenOptions.expirationDate).to.equal(0)
+	it('no expirationDate: it is not an HTTP cookie attribute, the cookies library ignored it', () => {
+		expect(accessTokenOptions).to.not.have.property('expirationDate')
+		expect(refreshTokenOptions).to.not.have.property('expirationDate')
 	})
 
 	it('loads the dotenv file when the module is evaluated', async () => {
@@ -33,6 +33,6 @@ describe('tokenOptions', () => {
 
 	it('refreshTokenOptions has exactly the base keys (covers closing brace)', () => {
 		const keys = Object.keys(refreshTokenOptions)
-		expect(keys).to.include.members(['httpOnly', 'sameSite', 'secure', 'expirationDate'])
+		expect(keys.sort()).to.deep.equal(['httpOnly', 'sameSite', 'secure'])
 	})
 })

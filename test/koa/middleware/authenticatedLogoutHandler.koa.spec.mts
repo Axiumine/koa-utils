@@ -7,6 +7,7 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import sinon from 'sinon'
 import * as RedisMod from '../../../dist/dataSources/Redis.mjs'
+import '../../helpers/refreshCookieEnv.mjs'
 
 // Real Koa app + real error handler + real Keygrip → prove Set-Cookie survive error path.
 // Stub only Redis.
@@ -64,6 +65,15 @@ describe('authenticatedLogoutHandler — on a real Koa app', () => {
 		expect(refresh).to.match(/expires=Thu, 01 Jan 1970 00:00:00 GMT/)
 		expect(refresh).to.match(/httponly/i)
 		expect(sig).to.match(/expires=Thu, 01 Jan 1970 00:00:00 GMT/)
+	})
+
+	it('refuses a request with 2 refresh_token cookies: 401 on the wire, Redis never read, no Set-Cookie', async () => {
+		// browser holding a planted + a real pair send both → logout refuse (same reader as refresh), user clear cookie client side
+		const hGet = sinon.stub(RedisMod.redisClient, 'hGet').resolves('507f1f77bcf86cd799439011')
+		const reply = await callLogout({ cookie: `${VALID_COOKIE}; refresh_token=planted` })
+		expect(reply.status).to.equal(401)
+		expect(hGet.called).to.equal(false)
+		expect(reply.setCookie).to.deep.equal([])
 	})
 
 	it('keeps upstream ctx.state keys for the downstream route on a cookie-only logout', async () => {
