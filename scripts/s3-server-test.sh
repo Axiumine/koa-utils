@@ -2,7 +2,8 @@
 # Runs the S3 specs against a real S3-compatible server instead of the in-process fake: starts SeaweedFS in
 # Docker on a free loopback port, creates the bucket, builds, runs every `s3 ` spec and removes the server.
 #
-# Needs Docker. The image is pinned by digest and pulled on first use. Arguments go to mocha.
+# Needs Docker. The image is pinned by digest and pulled on first use. Arguments go to mocha, which runs with
+# --fail-zero --forbid-pending: a run where no spec matched, or a spec skipped itself, fails.
 # Usage: yarn test:s3
 set -euo pipefail
 
@@ -70,4 +71,4 @@ fi
 
 corepack yarn build
 corepack yarn build:tests
-corepack yarn mocha --grep '^s3 ' "$@"
+corepack yarn mocha --fail-zero --forbid-pending --grep '^s3 ' "$@"

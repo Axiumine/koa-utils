@@ -20,9 +20,14 @@ yarn hooks:install    # maintainers only: points git at .githooks (Yarn 4 does n
 yarn test             # build + tests, no coverage gate
 yarn test:coverage    # the gate a pull request must pass: 100% on every file
 yarn test:s3          # the S3 specs against a real server in Docker
+yarn test:redis       # the Redis session specs against a real Redis server in Docker
+yarn test:replset     # a login racing a password reset, against a real one-node MongoDB replica set
+yarn test:mariadb     # the MariaDB data source specs against a real MariaDB and MySQL in Docker
 yarn lint:check       # ESLint (zero warnings allowed) + Prettier, no changes written
 yarn check:static     # every static gate: caps, lint, typecheck (src, scripts, specs), Knip, type-coverage, FTA
 ```
+
+`yarn test:s3`, `yarn test:redis`, `yarn test:replset` and `yarn test:mariadb` are opt in: they are not run by the hooks and not run in CI. The S3, Redis and MariaDB runs need Docker and remove their containers afterwards; the replica-set run needs no Docker (`mongodb-memory-server` starts `mongod` as a child process on a loopback port, downloading the binary on first use). Each fails when no spec ran or a spec was skipped.
 
 `yarn lint` runs the same tools and rewrites files to fix what they can. [REPO.md](REPO.md) is the map of the source tree and the build scripts.
 
