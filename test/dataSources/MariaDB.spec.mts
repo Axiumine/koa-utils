@@ -277,6 +277,21 @@ describe('MariaDB', () => {
 			expect(dialectOptionsOf(mod)['initSql']).to.equal('SET max_statement_time=0.03')
 		})
 
+		// server max = 31 536 000 s. Above it: default sql_mode clamp (warning 1292), strict sql_mode refuse (errno 1231) → connect fail.
+		// one row per side of the cap → `Math.min` mutated to `Math.max` or to a bare division fail a row.
+		for (const [text, sent] of [
+			['31535999999', 'SET max_statement_time=31535999.999'],
+			['31536000000', 'SET max_statement_time=31536000'],
+			['31536000001', 'SET max_statement_time=31536000'],
+			['9007199254740991', 'SET max_statement_time=31536000']
+		] as const) {
+			it(`MARIADB_TIMEOUT=${text} sends ${sent}: a value above the maximum of the server is capped at it`, async () => {
+				process.env['MARIADB_TIMEOUT'] = text
+				const mod = await freshImport()
+				expect(dialectOptionsOf(mod)['initSql']).to.equal(sent)
+			})
+		}
+
 		it('MARIADB_TIMEOUT set → one SET max_statement_time init statement in seconds, no queryTimeout, no requestTimeout', async () => {
 			process.env['MARIADB_TIMEOUT'] = '1234'
 			const mod = await freshImport()

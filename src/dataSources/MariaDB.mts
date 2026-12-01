@@ -2,6 +2,7 @@ import { envDigits } from '@private/dataSources/envDigits.mjs'
 import { envString } from '@private/dataSources/envString.mjs'
 import { isRefusedStatementTimeout } from '@private/dataSources/isRefusedStatementTimeout.mjs'
 import { isRetryableConnectionError } from '@private/dataSources/isRetryableConnectionError.mjs'
+import { statementTimeSql } from '@private/dataSources/statementTimeSql.mjs'
 import { loadEnv } from '@private/lib/loadEnv.mjs'
 import * as Sentry from '@private/lib/sentry.mjs'
 import { Sequelize } from 'sequelize-typescript'
@@ -52,8 +53,9 @@ export const sequelize = new Sequelize(
 			// queryTimeout but neither awaits nor handles it, so a failing SET is an unhandled rejection (the process ends).
 			// initSql is awaited: a failing SET is a failed connect, which the retry and MariaDBConnect rules already handle.
 			// It must stay a string: Sequelize pushes its own SET time_zone onto an initSql array, which would grow the array
-			// shared by every connection. No MARIADB_TIMEOUT (or 0) means no statement and no limit.
-			...(statementTimeoutMs ? { initSql: `SET max_statement_time=${statementTimeoutMs / 1000}` } : {})
+			// shared by every connection. No MARIADB_TIMEOUT (or 0) means no statement and no limit. A value above the maximum of
+			// the server is sent as the maximum: see statementTimeSql.
+			...(statementTimeoutMs ? { initSql: statementTimeSql(statementTimeoutMs) } : {})
 		},
 		port: parseInt(`${process.env['MARIADB_PORT']}`, 10),
 		// Explicit `undefined` is load-bearing: Sequelize reads the key with hasOwnProperty, so omitting it would switch

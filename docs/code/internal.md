@@ -104,6 +104,19 @@ It never throws and answers `false` for any value. The shape is read inside a `t
 
 **Returns:** `boolean`.
 
+### `statementTimeSql`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export const statementTimeSql = (milliseconds: number): string
+```
+
+Builds the init statement `dataSources/MariaDB.mts` sends for `MARIADB_TIMEOUT`: `SET max_statement_time=<seconds>`, so `1500` is `SET max_statement_time=1.5` and `5000` is `SET max_statement_time=5`. A value above 31 536 000 000 ms (31 536 000 s, one year, the largest `max_statement_time` of MariaDB) is sent as that maximum, `SET max_statement_time=31536000`. The cap is there because MariaDB 12.3.4 clamps a larger value with warning 1292 under its default `sql_mode` but refuses it with errno 1231 under `STRICT_ALL_TABLES` and `TRADITIONAL`, and a refused init statement fails every connect (run of 2026-12-01, see [data-sources.md](./data-sources.md)). The caller passes a whole number above zero: `0` or an unset variable sends no statement, and that test stays in `MariaDB.mts`.
+
+**Returns:** `string`.
+
 ## `dataSources/` — Redis connection scheme
 
 Three helpers backing `dataSources/Redis.mts`. All three run at *module load* of that file — before any
