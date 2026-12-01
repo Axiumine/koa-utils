@@ -1,3 +1,5 @@
+import { assertNoLoneSurrogate } from '@private/lib/assertNoLoneSurrogate.mjs'
+
 import { escapeHtml } from './escapeHtml.mjs'
 import { FALLBACK_FOOTER, standaloneHeader } from './htmlFrame.mjs'
 import type { IEmailContent } from './IEmailContent.mjs'
@@ -46,10 +48,13 @@ function queryValue(value: string): string {
 /**
  * Legacy confirmation mail whose HTML part is a full standalone document. The reset URL carries the hash and
  * the address in its query string, each through {@link queryValue}; it only appears in the HTML part, so it is
- * escaped there. The path is joined to the base with a single slash, whatever the base ends in.
+ * escaped there. The path is joined to the base with a single slash, whatever the base ends in. A bad base answers 500, then
+ * an address with an unpaired surrogate answers 400 (`assertNoLoneSurrogate`).
  */
 export function resetConfirmationHashMessage(platformName: string, linkBase: string, to: ILegacyRecipient): IEmailContent {
 	const base = httpLinkBase(linkBase)
+	// `encodeURIComponent` throws `URIError` on an unpaired surrogate: answer the typed 400 of `checkEmailLen` instead
+	assertNoLoneSurrogate(to.email)
 	const subject = `Password change confirmation for ${platformName}`
 	const linkReset = `${linkRoot(base)}/index.php?q=reset&hash=${queryValue(to.hash)}&email=${queryValue(to.email)}`
 	return {

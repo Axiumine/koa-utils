@@ -66,7 +66,9 @@ export function assertResetAllowed(resetPwd: IResetPwdRecord | null, hash: strin
 	}
 
 	// check if hash is missing or invalid
-	if (!matchesStoredToken(prepareToken(hash), resetPwd.resetHash)) {
+	// A `hash` that is not a string (a consumer's direct call; GraphQL types it `String!`) is a wrong hash: 403 as it was
+	// before tokens were stored as digests, not the TypeError `prepareToken` throws for it.
+	if (typeof hash !== 'string' || !matchesStoredToken(prepareToken(hash), resetPwd.resetHash)) {
 		throw throwForbiddenError() // don't reveal whether the email is present, for privacy
 	}
 

@@ -20,13 +20,13 @@ export interface ICreateAbandonUserArgs {
 }
 
 /**
- * Build the writer the two abandonment guards call — `handleIfMoreThan3DaysPassed` (link older than 3 days)
- * and `handleIfTooMuchRequestsTimes` (fifth wrong hash).
+ * Build the writer the abandonment guard calls — `handleIfMoreThan3DaysPassed` (link older than 3 days). It was one of
+ * two guards through 11.x; a wrong hash no longer disposes of a registration.
  *
- * All three modes share one signature, so the guards stay unaware of which policy they are running under.
- * They throw either way: the mode decides what happens to the row, never whether the link is honoured.
+ * All three modes share one signature, so the guard stays unaware of which policy it is running under.
+ * It throws either way: the mode decides what happens to the row, never whether the link is honoured.
  *
- * The guards pass the writer a `reason`. `'delete'` and `'soft-delete'` use it to touch only a row that still
+ * The guard passes the writer a `reason`. `'delete'` and `'soft-delete'` use it to touch only a row that still
  * matches what the guard judged (see `buildAbandonFilter`); `'keep'` touches nothing whatever it is.
  */
 export const createAbandonUser = ({ model, paths, mode, deletedValue = true }: ICreateAbandonUserArgs): TDeleteUserByEmail => {

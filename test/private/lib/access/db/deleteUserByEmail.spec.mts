@@ -9,7 +9,7 @@
  * `probeSentry` (recording client, see test/helpers/sentryProbe.mts): warning on no match, silence on match.
  *
  * Optional 2nd arg `reason` ('strikes' | 'expired'), passed by the guards → filter also require the row still
- * unverified + still over the limit (buildAbandonFilter). Matching nothing then = row changed under the guard
+ * unverified + still past the 3-day cutoff (buildAbandonFilter). Only 'expired' passed by the package now; 'strikes' = same filter. Matching nothing then = row changed under the guard
  * (re-armed, re-created, activated) → expected, no Sentry warning. Without reason → plain filter + warning, as before.
  */
 import deleteUserByEmail from '@private/lib/access/db/deleteUserByEmail.mjs'
@@ -67,14 +67,12 @@ describe('deleteUserByEmail', () => {
 		])
 	})
 
-	it("reason 'strikes' → the delete also requires the row unverified and at 5 strikes or more", async () => {
+	it("reason 'strikes' → no guard passes it any more: the delete requires the row unverified and last requested before the cutoff, never a counter", async () => {
 		await deleteUserByEmail('user@test.com', 'strikes')
 
-		expect(JSON.parse(JSON.stringify(deleteOneStub.firstCall.args[0]))).to.deep.equal({
-			'login.email': 'user@test.com',
-			'account.email.valid': { $ne: true },
-			'account.email.requestTimes': { $gte: 5 }
-		})
+		const filter = deleteOneStub.firstCall.args[0] as Record<string, { $lt?: Date }>
+		expect(Object.keys(filter)).to.deep.equal(['login.email', 'account.email.valid', 'account.email.dateLastReq'])
+		expect(filter['account.email.dateLastReq']?.$lt).to.be.instanceOf(Date)
 	})
 
 	it("reason 'expired' → the delete also requires the row unverified and last requested before the cutoff", async () => {

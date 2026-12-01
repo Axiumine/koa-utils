@@ -233,7 +233,9 @@ describe('createResetPwdFlow', () => {
 
 			const [pwdFilter, pwdUpdate] = model.updateOne.firstCall.args
 			expect(Object.keys(pwdFilter)).to.deep.equal(['_id'])
-			expect(Object.keys(pwdUpdate.$set)).to.deep.equal(['pwd'])
+			// PATHS name no `valid` → plain spread keep the UserBase default: hazard the JSDoc + lib-access.md warn about
+			expect(Object.keys(pwdUpdate.$set)).to.deep.equal(['pwd', 'account.email.valid'])
+			expect(pwdUpdate.$set['account.email.valid']).to.equal(true)
 			expect(pwdUpdate.$set.pwd).to.not.equal(PASSWORD) // bcrypt hash, never the plaintext
 
 			// cleanup unset the container, NOT the 2 leaves it read: unset a member of a
@@ -243,6 +245,29 @@ describe('createResetPwdFlow', () => {
 			expect(clearUpdate).to.deep.equal({ $unset: { resetPwd: '' } })
 
 			expect(sendResetPwdConfirmation.calledOnceWithExactly(EMAIL, 'Test User')).to.equal(true)
+		})
+
+		it('a layout with its own valid path gets that path set to true, and only that one, in the password write', async () => {
+			const model = makeModel(makeDoc(new Date()))
+			const flow = createResetPwdFlow({ model, paths: { ...PATHS, valid: 'state.verified' } })
+
+			await flow.updatePassword.resolve(null, { email: EMAIL, hash: HASH, password: PASSWORD })
+
+			const pwdUpdate = model.updateOne.firstCall.args[1]
+			expect(Object.keys(pwdUpdate.$set)).to.deep.equal(['pwd', 'state.verified'])
+			expect(pwdUpdate.$set['state.verified']).to.equal(true)
+		})
+
+		it('valid: undefined writes only the password: the flow of a layout with no verified flag', async () => {
+			const model = makeModel(makeDoc(new Date()))
+			const flow = createResetPwdFlow({ model, paths: { ...PATHS, valid: undefined } })
+
+			const ret = await flow.updatePassword.resolve(null, { email: EMAIL, hash: HASH, password: PASSWORD })
+
+			expect(ret).to.equal(true)
+			expect(Object.keys(model.updateOne.firstCall.args[1].$set)).to.deep.equal(['pwd'])
+			// the cleanup is untouched by the new path
+			expect(model.updateOne.secondCall.args[1]).to.deep.equal({ $unset: { resetPwd: '' } })
 		})
 
 		it('SECURITY: revokeSessions of the flow reaches the mutation: called with the account _id, REV0 after the cleanup, REV1 before the mail', async () => {

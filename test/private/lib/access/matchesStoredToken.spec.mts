@@ -56,6 +56,21 @@ describe('matchesStoredToken', () => {
 			expect(() => prepareToken(undefined as never)).to.throw(TypeError)
 			expect(() => prepareToken(5 as never)).to.throw(TypeError)
 		})
+
+		// node hash take binary views as they are → without the typeof guard these give a digest of bytes, no throw
+		it('throws a TypeError for a binary view too, never a digest of its bytes: Buffer, Uint8Array, DataView', () => {
+			for (const bad of [Buffer.from('a'), new Uint8Array(2), new DataView(new ArrayBuffer(2)), null, {}, [], true]) {
+				expect(() => prepareToken(bad as never), Object.prototype.toString.call(bad)).to.throw(TypeError, 'A token must be a string')
+			}
+		})
+
+		it('feeds nothing to the hash when the value is not a string', () => {
+			const fed = probeDigestInputs()
+
+			expect(() => prepareToken(Buffer.from('a') as never)).to.throw(TypeError)
+
+			expect(fed).to.deep.equal([])
+		})
 	})
 
 	describe('isLegacyToken: exactly 50 chars of [0-9a-v]', () => {
@@ -211,6 +226,27 @@ describe('matchesStoredToken', () => {
 			for (const digest of ['A'.repeat(42), 'A'.repeat(44), ' ' + 'A'.repeat(43), 'A'.repeat(43) + '\n']) {
 				expect(matchesStoredToken(preparedAs(digest), digest), JSON.stringify(digest)).to.equal(false)
 			}
+		})
+	})
+
+	describe('an empty submitted token', () => {
+		// stored digest of '' = a value a consumer's own code could have written → without the guard a bare `''` verifies
+		it('SECURITY: never matches, not even the stored digest of the empty string', () => {
+			expect(matchesStoredToken(prepareToken(''), tokenDigest(''))).to.equal(false)
+		})
+
+		it('SECURITY: no compare is asked for it, so a forced "equal" verdict cannot accept it', () => {
+			const probe = stubTimingSafeEqual(true)
+
+			expect(matchesStoredToken(prepareToken(''), tokenDigest(''))).to.equal(false)
+			expect(matchesStoredToken(prepareToken(''), STORED_A)).to.equal(false)
+			expect(matchesStoredToken(prepareToken(''), TOKEN_A)).to.equal(false)
+			expect(probe.called).to.equal(false)
+		})
+
+		it('refuses only the empty text: a one-character token still matches its own digest', () => {
+			expect(matchesStoredToken(prepareToken('x'), tokenDigest('x'))).to.equal(true)
+			expect(matchesStoredToken(prepareToken(' '), tokenDigest(' '))).to.equal(true)
 		})
 	})
 

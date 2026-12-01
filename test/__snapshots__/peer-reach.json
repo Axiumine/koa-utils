@@ -326,6 +326,7 @@
 			"./koa/middleware/authenticatedAuthorizationHandler/verifySignedRefreshToken",
 			"./koa/middleware/debug",
 			"./lib/access/accessPaths",
+			"./lib/db/ensurePendingRegistrationTtl",
 			"./lib/db/log/logGraphql"
 		]
 	},

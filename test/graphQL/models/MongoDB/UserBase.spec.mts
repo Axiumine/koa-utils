@@ -1,6 +1,6 @@
 import { UserBase } from '@models/MongoDB/UserBase.mjs'
 import { expect } from 'chai'
-import { Types } from 'mongoose'
+import mongoose, { Types } from 'mongoose'
 
 describe('graphQL/models/MongoDB/UserBase', () => {
 	it('UserBase -> collection "user" with nested login + account.email', () => {
@@ -176,6 +176,73 @@ describe('graphQL/models/MongoDB/UserBase', () => {
 			expect(doc.login.password).to.equal('$2b$14$bcrypt-hash')
 			expect(doc.account.email.hash).to.equal('EKaF1UNg403qvnJKWFFkQlp-Lf-zSvsJmW71lzTD-0k')
 			expect(doc.account.resetHash).to.equal('IFAi40KLfIJ2zyR7NuTlEttWUeXLNHLCU9nuiTqKx1A')
+		})
+
+		// pin documented limit, not wanted behaviour: mongoose run the schema transform once per root doc,
+		// sub-document serialised alone print its secret → never hand doc.login / doc.account to a client
+		it('a sub-document serialised on its own still prints its secret (documented limit of toJSON)', () => {
+			const doc = new UserBase(fullRow())
+
+			expect(JSON.stringify(doc.login)).to.include('$2b$14$bcrypt-hash')
+			expect(JSON.stringify(doc.account.email)).to.include('EKaF1UNg403qvnJKWFFkQlp-Lf-zSvsJmW71lzTD-0k')
+			expect(JSON.stringify(doc.account)).to.include('IFAi40KLfIJ2zyR7NuTlEttWUeXLNHLCU9nuiTqKx1A')
+		})
+
+		// schema toJSON option replace the global one in mongoose option merge → model chain it (omitSecretPaths)
+		it('a global toJSON transform of the consumer still runs on this model, and the secrets still go', () => {
+			const saved = mongoose.get('toJSON')
+			mongoose.set('toJSON', {
+				transform: (_doc: unknown, ret: Record<string, Record<string, unknown>>) => {
+					ret['viaGlobal'] = { ran: true }
+					ret['login']!['password'] = 'readded'
+					ret['account']!['resetHash'] = 'readded'
+				}
+			} as never)
+			try {
+				const json = new UserBase(fullRow()).toJSON() as unknown as Record<string, unknown>
+
+				expect(json['viaGlobal']).to.deep.equal({ ran: true })
+				expect(JSON.stringify(json)).to.not.include('readded')
+				expect(JSON.stringify(json)).to.not.include('bcrypt-hash')
+				for (const path of SECRETS) {
+					expect(has(json, path), path).to.equal(false)
+				}
+			} finally {
+				mongoose.set('toJSON', saved)
+			}
+		})
+
+		// pin documented limit, not wanted behaviour: global transform returning mongoose internals (`doc._doc`, spread of it)
+		// → delete run on sub-docs whose getters live on prototype → secrets stay in output. Plain object or mutate `ret` → safe.
+		// Lead decision: narrow claim in docs, no deep copy (would change what `doc.toJSON()` return).
+		it('a global toJSON transform that returns doc._doc (mongoose internals) defeats the delete: documented limit', () => {
+			const saved = mongoose.get('toJSON')
+			try {
+				for (const [label, transform] of [
+					['doc._doc', (doc: { _doc: unknown }) => doc._doc],
+					['a spread of doc._doc', (doc: { _doc: object }) => ({ ...doc._doc })]
+				] as const) {
+					mongoose.set('toJSON', { transform } as never)
+
+					const text = JSON.stringify(new UserBase(fullRow()).toJSON())
+
+					expect(text, label).to.include('$2b$14$bcrypt-hash')
+					expect(text, label).to.include('EKaF1UNg403qvnJKWFFkQlp-Lf-zSvsJmW71lzTD-0k')
+					expect(text, label).to.include('IFAi40KLfIJ2zyR7NuTlEttWUeXLNHLCU9nuiTqKx1A')
+				}
+				// same global transform returning `ret` or a plain copy of it: safe, the secrets go
+				for (const transform of [(_doc: unknown, ret: object) => ret, (_doc: unknown, ret: object) => ({ ...ret })]) {
+					mongoose.set('toJSON', { transform } as never)
+
+					const json = new UserBase(fullRow()).toJSON() as unknown as Record<string, unknown>
+
+					for (const path of SECRETS) {
+						expect(has(json, path), path).to.equal(false)
+					}
+				}
+			} finally {
+				mongoose.set('toJSON', saved)
+			}
 		})
 
 		// doc hydrated with partial projection → any parent can be missing

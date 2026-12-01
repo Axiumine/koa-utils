@@ -19,14 +19,20 @@
  */
 import { DEFAULT_VERIFY_EMAIL_PATHS } from '@lib/access/accessPaths.mjs'
 import { EMAIL_CHECK_LINK } from '@private/lib/access/Constants.mjs'
+import { createAssertVerifyEmailAllowed } from '@private/lib/access/assertVerifyEmailAllowed.mjs'
 import { createAbandonUser } from '@private/lib/access/db/abandonUser.mjs'
+import { createHandleIfAccountDeleted } from '@private/lib/access/handleIfAccountDeleted.mjs'
+import { createHandleIfAccountDisabled } from '@private/lib/access/handleIfAccountDisabled.mjs'
+import { createHandleIfEmailAlreadyValid } from '@private/lib/access/handleIfEmailAlreadyValid.mjs'
+import { createHandleIfHashBad } from '@private/lib/access/handleIfHashBad.mjs'
 import { createHandleIfMoreThan3DaysPassed } from '@private/lib/access/handleIfMoreThan3DaysPassed.mjs'
-import { createHandleIfTooMuchRequestsTimes } from '@private/lib/access/handleIfTooMuchRequestsTimes.mjs'
 import { expect } from 'chai'
 import mongoose from 'mongoose'
 import sinon from 'sinon'
 
 import { fakeVerifyEmailMailer } from '../../../../helpers/fakeVerifyEmailMailer.mjs'
+import { flushDetached } from '../../../../helpers/flushDetached.mjs'
+import { STORED_A, TOKEN_A } from '../../../../helpers/tokenFixtures.mjs'
 
 // ---------------------------------------------------------------------------
 
@@ -100,19 +106,23 @@ function matches(row: TRow, filter: Record<string, unknown>): boolean {
 	})
 }
 
-/** Stateful fake model: deleteOne / updateOne act on the first stored row the filter match. */
+/** Stateful fake model: deleteOne / updateOne act on the first stored row the filter match. `writes` log each call, hit or miss. */
 function fakeStore(rows: TRow[]) {
 	const find = (filter: Record<string, unknown>) => rows.find((r) => matches(r, mongoose.sanitizeFilter(filter)))
+	const writes: string[] = []
 
 	return {
 		rows,
+		writes,
 		model: {
 			deleteOne: (filter: Record<string, unknown>) => {
+				writes.push('deleteOne')
 				const hit = find(filter)
 				if (hit !== undefined) rows.splice(rows.indexOf(hit), 1)
 				return Promise.resolve({ acknowledged: true, deletedCount: hit === undefined ? 0 : 1 })
 			},
 			updateOne: (filter: Record<string, unknown>, update: { $set: TRow }) => {
+				writes.push('updateOne')
 				const hit = find(filter)
 				if (hit !== undefined) Object.assign(hit, update.$set)
 				return Promise.resolve({ acknowledged: true, matchedCount: hit === undefined ? 0 : 1 })
@@ -151,80 +161,105 @@ describe('SECURITY: disposal of an abandoned registration spares a row that chan
 				const store = fakeStore(rows)
 				const abandon = createAbandonUser({ model: store.model, paths: P, mode })
 				const mailer = fakeVerifyEmailMailer()
+				const expired = createHandleIfMoreThan3DaysPassed(abandon, mailer)
 				return {
-					tooMuch: createHandleIfTooMuchRequestsTimes(abandon, mailer),
-					expired: createHandleIfMoreThan3DaysPassed(abandon, mailer),
+					abandon,
+					expired,
+					mailer,
+					writes: store.writes,
+					/** Real guards of the activation route over the real writer: the order of the chain is what is under test. */
+					chain: createAssertVerifyEmailAllowed({
+						paths: P,
+						handleIfEmailAlreadyValid: createHandleIfEmailAlreadyValid(mailer),
+						handleIfHashBad: createHandleIfHashBad(sinon.stub().resolves() as never, mailer),
+						handleIfMoreThan3DaysPassed: expired,
+						handleIfAccountDeleted: createHandleIfAccountDeleted(mailer),
+						handleIfAccountDisabled: createHandleIfAccountDisabled(mailer)
+					}),
 					/** Row was disposed of: gone from the collection ('delete') or tombstoned ('soft-delete'). */
 					gone: (row: TRow) => (mode === 'delete' ? !rows.includes(row) : row[P.deleted] === true)
 				}
 			}
 
-			describe("reason 'strikes' (fifth wrong hash)", () => {
-				it('a row still unverified at 5 strikes is disposed of, the guard throws', async () => {
-					const row = pending({ [P.requestTimes]: 5 })
-					const t = setup([row])
-
-					await expectCheckLink(() => t.tooMuch(ADDRESS, 5))
-
-					expect(t.gone(row)).to.equal(true)
-				})
-
-				it('a row at 6 strikes or more is disposed of as well', async () => {
+			// 'strikes' stays in TAbandonReason for consumer code that names it. No guard passes it. Default writer → expiry filter.
+			describe("reason 'strikes' (no guard passes it any more: a default writer treats it as 'expired')", () => {
+				it('a row at 5 strikes or more, last requested just now, survives: a counter disposes of nothing', async () => {
 					const row = pending({ [P.requestTimes]: 9 })
 					const t = setup([row])
 
-					await expectCheckLink(() => t.tooMuch(ADDRESS, 9))
+					await t.abandon(ADDRESS, 'strikes')
+
+					expect(t.gone(row)).to.equal(false)
+				})
+
+				it('a row at 1 strike, last requested 4 days ago, is disposed of: same filter as reason expired', async () => {
+					const row = pending({ [P.requestTimes]: 1, [P.dateLastReq]: hoursAgo(96) })
+					const t = setup([row])
+
+					await t.abandon(ADDRESS, 'strikes')
 
 					expect(t.gone(row)).to.equal(true)
 				})
 
-				it('a row re-armed meanwhile (setEmailHash reset the counter to 1) survives, the guard still throws', async () => {
-					const row = pending({ [P.requestTimes]: 1 })
+				it('a verified row survives even with an old date', async () => {
+					const row = pending({ [P.valid]: true, [P.dateLastReq]: hoursAgo(96) })
 					const t = setup([row])
 
-					// guard judged the snapshot it read earlier: 5 strikes
-					await expectCheckLink(() => t.tooMuch(ADDRESS, 5))
+					await t.abandon(ADDRESS, 'strikes')
 
 					expect(t.gone(row)).to.equal(false)
 				})
+			})
 
-				it('a row at 4 strikes survives (the limit is 5, not 4)', async () => {
-					const row = pending({ [P.requestTimes]: 4 })
-					const t = setup([row])
-
-					await expectCheckLink(() => t.tooMuch(ADDRESS, 5))
-
-					expect(t.gone(row)).to.equal(false)
+			// B-02: flag guards run before the 3-day guard → flagged pending row never reaches a write
+			describe('SECURITY: a deleted or disabled pending row is never disposed of by an expired link', () => {
+				/** Row as the route reads it (nested), link older than 3 days, right hash. */
+				const staleUser = (flags: Record<string, boolean>) => ({
+					_id: new mongoose.Types.ObjectId(),
+					account: {
+						email: { hash: STORED_A, valid: false, dateLastReq: hoursAgo(96), requestTimes: 1 },
+						...flags
+					}
 				})
 
-				it('a row activated meanwhile survives even with its old strike count, the guard still throws', async () => {
-					const row = pending({ [P.requestTimes]: 5, [P.valid]: true })
+				for (const flag of ['deleted', 'disabled'] as const) {
+					it(`${flag}: the chain throws EMAIL_CHECK_LINK, nothing is written, the row stays as it was, the owner is told it is disabled`, async () => {
+						const row = pending({ [P.dateLastReq]: hoursAgo(96), [P[flag]]: true })
+						const t = setup([row])
+
+						await expectCheckLink(() => t.chain(staleUser({ [flag]: true }), ADDRESS, TOKEN_A))
+						await flushDetached()
+
+						expect(t.writes).to.deep.equal([])
+						expect(row[P[flag]]).to.equal(true)
+						expect(t.mailer.accountDisabled.calledOnceWithExactly(ADDRESS)).to.equal(true)
+						expect(t.mailer.hashReqTooOld.called).to.equal(false)
+					})
+				}
+
+				it('a tombstone is not rewritten on repeated probes (the date of a Date tombstone does not move)', async () => {
+					const tombstone = new Date('2026-06-01T00:00:00.000Z')
+					const row = pending({ [P.dateLastReq]: hoursAgo(96), [P.deleted]: tombstone })
 					const t = setup([row])
 
-					await expectCheckLink(() => t.tooMuch(ADDRESS, 5))
+					for (let probe = 0; probe < 3; probe++) {
+						await expectCheckLink(() => t.chain(staleUser({ deleted: true }), ADDRESS, TOKEN_A))
+					}
 
-					expect(t.gone(row)).to.equal(false)
+					expect(t.writes).to.deep.equal([])
+					expect(row[P.deleted]).to.equal(tombstone)
 				})
 
-				it('a row with no strike counter at all (activation unsets it) survives', async () => {
-					const row = pending({ [P.valid]: true })
-					delete row[P.requestTimes]
+				it('control: the same expired row with no flag is disposed of, so the cases above have teeth', async () => {
+					const row = pending({ [P.dateLastReq]: hoursAgo(96) })
 					const t = setup([row])
 
-					await expectCheckLink(() => t.tooMuch(ADDRESS, 5))
+					await expectCheckLink(() => t.chain(staleUser({}), ADDRESS, TOKEN_A))
+					await flushDetached()
 
-					expect(t.gone(row)).to.equal(false)
-				})
-
-				it("another address' row is never touched", async () => {
-					const mine = pending({ [P.requestTimes]: 5 })
-					const other = pending({ [P.requestTimes]: 5, [P.email]: 'other@test.com' })
-					const t = setup([other, mine])
-
-					await expectCheckLink(() => t.tooMuch(ADDRESS, 5))
-
-					expect(t.gone(mine)).to.equal(true)
-					expect(t.gone(other)).to.equal(false)
+					expect(t.writes).to.deep.equal([mode === 'delete' ? 'deleteOne' : 'updateOne'])
+					expect(t.gone(row)).to.equal(true)
+					expect(t.mailer.hashReqTooOld.calledOnceWithExactly(ADDRESS)).to.equal(true)
 				})
 			})
 

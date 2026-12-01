@@ -54,9 +54,10 @@ export const createGetResetPwd = (model: TAccessModel, paths: IResetPwdPaths) =>
 				// at all. The two fields must also stay disjoint: reading the verification slot here is
 				// what let a hash issued by one flow authenticate the other. Anything but a stored
 				// non-empty string => null, which updatePassword rejects with the same 403 it gives an
-				// unknown address. An empty string is no secret either: safeEqualSecret('', '') is true,
-				// and the `hash: String!` argument accepts '', so a layout or migration that stores ''
-				// would let an anonymous caller reset the password by sending ''.
+				// unknown address. A stored '' is no secret, and `matchesStoredToken` already refuses it by
+				// shape (it is neither a 50-character raw token nor a 43-character digest). This check is
+				// defence in depth for a consumer's injected reader, which may hand the compare a record this
+				// one would have mapped to null.
 				if (typeof storedHash === 'string' && storedHash.length > 0) {
 					resetHash = storedHash
 				}

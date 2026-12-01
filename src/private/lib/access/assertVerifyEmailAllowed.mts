@@ -7,7 +7,6 @@ import { handleIfAccountDisabled, THandleIfAccountDisabled } from './handleIfAcc
 import { handleIfEmailAlreadyValid, THandleIfEmailAlreadyValid } from './handleIfEmailAlreadyValid.mjs'
 import { handleIfHashBad, THandleIfHashBad } from './handleIfHashBad.mjs'
 import { handleIfMoreThan3DaysPassed, THandleIfMoreThan3DaysPassed } from './handleIfMoreThan3DaysPassed.mjs'
-import { handleIfTooMuchRequestsTimes, THandleIfTooMuchRequestsTimes } from './handleIfTooMuchRequestsTimes.mjs'
 import { readPath } from './pathTools.mjs'
 
 /**
@@ -42,13 +41,14 @@ export interface IAssertVerifyEmailAllowedDeps {
 	handleIfEmailAlreadyValid: THandleIfEmailAlreadyValid
 	handleIfHashBad: THandleIfHashBad
 	handleIfMoreThan3DaysPassed: THandleIfMoreThan3DaysPassed
-	handleIfTooMuchRequestsTimes: THandleIfTooMuchRequestsTimes
 	handleIfAccountDeleted: THandleIfAccountDeleted
 	handleIfAccountDisabled: THandleIfAccountDisabled
 }
 
 /**
- * Run every guard that must pass before an email-verification link is honoured, in order.
+ * Run every guard that must pass before an email-verification link is honoured, in order: already valid, bad database,
+ * hash, deleted, disabled, 3 days. Each spec of `assertVerifyEmailAllowed.spec.mts` that pins one adjacent pair of that
+ * order fails when the two are swapped.
  *
  * Extracted from routerVerifyEmail so the sequence is reachable by tests. Inside the
  * router it was not: the handler's only entry point performs a DB read, which cannot be
@@ -81,7 +81,6 @@ export const createAssertVerifyEmailAllowed = (deps: IAssertVerifyEmailAllowedDe
 
 		await deps.handleIfEmailAlreadyValid(email, readPath(user, paths.valid) as boolean)
 		handleBadDB(requestTimes, dateLastReq)
-		await deps.handleIfTooMuchRequestsTimes(email, requestTimes)
 		// dbHash is the value STORED for this account — never the one supplied in the URL
 		await deps.handleIfHashBad({
 			uId,
@@ -91,13 +90,17 @@ export const createAssertVerifyEmailAllowed = (deps: IAssertVerifyEmailAllowedDe
 			dbHash: readPath(user, paths.hash) as string | undefined
 		})
 
-		await deps.handleIfMoreThan3DaysPassed(email, dateLastReq)
 		// The flags are passed raw. userData4VerifyEmail reads .lean(), so Mongoose casting never runs
 		// and these are exactly what the driver found — which is only ever a boolean once
 		// scripts/migrate-account-disabled-to-boolean.mjs has run. On un-migrated data a stored 'false'
 		// is a truthy string and blocks the account; the fix is the migration, not a coercion here.
+		// They stay behind the hash check, so nobody without the link can make the package mail the "disabled" notice,
+		// and in front of the 3-day guard, the only one that still disposes of a row: a flagged pending address is
+		// never freed by an expired link, and a soft-delete tombstone is not rewritten and mailed again on every probe.
 		await deps.handleIfAccountDeleted(email, deleted)
 		await deps.handleIfAccountDisabled(email, disabled)
+
+		await deps.handleIfMoreThan3DaysPassed(email, dateLastReq)
 
 		return uId
 	}
@@ -111,7 +114,6 @@ export const assertVerifyEmailAllowed: TAssertVerifyEmailAllowed = createAssertV
 	handleIfEmailAlreadyValid,
 	handleIfHashBad,
 	handleIfMoreThan3DaysPassed,
-	handleIfTooMuchRequestsTimes,
 	handleIfAccountDeleted,
 	handleIfAccountDisabled
 })

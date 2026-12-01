@@ -4,8 +4,8 @@
  * Same contract as createResetPwdFlow: whole chain driven against a model sharing no
  * field path with UserBase, every read, projection, write asserted against the map.
  *
- * Guards wired to the same model too — a 5-strike delete must hit the caller's
- * collection, not `user`.
+ * Guards wired to the same model too — the disposal of an expired link must hit the caller's
+ * collection, not `user`. A wrong hash never disposes of anything, whatever the count.
  */
 import { createVerifyEmailFlow } from '../../../dist/lib/access/createVerifyEmailFlow.mjs'
 import type { TAccessModel } from '@lib/access/accessPaths.mjs'
@@ -110,14 +110,14 @@ function makeCtx(email = EMAIL, hash = HASH) {
 describe('createVerifyEmailFlow', () => {
 	let sendWelcome: sinon.SinonStub
 	let wrongHash: sinon.SinonStub
-	let tooMuchVerifyRequests: sinon.SinonStub
+	let wrongHashNotice: sinon.SinonStub
 	let hashReqTooOld: sinon.SinonStub
 	let alreadyValid: sinon.SinonStub
 
 	beforeEach(() => {
 		sendWelcome = sinon.stub(SocketLabsLib.prototype, 'sendWelcome').resolves()
 		wrongHash = sinon.stub(SocketLabsLib.prototype, 'wrongHash').resolves()
-		tooMuchVerifyRequests = sinon.stub(SocketLabsLib.prototype, 'tooMuchVerifyRequests').resolves()
+		wrongHashNotice = sinon.stub(SocketLabsLib.prototype, 'wrongHashNotice').resolves()
 		hashReqTooOld = sinon.stub(SocketLabsLib.prototype, 'hashReqTooOld').resolves()
 		alreadyValid = sinon.stub(SocketLabsLib.prototype, 'emailAlreadyValid').resolves()
 	})
@@ -185,29 +185,32 @@ describe('createVerifyEmailFlow', () => {
 
 			const [, update] = model.updateOne.firstCall.args
 			expect(update).to.deep.equal({ $inc: { 'verification.requestTimes': 1 } })
-			expect(wrongHash.calledOnceWithExactly(EMAIL, 2)).to.equal(true)
+			// default mailer has the notice without a count → it is sent in place of wrongHash
+			expect(wrongHashNotice.calledOnceWithExactly(EMAIL)).to.equal(true)
+			expect(wrongHash.called).to.equal(false)
 			expect(sendWelcome.called).to.equal(false)
 			expect(redirects).to.deep.equal(['/x/email-check'])
 		})
 
-		it('the fifth strike deletes from the caller collection, keyed by the custom email path', async () => {
-			const model = makeModel(makeDoc({ verification: { hash: STORED_A, dateLastReq: new Date(), requestTimes: 5 } }))
+		it('SECURITY: a wrong hash at 5 strikes or more is counted but disposes of nothing, and the right hash still activates', async () => {
+			const model = makeModel(makeDoc({ verification: { hash: STORED_A, dateLastReq: new Date(), requestTimes: 9 } }))
 			const flow = createVerifyEmailFlow({ model, paths: PATHS })
-			const { ctx } = makeCtx()
+			const wrong = makeCtx(EMAIL, 'wrong')
 
-			await flow.routerVerifyEmail()(ctx)
-
+			await flow.routerVerifyEmail()(wrong.ctx)
 			await flushDetached()
 
-			expect(tooMuchVerifyRequests.calledOnceWithExactly(EMAIL)).to.equal(true)
-			// reason 'strikes' → delete only a row still unverified and still at 5 strikes or more
-			expect(model.deleteOne.calledOnce).to.equal(true)
-			expect(plain(model.deleteOne.firstCall.args[0])).to.deep.equal({
-				mail: EMAIL,
-				verified: { $ne: true },
-				'verification.requestTimes': { $gte: 5 }
-			})
-			expect(sendWelcome.called).to.equal(false)
+			// strike counted, row kept, no mail at strike 10 (cap 5), no tooMuch notice
+			expect(plain(model.updateOne.firstCall.args[1])).to.deep.equal({ $inc: { 'verification.requestTimes': 1 } })
+			expect(model.deleteOne.called).to.equal(false)
+			expect(wrongHashNotice.called).to.equal(false)
+			expect(wrong.redirects).to.deep.equal(['/x/email-check'])
+
+			const right = makeCtx()
+			await flow.routerVerifyEmail()(right.ctx)
+
+			expect(right.redirects).to.deep.equal(['/x/registration-done'])
+			expect(model.deleteOne.called).to.equal(false)
 		})
 
 		it('a link older than 3 days deletes the pending account', async () => {
@@ -284,10 +287,12 @@ describe('createVerifyEmailFlow', () => {
 	})
 
 	describe('onAbandon', () => {
-		// Both abandonment guards hard-coded deleteOne. For a row other collections hang off
+		// Abandonment guard hard-coded deleteOne. For a row other collections hang off
 		// that is data loss, no cascade to undo it — and the returned flow member could not
-		// change it: the guards had already closed over the internal writer.
-		const staleDoc = () => makeDoc({ verification: { hash: STORED_A, dateLastReq: new Date(), requestTimes: 5 } })
+		// change it: the guard had already closed over the internal writer.
+		// Only the expired link disposes now → doc = link 4 days old, 1 strike.
+		const staleDoc = () =>
+			makeDoc({ verification: { hash: STORED_A, dateLastReq: new Date(Date.now() - 4 * 24 * 60 * 60 * 1000), requestTimes: 1 } })
 
 		it("defaults to 'delete', unchanged from before the option existed", async () => {
 			const model = makeModel(staleDoc())
@@ -314,12 +319,11 @@ describe('createVerifyEmailFlow', () => {
 			expect(model.deleteOne.called).to.equal(false)
 			expect(model.updateOne.calledOnce).to.equal(true)
 			expect(model.updateOne.firstCall.args[1]).to.deep.equal({ $set: { 'flags.deleted': true } })
-			// same conditional filter as the hard delete: only a row still at 5 strikes, still unverified
-			expect(plain(model.updateOne.firstCall.args[0])).to.deep.equal({
-				mail: EMAIL,
-				verified: { $ne: true },
-				'verification.requestTimes': { $gte: 5 }
-			})
+			// same conditional filter as the hard delete: only a row still unverified, still last requested before the cutoff
+			const filter = model.updateOne.firstCall.args[0] as Record<string, unknown>
+			expect(Object.keys(filter)).to.deep.equal(['mail', 'verified', 'verification.dateLastReq'])
+			expect(plain(filter['verified'])).to.deep.equal({ $ne: true })
+			expect((filter['verification.dateLastReq'] as { $lt: Date }).$lt).to.be.instanceOf(Date)
 			// disposal policy never decide whether the link is honoured
 			expect(redirects).to.deep.equal(['/x/email-check'])
 		})
@@ -365,7 +369,7 @@ describe('createVerifyEmailFlow', () => {
 
 			await flow.routerVerifyEmail()(makeCtx().ctx)
 
-			expect(custom.calledOnceWithExactly(EMAIL, 'strikes')).to.equal(true)
+			expect(custom.calledOnceWithExactly(EMAIL, 'expired')).to.equal(true)
 			expect(model.deleteOne.called).to.equal(false)
 			expect(model.updateOne.called).to.equal(false)
 			// Returned member = the same writer the guards hold → report the policy in force,

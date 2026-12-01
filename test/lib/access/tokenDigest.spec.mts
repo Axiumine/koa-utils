@@ -8,7 +8,7 @@
  * - known vector (algorithm + encoding + charset: sha1 / hex / utf8 / padded variant each fail it)
  * - utf16le, not utf8: lone surrogate and U+FFFD give 2 digests (utf8 map both to same bytes)
  * - 43 chars of `[A-Za-z0-9_-]` for any input, empty string included
- * - non-string → TypeError, no digest of "undefined"
+ * - non-string → TypeError, no digest of "undefined", none of a Buffer / Uint8Array / DataView either
  * - digest of the digest ≠ digest → a digest never stands in for its token
  */
 import { tokenDigest } from '@lib/access/tokenDigest.mjs'
@@ -53,8 +53,9 @@ describe('tokenDigest', () => {
 	})
 
 	it('throws a TypeError for a value that is not a string, never digesting "undefined"', () => {
-		for (const bad of [undefined, null, 5, {}, []]) {
-			expect(() => tokenDigest(bad as never), String(bad)).to.throw(TypeError)
+		// binary views: node hash would take their bytes as they are and return a digest, so the guard must name them
+		for (const bad of [undefined, null, 5, {}, [], Buffer.from('a'), new Uint8Array(2), new DataView(new ArrayBuffer(2))]) {
+			expect(() => tokenDigest(bad as never), Object.prototype.toString.call(bad)).to.throw(TypeError)
 		}
 	})
 })

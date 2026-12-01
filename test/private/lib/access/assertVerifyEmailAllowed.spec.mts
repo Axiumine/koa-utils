@@ -66,6 +66,7 @@ describe('assertVerifyEmailAllowed', () => {
 	beforeEach(() => {
 		for (const m of [
 			'wrongHash',
+			'wrongHashNotice',
 			'tooMuchVerifyRequests',
 			'hashReqTooOld',
 			'emailAlreadyValid',
@@ -118,12 +119,32 @@ describe('assertVerifyEmailAllowed', () => {
 		await expectRejects(() => assertVerifyEmailAllowed(makeUser(), EMAIL, 'wrong-hash'))
 	})
 
-	it('forwards the account real requestTimes to the throttle guard', async () => {
-		// Mutation: handleIfTooMuchRequestsTimes(email, 0) — hard-coded 0 report "no prior
-		// attempts" every time → >= 5 lockout permanently disabled.
-		await expectRejects(() =>
-			assertVerifyEmailAllowed(makeUser({ emailOverrides: { requestTimes: 5 } }), EMAIL, GOOD_HASH)
-		)
+	it('a stored strike count of 5 or more refuses nothing: the right hash still passes', async () => {
+		// Strike guard removed (B-01): wrong hash never dispose of registration, count only measure.
+		// Old chain threw here before the hash was looked at.
+		const user = makeUser({ emailOverrides: { requestTimes: 9 } })
+
+		const uId = await assertVerifyEmailAllowed(user, EMAIL, GOOD_HASH)
+
+		expect(String(uId)).to.equal(String((user as unknown as { _id: Types.ObjectId })._id))
+	})
+
+	it('forwards the account real requestTimes to the hash guard', async () => {
+		// Mutation: requestTimes: 0 hard-coded → strike counted from 0 every time → the
+		// wrong-hash mail never reach its cap of 5.
+		const handleIfHashBad = sinon.stub().resolves()
+		const chain = createAssertVerifyEmailAllowed({
+			paths: DEFAULT_VERIFY_EMAIL_PATHS,
+			handleIfEmailAlreadyValid: sinon.stub().resolves(),
+			handleIfHashBad,
+			handleIfMoreThan3DaysPassed: sinon.stub().resolves(),
+			handleIfAccountDeleted: sinon.stub().resolves(),
+			handleIfAccountDisabled: sinon.stub().resolves()
+		} as never)
+
+		await chain(makeUser({ emailOverrides: { requestTimes: 4 } }), EMAIL, GOOD_HASH)
+
+		expect(handleIfHashBad.firstCall.args[0]).to.deep.include({ requestTimes: 4 })
 	})
 
 	it('rejects an already-valid email', async () => {
@@ -140,18 +161,15 @@ describe('assertVerifyEmailAllowed', () => {
 	})
 
 	it('runs the injected guards, in order, on the values it read from the document', async () => {
-		// All 6 guards are deps now. Were 4 injected + 3 hard-imported, and each hard-imported
-		// one built its own SocketLabs client → no caller reach those branches without mailing
-		// for real. Also pin the order, which nothing else does: the already-valid check has to
-		// precede the strike counter, and the account flags have to be read before anything is
-		// granted.
+		// 5 guards are deps (handleBadDB direct import, writes nothing, mails nobody). Were 4 injected + 3
+		// hard-imported, and each hard-imported one built its own SocketLabs client → no caller reach those
+		// branches without mailing for real. Order pinned whole here, then pair by pair in 'order' block below.
 		const calls: string[] = []
 		const spy = (name: string) => sinon.stub().callsFake(async () => void calls.push(name))
 		const guards = {
 			handleIfEmailAlreadyValid: spy('alreadyValid'),
 			handleIfHashBad: spy('hashBad'),
 			handleIfMoreThan3DaysPassed: spy('tooOld'),
-			handleIfTooMuchRequestsTimes: spy('tooMuch'),
 			handleIfAccountDeleted: spy('deleted'),
 			handleIfAccountDisabled: spy('disabled')
 		}
@@ -160,13 +178,89 @@ describe('assertVerifyEmailAllowed', () => {
 
 		const uId = await chain(user, EMAIL, GOOD_HASH)
 
-		expect(calls).to.deep.equal(['alreadyValid', 'tooMuch', 'hashBad', 'tooOld', 'deleted', 'disabled'])
+		expect(calls).to.deep.equal(['alreadyValid', 'hashBad', 'deleted', 'disabled', 'tooOld'])
 		expect(guards.handleIfEmailAlreadyValid.firstCall.args).to.deep.equal([EMAIL, false])
-		expect(guards.handleIfTooMuchRequestsTimes.firstCall.args).to.deep.equal([EMAIL, 1])
 		expect(guards.handleIfHashBad.firstCall.args[0]).to.deep.include({ uEmail: EMAIL, hash: GOOD_HASH, dbHash: STORED_HASH })
+		expect(guards.handleIfMoreThan3DaysPassed.firstCall.args[0]).to.equal(EMAIL)
+		expect(guards.handleIfMoreThan3DaysPassed.firstCall.args[1]).to.be.instanceOf(Date)
 		expect(guards.handleIfAccountDeleted.firstCall.args).to.deep.equal([EMAIL, false])
 		expect(guards.handleIfAccountDisabled.firstCall.args).to.deep.equal([EMAIL, false])
 		expect(String(uId)).to.equal(String((user as unknown as { _id: Types.ObjectId })._id))
+	})
+
+	// Order: already valid, bad DB, hash, deleted, disabled, 3 days. 1 spec per adjacent pair. Both guards of the pair
+	// reject, with names → the error says which ran first, the other's stub must stay untouched. Swap of the pair → fail.
+	describe('order: each guard runs before the next one', () => {
+		type TGuardName = 'handleIfEmailAlreadyValid' | 'handleIfHashBad' | 'handleIfAccountDeleted' | 'handleIfAccountDisabled' | 'handleIfMoreThan3DaysPassed'
+
+		/** Every injected guard resolves, except the ones named: those reject with `new Error(<their name>)`. */
+		function chainRejecting(...rejecting: TGuardName[]) {
+			const guard = (name: TGuardName) => (rejecting.includes(name) ? sinon.stub().rejects(new Error(name)) : sinon.stub().resolves())
+			const guards = {
+				handleIfEmailAlreadyValid: guard('handleIfEmailAlreadyValid'),
+				handleIfHashBad: guard('handleIfHashBad'),
+				handleIfAccountDeleted: guard('handleIfAccountDeleted'),
+				handleIfAccountDisabled: guard('handleIfAccountDisabled'),
+				handleIfMoreThan3DaysPassed: guard('handleIfMoreThan3DaysPassed')
+			}
+			return { guards, chain: createAssertVerifyEmailAllowed({ paths: DEFAULT_VERIFY_EMAIL_PATHS, ...guards } as never) }
+		}
+
+		it('already valid before bad database: an already valid row with a missing counter is refused by the first', async () => {
+			const { guards, chain } = chainRejecting('handleIfEmailAlreadyValid')
+
+			const caught = (await expectRejects(() =>
+				chain(makeUser({ emailOverrides: { requestTimes: undefined, valid: true } }), EMAIL, GOOD_HASH)
+			)) as Error
+
+			// handleBadDB first → EMAIL_CHECK_LINK and the guard never called
+			expect(caught.message).to.equal('handleIfEmailAlreadyValid')
+			expect(guards.handleIfEmailAlreadyValid.calledOnce).to.equal(true)
+		})
+
+		it('bad database before hash: a row with a missing counter never reaches the hash guard', async () => {
+			const { guards, chain } = chainRejecting('handleIfHashBad')
+
+			const caught = (await expectRejects(() =>
+				chain(makeUser({ emailOverrides: { requestTimes: undefined } }), EMAIL, GOOD_HASH)
+			)) as Error
+
+			// hash first → its own error and the guard called
+			expect(caught.message).to.equal(EMAIL_CHECK_LINK)
+			expect(guards.handleIfHashBad.called).to.equal(false)
+		})
+
+		it('hash before deleted: a deleted row with a wrong hash is refused by the hash guard, the flag guard is never called', async () => {
+			// nobody without the link can make the package mail the "disabled" notice
+			const { guards, chain } = chainRejecting('handleIfHashBad', 'handleIfAccountDeleted')
+
+			const caught = (await expectRejects(() => chain(makeUser({ deleted: true }), EMAIL, 'wrong'))) as Error
+
+			expect(caught.message).to.equal('handleIfHashBad')
+			expect(guards.handleIfAccountDeleted.called).to.equal(false)
+		})
+
+		it('deleted before disabled: a row with both flags is refused by the deleted guard, the disabled guard is never called', async () => {
+			const { guards, chain } = chainRejecting('handleIfAccountDeleted', 'handleIfAccountDisabled')
+
+			const caught = (await expectRejects(() => chain(makeUser({ deleted: true, disabled: true }), EMAIL, GOOD_HASH))) as Error
+
+			expect(caught.message).to.equal('handleIfAccountDeleted')
+			expect(guards.handleIfAccountDisabled.called).to.equal(false)
+		})
+
+		it('disabled before 3 days: a disabled row with an expired link is refused by the disabled guard, the disposal guard is never called', async () => {
+			// B-02: the only guard that still disposes of a row runs last → flagged pending address never freed by an expired link
+			const { guards, chain } = chainRejecting('handleIfAccountDisabled', 'handleIfMoreThan3DaysPassed')
+			const old = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000)
+
+			const caught = (await expectRejects(() =>
+				chain(makeUser({ disabled: true, emailOverrides: { dateLastReq: old } }), EMAIL, GOOD_HASH)
+			)) as Error
+
+			expect(caught.message).to.equal('handleIfAccountDisabled')
+			expect(guards.handleIfMoreThan3DaysPassed.called).to.equal(false)
+		})
 	})
 
 	it('does not enable the account itself — that stays with the caller', async () => {
@@ -182,14 +276,13 @@ describe('assertVerifyEmailAllowed', () => {
 		['requestTimes', { requestTimes: undefined }],
 		['dateLastReq', { dateLastReq: undefined }]
 	] as const) {
-		it(`stored hash without ${label} → handleBadDB halts the chain with EMAIL_CHECK_LINK before the strike counter`, async () => {
+		it(`stored hash without ${label} → handleBadDB halts the chain with EMAIL_CHECK_LINK before the hash guard`, async () => {
 			// Mutation: handleBadDB call deleted → incomplete row flows into the guards (all stubbed here) and is honoured.
 			const spy = () => sinon.stub().resolves()
 			const guards = {
 				handleIfEmailAlreadyValid: spy(),
 				handleIfHashBad: spy(),
 				handleIfMoreThan3DaysPassed: spy(),
-				handleIfTooMuchRequestsTimes: spy(),
 				handleIfAccountDeleted: spy(),
 				handleIfAccountDisabled: spy()
 			}
@@ -199,7 +292,6 @@ describe('assertVerifyEmailAllowed', () => {
 
 			expect(caught.message).to.equal(EMAIL_CHECK_LINK)
 			expect(guards.handleIfEmailAlreadyValid.calledOnce).to.equal(true)
-			expect(guards.handleIfTooMuchRequestsTimes.called).to.equal(false)
 			expect(guards.handleIfHashBad.called).to.equal(false)
 		})
 	}

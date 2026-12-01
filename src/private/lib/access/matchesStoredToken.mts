@@ -30,9 +30,17 @@ export interface IPreparedToken {
 
 /**
  * Hash a submitted token once and keep everything the comparisons need. The only place a submitted token is hashed.
- * Anything that is not a string throws a `TypeError` from the hash, as `digestSecret` does.
+ *
+ * Anything that is not a string throws a `TypeError`, a `Buffer`, a `Uint8Array` or a `DataView` included: the hash
+ * would take those bytes as they are and give a digest of something other than text. A reader that must answer a
+ * non-string submitted value as a wrong hash (a strike, a 403) checks `typeof` before it calls this: the guard of the
+ * verify-email flow (`handleIfHashBad`), the reset check (`assertResetAllowed`) and the email-change reader
+ * (`loadVerifyContext`) all do.
  */
 export function prepareToken(raw: string): IPreparedToken {
+	if (typeof raw !== 'string') {
+		throw new TypeError('A token must be a string')
+	}
 	const digest = digestSecret(raw)
 	const tokenDigest = digest.toString('base64url')
 
@@ -59,6 +67,9 @@ export function isDigestToken(value: unknown): value is string {
  *   submitted token is never compared with a stored digest as it stands.
  * - anything else (empty, missing, another length, not a string): no match, and no compare is made.
  *
+ * An empty submitted token never matches, whatever is stored: not even the stored digest of `''` (`tokenDigest('')`),
+ * which a consumer's own code could have written. No compare is made for it either.
+ *
  * Never loosen this. A stored digest accepted through a raw comparison, here or in a query, lets whoever reads the digest
  * from a database copy submit the digest itself as the token. A stored value that is not one of the two shapes is
  * refused rather than guessed at: a raw token of any other shape no longer verifies, and a stored `''` is no secret.
@@ -67,6 +78,9 @@ export function isDigestToken(value: unknown): value is string {
  * a database value, not request data.
  */
 export function matchesStoredToken(prepared: IPreparedToken, stored: unknown): boolean {
+	if (prepared.raw === '') {
+		return false
+	}
 	if (isLegacyToken(stored)) {
 		return safeEqualToDigest(prepared.digest, stored)
 	}

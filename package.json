@@ -1195,6 +1195,10 @@
 			"import": "./dist/koa/tdwKoaErrorHandler.mjs",
 			"types": "./dist/koa/tdwKoaErrorHandler.d.mts"
 		},
+		"./lib/db/ensurePendingRegistrationTtl": {
+			"import": "./dist/lib/db/ensurePendingRegistrationTtl.mjs",
+			"types": "./dist/lib/db/ensurePendingRegistrationTtl.d.mts"
+		},
 		"./lib/db/log/hitStat": {
 			"import": "./dist/lib/db/log/hitStat.mjs",
 			"types": "./dist/lib/db/log/hitStat.d.mts"

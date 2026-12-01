@@ -92,6 +92,8 @@ const PEER_BUDGET: Record<string, string[]> = {
 	// dotenv + @sentry/node lazy through loadEnv + the Sentry facade like every Redis subpath. Never mongoose: param type is structural
 	'./lib/access/isStampCurrent': [],
 	'./lib/access/tokenDigest': [],
+	// ensurePendingRegistrationTtl: mongoose in `.d.mts` only (types of model + paths), 0 peers at runtime. Model arrives as arg
+	'./lib/db/ensurePendingRegistrationTtl': ['mongoose'],
 	'./lib/Redis/ensureUserStamp': ['redis', 'dotenv', '@sentry/node'],
 	'./lib/Redis/readUserStamp': ['redis', 'dotenv', '@sentry/node'],
 	'./lib/Redis/revokeUserSessions': ['redis', 'dotenv', '@sentry/node'],

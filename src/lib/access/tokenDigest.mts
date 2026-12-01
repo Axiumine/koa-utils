@@ -16,11 +16,12 @@ import { prepareToken } from '@private/lib/access/matchesStoredToken.mjs'
  * Write the digest with this function when your own code stores a token in `account.email.hash` or `account.resetHash`
  * (or the paths you gave a flow) and mail the raw token. A raw token of exactly 50 characters of `[0-9a-v]` still
  * verifies, for the few days a token from before the upgrade lives; a stored value of any other shape never verifies.
- * A digest is never accepted as a token: submitting the stored digest itself fails.
+ * A digest is never accepted as a token: submitting the stored digest itself fails. An empty token never verifies, not
+ * even against the stored digest of `''`.
  *
  * @param token - the raw token, as it is mailed
  * @returns 43 characters of base64url
- * @throws {TypeError} when `token` is not a string
+ * @throws {TypeError} when `token` is not a string (a `Buffer`, a `Uint8Array` or a `DataView` included)
  */
 export function tokenDigest(token: string): string {
 	return prepareToken(token).tokenDigest

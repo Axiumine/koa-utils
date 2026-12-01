@@ -20,10 +20,25 @@ export const ACCOUNT_BANNED = paragraph(
 
 export const EMAIL_ALREADY_VALID = paragraph('Account already valid', 'Hi, your account is already valid, you can log in.')
 
-/** Activation link expired. */
+/**
+ * A sign-up was tried again on an address that is registered but not confirmed. It says how to finish: the password reset of
+ * the site, which confirms the address as well. It never mentions the activation link, because an owner sent back to that
+ * link may activate a password somebody else chose when they registered the address first.
+ */
+export const REGISTRATION_PENDING = paragraph(
+	'Registration not completed',
+	'Hi, somebody tried to register this address again, but the address is not confirmed yet. To finish, use the password reset of the site: it confirms your address and sets your password. If it was not you, you can ignore this mail.'
+)
+
+/**
+ * Activation link expired. The row may still exist (`onAbandon` `'keep'` or `'soft-delete'`), and then a new registration is
+ * answered "already registered" (409). The mail names the password reset of the site for that case, but only as something to
+ * try, and the contact of the site if it does not help, because the reset is a way back under `'keep'` only: a `'soft-delete'`
+ * tombstone (`account.deleted`) is refused by sign-up, activation and the reset alike until the consumer handles it.
+ */
 export const HASH_REQ_TOO_OLD = paragraph(
 	'Activation link expired',
-	'Hi, the activation link you are trying to use is older than 3 days and has expired. You need to repeat the registration request.'
+	'Hi, the activation link you are trying to use is older than 3 days and has expired. Repeat the registration request. If the site tells you that the address is already registered, try the password reset of the site, or contact the site if that does not help.'
 )
 
 /** Too many verification attempts. The HTML part words the limit differently from the text part. */
@@ -41,6 +56,12 @@ export function wrongHashMessage(times: number): IEmailContent {
 		`Hi, you or someone else is trying to verify your email with a wrong link. You have ${5 - times} attempts remaining.`
 	)
 }
+
+/** Wrong activation link, said with no count of attempts left: a wrong link never locks anything, and the right one keeps working until it expires. */
+export const WRONG_HASH_NOTICE = paragraph(
+	'Wrong activation link',
+	'Hi, you or someone else is trying to verify your email with a wrong link. If it was not you, you can ignore this mail: the correct link in your own mail still works until it expires.'
+)
 
 /** Dev-team alert. `err` goes into the HTML part escaped and into the text part as is. */
 export function alertDevMessage(platformName: string, err: string): IEmailContent {

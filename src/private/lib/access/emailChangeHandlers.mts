@@ -6,6 +6,7 @@ import { Types } from 'mongoose'
 
 import type { IEmailChangeHashVerifyDeps } from '../../../graphQL/schema/mutations/emailChangeHashVerify.mjs'
 import { compareById } from './compareById.mjs'
+import { MAX_WRONG_HASH_MAILS } from './Constants.mjs'
 import { IPreparedToken, matchesStoredToken, prepareToken } from './matchesStoredToken.mjs'
 import { notify } from './notify.mjs'
 import { buildProjection, readPath } from './pathTools.mjs'
@@ -22,12 +23,9 @@ export interface IVerifyContext {
 	uId: Types.ObjectId
 	uEmail: string
 	mailer: IVerifyEmailMailer
-	/** The submitted hash equals the one stored on `user`, compared in constant time; never true for an empty stored hash. */
+	/** The submitted hash matches the value stored on `user` (`matchesStoredToken`, constant time); never true for a missing, empty or malformed stored value. */
 	hashMatches: boolean
 }
-
-/** Last strike `wrongHashMessage` accepts; a higher count throws instead of building the warning. */
-const MAX_WRONG_HASH_MAILS = 5
 
 /**
  * Most rows examined for one pending address. A real address has one or two (the owner, plus someone who asked
@@ -91,7 +89,8 @@ function hashMatchesRow(row: unknown, paths: IEmailChangeHashVerifyDeps['paths']
  * The submitted hash is hashed once (`prepareToken`), however many rows are compared: it is the requester's
  * to size (`hash: String!` has no length cap), so hashing it again for each row would make one anonymous
  * request cost up to 100 times the hashing a single row costs. Each stored value is digested per compare, and
- * those are database values, not request data.
+ * those are database values, not request data. A `hash` that is not a string matches no row and is hashed not at
+ * all: like the activation guard and the reset check, this reader answers it as a wrong hash.
  */
 export async function loadVerifyContext(
 	deps: IEmailChangeHashVerifyDeps,
@@ -114,9 +113,12 @@ export async function loadVerifyContext(
 		Sentry.captureMessage(POLLUTED_MESSAGE, 'warning')
 	}
 
-	const submitted = prepareToken(hash)
+	// A `hash` that is not a string (a consumer's direct call; GraphQL types it `String!`) is a wrong hash: no row matches it,
+	// so `handleHashMismatch` strikes and mails as it did before tokens were stored as digests, not the TypeError
+	// `prepareToken` throws for it (a 500 for a caller who sent a wrong hash).
+	const submitted = typeof hash === 'string' ? prepareToken(hash) : undefined
 	const examined = rows.toSorted(compareById).slice(0, MAX_PENDING_ROWS)
-	const matching = examined.find((row) => hashMatchesRow(row, paths, submitted))
+	const matching = submitted === undefined ? undefined : examined.find((row) => hashMatchesRow(row, paths, submitted))
 
 	// Past the cap a miss is not proof that the hash is wrong: the row it belongs to may be one not examined.
 	const user = matching ?? (overCap ? undefined : examined[0])

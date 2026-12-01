@@ -9,7 +9,7 @@ import * as Sentry from '@private/lib/sentry.mjs'
  *   an HTTP call with a long timeout and retries) and at once when it was not, so the response time was an
  *   account-existence oracle. `resetPwd` closed the same oracle the same way.
  * - Crash. A bare `void mailer.x()` leaves a rejected promise nobody handles, and Node ends the process on an
- *   unhandled rejection. `wrongHashMessage` rejects for more than 5 strikes, so one request could end it.
+ *   unhandled rejection. `wrongHashMessage` rejects for more than 5 strikes (the fallback of a mailer with no `wrongHashNotice`), so one request could end it.
  *
  * `send` runs in a microtask, not inline. A mailer is consumer code and can throw before it returns a promise
  * (its constructor reads the environment); the `.then` wrapper turns that throw into the same rejection a

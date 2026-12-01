@@ -58,10 +58,17 @@ export interface IResetPwdFlow {
  * `validationLevel: 'strict'` is left invalid by unsetting a single member, and the write is rejected —
  * such a schema must pass the container path instead. See `IResetPwdPaths.resetClear`.
  *
+ * A reset also verifies the address: `updatePassword` sets `paths.valid` (default `account.email.valid`) to `true` in the
+ * same `$set` that writes the new password, because the reset link proves the inbox as the activation link does. A flow with
+ * its own layout inherits that default path from the plain spread over `DEFAULT_RESET_PWD_PATHS`, so it must pass its own
+ * `valid` path, or `valid: undefined` to write nothing; otherwise its reset writes `account.email.valid` into its
+ * documents (a schema validator that forbids unknown fields would then refuse every reset). Only that one path is
+ * written: a reset never reads or writes the activation hash (`IVerifyEmailPaths.hash`), `requestTimes` or `dateLastReq`.
+ *
  * ```ts
  * const { resetPwd, updatePassword } = createResetPwdFlow({
  *     model: Account,
- *     paths: { email: 'mail', password: 'pwd', name: 'profile.fullName', resetClear: ['resetPwd'] }
+ *     paths: { email: 'mail', password: 'pwd', name: 'profile.fullName', resetClear: ['resetPwd'], valid: 'verified' }
  * })
  * ```
  */

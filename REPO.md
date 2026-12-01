@@ -64,7 +64,7 @@ src/
 │   │   ├── createVerifyEmailFlow.mts  # whole verify-email chain bound to any model/layout
 │   │   ├── isStampCurrent.mts         # pure check of a session `stamp` against the user's mark (0 peers)
 │   │   ├── resetPwdMailer.mts         # IResetPwdMailer, socketLabsResetPwdMailer, createResetPwdMailer
-│   │   ├── tokenDigest.mts            # tokenDigest(token): SHA-256, base64url, 43 chars; what the token slots store (0 peers)
+│   │   ├── tokenDigest.mts            # tokenDigest(token): SHA-256 of the UTF-16LE bytes, base64url, 43 chars; what the token slots store (0 peers)
 │   │   └── verifyEmailMailer.mts      # IVerifyEmailMailer, socketLabs*/throttleMailer/default*
 │   ├── MariaDB/                # IMariaDBErr, MariaDBErrType, throwSqlErrors
 │   ├── MongoDB/                # IMongoDBError, MongoDBErrType, throwIfMongoErr, throwMongoErrors, IOnboarding
@@ -83,6 +83,7 @@ src/
 │   ├── db/
 │   │   ├── log/                # hitStat, logGlobalError, logGraphql, logThrow
 │   │   ├── login/              # ILoginSetPaths, ILoginUnsetPaths (dotted-key `$set` / `$unset` payloads), ILoginSet, ILoginUnset (deprecated)
+│   │   ├── ensurePendingRegistrationTtl.mts  # opt-in: partial TTL index that makes the server delete pending (valid: false) rows older than a life of more than 3 days, whatever onAbandon says
 │   │   ├── registerNewUser.mts
 │   │   └── userExist.mts
 ├── s3/               # S3-compatible storage (Cloudflare R2): createS3Client, putObject, headObject, getObjectToFile, deleteObject, presignPutUrl, S3ObjectTooLargeError — AWS SDK peers, docs/code/s3.md
@@ -90,18 +91,19 @@ src/
     ├── dataSources/isRedisTlsRequired.mts, redisNodeUrl.mts, resolveRedisUrl.mts  # REDIS_TLS scheme gate
     ├── dataSources/redisClientOptions.mts, withRedisDeadline.mts, redisShutdown.mts  # REDIS_CONNECT_TIMEOUT / _COMMAND_TIMEOUT / _OFFLINE_QUEUE; deadline for a multi().exec() chain; close/quit and destroy/disconnect by client major
     ├── dataSources/envString.mts, envInt.mts, envDigits.mts, errorMessage.mts, isRetryableConnectionError.mts, isRefusedStatementTimeout.mts  # unset env → undefined, error text for listeners, MariaDB retry filter, MariaDB refused-SET check (reads the failed statement)
-    ├── email/accountMessages.mts, resetMessages.mts, noticeMessages.mts, htmlFrame.mts, messageParts.mts, escapeHtml.mts, orFalse.mts, IEmailContent.mts  # SocketLabsLib copy builders + HTML escaping
+    ├── email/accountMessages.mts, resetMessages.mts, noticeMessages.mts, htmlFrame.mts, messageParts.mts, appLinkBase.mts (the APP_DOMAIN read and its pre-write check), escapeHtml.mts, orFalse.mts, IEmailContent.mts  # SocketLabsLib copy builders + HTML escaping
     ├── files/_validateMimeType.mts, reEncode.mts, assertImageLimits.mts, assertReEncodeOptions.mts, replaceExtension.mts, assertWholeNumber.mts, assertFolder.mts, assertNoTraversal.mts, copyStreamToFile.mts, destroySource.mts
     ├── glb/            # GLB sanitiser internals (27 modules + 1 type file): policy resolver, JSON checks, image header readers, validator, rewrite, texture re-encode
     ├── pdf/            # PDF re-encode internals (16 modules): option resolver, strip rules and walk, object count and value count bounds (with the two limits they share), WebAssembly memory limit, rebuild probe, script address check, annotation stripper, reader of a name or a string, rewrite, worker entry and runner
-    ├── graphQL/Consts.mts, schema/{context,mutations}/  # mutations/ incl. issueLoginSession.mts, setRedisLoginSession.mts, storeRedisSessionKey.mts (login session: Redis writes + cookie), ensureLoginStamp.mts (the mark, under a deadline, inside the login transaction), readRefreshState.mts (the 499 check of `refresh`, stamp included), deleteRefreshSession.mts (logout: refresh delete + paired access read)
+    ├── graphQL/Consts.mts, schema/{context,mutations}/  # mutations/ incl. issueLoginSession.mts, setRedisLoginSession.mts, storeRedisSessionKey.mts (login session: Redis writes + cookie), ensureLoginStamp.mts (the mark, under a deadline, inside the login transaction), readRefreshState.mts (the 499 check of `refresh`, stamp included), deleteRefreshSession.mts (logout: refresh delete + paired access read), readSignUpState.mts (the lean read of valid / disabled / deleted that `signUp` makes of a taken address)
     └── lib/access/{db/* (incl. abandonUser.mts, abandonFilter.mts), handleIf*, assertVerifyEmailAllowed.mts, emailChangeHandlers.mts, pathTools.mts,
-                   safeEqualSecret.mts, matchesStoredToken.mts (prepareToken + the one compare of a stored token), omitSecretPaths.mts (toJSON transform of the user schemas), assertResetAllowed.mts, applyPasswordReset.mts, parseSessionUserId.mts, notify.mts, parseStoredDate.mts, compareById.mts,
+                   safeEqualSecret.mts, matchesStoredToken.mts (prepareToken + the one compare of a stored token), omitSecretPaths.mts (toJSON transform of the user schemas), assertResetAllowed.mts, applyPasswordReset.mts, parseSessionUserId.mts, notify.mts, optionalNotice.mts (an optional mailer member, or undefined), parseStoredDate.mts, compareById.mts,
                    sessionStamp.mts (key, TTL, deadline, new mark), assertAccessStamp.mts, requireRefreshStamp.mts (the check of the resource and refresh guards),
                    defaultRevokeSessions.mts, revokeSessionsStep.mts (the reset flow's revoke: default adapter, deadline, second revoke)}
         lib/importOptional.mts, loadEnv.mts, sentry.mts, createSentryClient.mts, ISentryClient.mts  # optional-peer loader, dotenv + Sentry facades
         lib/createLimiter.mts  # at most N tasks at once, the others wait (PDF worker threads, image re-encode)
         lib/checkEmailSyntax.mts  # local@domain shape check of signUp (private helper, no export)
+        lib/assertNoLoneSurrogate.mts  # the 400 for an address with an unpaired UTF-16 surrogate: checkEmailLen and the link builders of the mail library share it
         lib/assertKnownKeys.mts, withDeadline.mts  # misspelt option → TypeError; deadline for a call that can stay pending
         lib/redisKeyPrefix.mts  # the one reader of REDIS_KEY: unset throws, empty is no prefix
         lib/readCookiePair.mts  # reads the refresh cookie + .sig pair from the Cookie header, picks the name by the mode, counts each name (duplicates are refused)
@@ -176,7 +178,7 @@ Source files use `.mts` extension and `.mjs` import specifiers (NodeNext module 
 
 ## 3. Package exports
 
-`package.json` enumerates 313 explicit subpath exports — no barrel, no root entry. Consumers import deep paths:
+`package.json` enumerates 314 explicit subpath exports — no barrel, no root entry. Consumers import deep paths:
 
 ```ts
 import { authenticatedResourceHandler } from '@axiumine/koa-utils/koa/middleware/authenticatedResourceHandler'
@@ -195,8 +197,8 @@ Every exported subpath maps to `{ import: dist/.../X.mjs, types: dist/.../X.d.mt
 
 ### Auth flow (high level)
 
-1. **`signUp`** mutation: validates email (length, characters, `local@domain` syntax) and pwd length, looks up `UserBase` in Mongo transaction, creates user with `account.email.valid=false`, generates `EMAIL_HASH_LEN` hash; after the commit sends the verify email via `SocketLabsLib` (a failed send is reported to Sentry, `signUp` still answers `true`).
-2. **`routerVerifyEmail`** Koa router: chain of `handleIf*` guards (deleted, disabled, hash mismatch, expiry, too many attempts) → on success calls `enableEmailAccess`, redirects to `/x/registration-done`; on failure redirects to encoded URL allowed by `^/x/[a-zA-Z0-9._\-%/]+$` or `/x/error`.
+1. **`signUp`** mutation: validates email (length, characters, `local@domain` syntax) and pwd length, refuses an unusable `APP_DOMAIN` with 500 before any write, reads the address in a Mongo transaction (a taken address is never changed: one notice after the transaction, then 409), creates user with `account.email.valid=false`, generates `EMAIL_HASH_LEN` hash; after the commit sends the verify email via `SocketLabsLib` (a failed send is reported to Sentry, `signUp` still answers `true`).
+2. **`routerVerifyEmail`** Koa router: chain of `handleIf*` guards (already valid, bad database, hash mismatch, deleted, disabled, expiry; a wrong hash is counted and mailed, never disposed of) → on success calls `enableEmailAccess`, redirects to `/x/registration-done`; on failure redirects to encoded URL allowed by `^/x/[a-zA-Z0-9._\-%/]+$` or `/x/error`.
 3. **`loginRememberme` / `login4Ever` / `loginAdmin`** mutations: mongo session + transaction (the checks, the read of the user's mark and `updateLoginStats*` only, in that order: `checkUserLoginAuthorization` compares the bcrypt hash, `ensureLoginStamp` reads or creates the mark under a 3000 ms deadline, then `lastLogin` is written), then after the commit generate uuid access+refresh tokens, `setRedisLoginSession` (hash + TTL in one `MULTI` per key, both hashes with the `stamp` field: the Redis user and any proxy must allow `MULTI` and `EXEC`, else login answers `500`), `setLoginCookies` writes the signed refresh cookie (`refresh_token`, or `__Host-refresh_token` under `REFRESH_COOKIE_HOST_PREFIX`; 90 d max-age).
 4. **`authenticatedResourceHandler`** middleware: reads `Authorization: Bearer access:<uuid>` header, looks up `${REDIS_KEY}access:<uuid>` in Redis (`hGetAll`); blocks if `disabled` or `deleted` flag in session; then one `GET` of `${REDIS_KEY}stamp:<id>` and `isStampCurrent` (498 for a revoked session); populates `ctx.state.user` (`stamp` included). Falls back to allowing through if `x-introspectioncode` matches `INTROSPECTION_CODE` env **and** `NODE_ENV` is `development` or `test` (6.0.0+ gate — outside those two values the header is ignored entirely).
 5. **`authenticatedAuthorizationHandler(keys: Keygrip)`** middleware: verifies the signed refresh cookie (`refresh_token`, or `__Host-refresh_token` under `REFRESH_COOKIE_HOST_PREFIX`) via `Keygrip.index()`, looks up `${REDIS_KEY}refresh:<uuid>`, ensures the user's mark (`ensureUserStamp`) and compares it with the session (498 when stale), populates `ctx.state.user` with the `stamp` it validated. Used to authorise `refresh` mutation only.
@@ -327,7 +329,7 @@ Sentry is reached through the internal `private/lib/sentry` facade (`captureExce
 - `tdwKoaErrorHandler` only calls `Sentry.captureException` on non-GraphQL errors and only in `NODE_ENV=development` — production Sentry coverage relies on inner `tryCatchRethrow` and `Sentry.captureException` calls inside individual modules.
 - `emailChangeHashVerify` currently returns `false` instead of throwing on "email not found" (`@fixme throw` comment, line 54).
 - `updatePassword` enforces a 60-min reset link window (`DateLib.minElapsed(dt1) > 60`). `resetPwd` enforces 10-min throttle.
-- `signUp` sends an email even when the user already exists ("already valid" notice) to avoid leaking account presence — but then throws 409, so a side-channel oracle still exists via timing. The notice goes through `defaultVerifyEmailMailer` (one mail per address per 15 minutes per process), the 409 is thrown on every call.
+- `signUp` sends an email even when the user already exists to avoid leaking account presence — but then throws 409, so a side-channel oracle still exists via timing. A confirmed, disabled or deleted row gets the "already valid" notice, an unconfirmed one the "registration not completed" notice (it names the password reset). The notice goes through `defaultVerifyEmailMailer` (one mail per address per 15 minutes per kind per process) after the transaction, the 409 is thrown on every call, and no existing row is ever changed.
 - Private modules under `src/private/` reach into `@models/*` and DB collections — consumers should not import them directly.
 - `private/graphQL/models/MongoDB/private/UserAdminKoaUtils.mts` defines the admin user model used by `loginAdmin` (not exported).
 - `account.disabled`/`account.deleted` are `Boolean` on the documents but **strings** in the Redis session hash (`redData?.disabled`, truthy for `'true'` and `'false'` alike). `disabled` was wrongly `type: String` on the documents through 5.0.3 — legacy rows need `scripts/migrate-account-disabled-to-boolean.mjs`, because `.lean()` reads never cast.

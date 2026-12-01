@@ -5,8 +5,8 @@
  *
  * Branches:
  * - no reason → address only (direct flow.deleteUserByEmail(email) call, as before)
- * - 'strikes' → address + not valid + requestTimes >= 5
  * - 'expired' → address + not valid + dateLastReq < 3 days ago
+ * - any other reason ('strikes' stay in TAbandonReason, no guard pass it) → same filter as 'expired', never a counter
  *
  * Operators must survive mongoose `sanitizeFilter` (MongoDBConnect turn it on): bare `{ $ne: true }` become
  * `{ $eq: { $ne: true } }` → match nothing → abandoned row never disposed of. Real `mongoose.sanitizeFilter`
@@ -30,15 +30,18 @@ describe('buildAbandonFilter', () => {
 		expect(buildAbandonFilter(PATHS, 'a@x.com', undefined)).to.deep.equal({ mail: 'a@x.com' })
 	})
 
-	it("'strikes' → address, not yet verified, five strikes or more — and the operators survive sanitizeFilter", () => {
-		const filter = buildAbandonFilter(PATHS, 'a@x.com', 'strikes')
+	it("'strikes' → treated as 'expired': last requested before 3 days ago, no counter, operators survive sanitizeFilter", () => {
+		// frozen clock → same cutoff for both reasons, compared whole
+		const clock = sinon.useFakeTimers({ now: new Date('2026-06-15T12:00:00.000Z'), toFake: ['Date'] })
+		try {
+			const filter = buildAbandonFilter(PATHS, 'a@x.com', 'strikes')
 
-		expect(afterSanitize(filter)).to.deep.equal({
-			mail: 'a@x.com',
-			verified: { $ne: true },
-			tries: { $gte: 5 }
-		})
-		expect(Object.keys(filter)).to.deep.equal(['mail', 'verified', 'tries'])
+			expect(afterSanitize(filter)).to.deep.equal(afterSanitize(buildAbandonFilter(PATHS, 'a@x.com', 'expired')))
+			expect(Object.keys(filter)).to.deep.equal(['mail', 'verified', 'askedAt'])
+			expect(filter).to.not.have.property('tries')
+		} finally {
+			clock.restore()
+		}
 	})
 
 	it("'expired' → address, not yet verified, last requested before 3 days ago — and the operators survive sanitizeFilter", () => {
@@ -65,8 +68,9 @@ describe('buildAbandonFilter', () => {
 		expect(afterSanitize({ verified: { $ne: true } })).to.deep.equal({ verified: { $eq: { $ne: true } } })
 	})
 
-	it('the reason filters differ: strikes never carry a date, expired never carry a counter', () => {
-		expect(buildAbandonFilter(PATHS, 'a@x.com', 'strikes')).to.not.have.property('askedAt')
-		expect(buildAbandonFilter(PATHS, 'a@x.com', 'expired')).to.not.have.property('tries')
+	it('no reason carries a counter: a wrong hash never decides disposal', () => {
+		for (const reason of ['strikes', 'expired'] as const) {
+			expect(buildAbandonFilter(PATHS, 'a@x.com', reason)).to.not.have.property('tries')
+		}
 	})
 })

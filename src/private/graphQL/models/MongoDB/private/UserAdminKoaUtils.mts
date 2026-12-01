@@ -52,7 +52,11 @@ interface IUserAdminKoaUtilsSchema {
 	__v?: number
 }
 
-/** The paths `select: false` and the `toJSON` transform keep out: the password hash and the token slot. This model has no reset slot. */
+/**
+ * The paths `select: false` and the `toJSON` transform keep out: the password hash and the token slot. This model has no
+ * reset slot. The transform runs once per serialised root document, so a sub-document serialised on its own (`doc.login`,
+ * `doc.account`, `doc.account.email`) still prints its secret; a global `toJSON` transform of the consumer is chained.
+ */
 const ADMIN_SECRET_PATHS = ['login.password', 'account.email.hash'] as const
 
 const UserAdminKoaUtilsSchema: Schema<IUserAdminKoaUtilsSchema> = new Schema(

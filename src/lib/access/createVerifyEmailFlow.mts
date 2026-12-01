@@ -11,7 +11,6 @@ import { createHandleIfAccountDisabled } from '@private/lib/access/handleIfAccou
 import { createHandleIfEmailAlreadyValid } from '@private/lib/access/handleIfEmailAlreadyValid.mjs'
 import { createHandleIfHashBad } from '@private/lib/access/handleIfHashBad.mjs'
 import { createHandleIfMoreThan3DaysPassed } from '@private/lib/access/handleIfMoreThan3DaysPassed.mjs'
-import { createHandleIfTooMuchRequestsTimes } from '@private/lib/access/handleIfTooMuchRequestsTimes.mjs'
 
 import {
 	createEmailChangeHashVerifyMutation,
@@ -72,11 +71,13 @@ export interface IVerifyEmailFlow {
  * flow reads: a schema storing the verification state as one required-members subdocument is left
  * invalid by unsetting a single member. Pass the container path in that case. See `IVerifyEmailPaths`.
  *
- * Two guards dispose of an abandoned registration — the fifth wrong hash and a link older than 3 days.
- * Through 5.6.1 that always meant `deleteOne`, which is wrong for any row other rows depend on: the
+ * One guard disposes of an abandoned registration: a link older than 3 days (a wrong hash is counted, never
+ * disposed of: the hash has 250 random bits, and a counter that deleted a pending sign-up let anybody who knows the
+ * address delete it). Through 5.6.1 that always meant `deleteOne`, which is wrong for any row other rows depend on: the
  * package has no idea what a delete costs in a schema it was handed, and a mongo collection has no
  * cascade to lean on. `onAbandon` picks the policy; `deleteUserByEmail` replaces the writer outright.
- * Whatever it does, both guards still throw — disposal never decides whether the link is honoured.
+ * Whatever it does, the guard still throws — disposal never decides whether the link is honoured. A row that is
+ * deleted or disabled is never disposed of: the flag guards run before the 3-day guard.
  *
  * Replacing `flow.deleteUserByEmail` on the returned object does nothing, by design: the guards close
  * over the writer at construction time. The value returned is the same one they hold, so it reports the
@@ -116,7 +117,6 @@ export const createVerifyEmailFlow = ({
 		handleIfEmailAlreadyValid: createHandleIfEmailAlreadyValid(resolvedMailer),
 		handleIfHashBad: createHandleIfHashBad(incReqTimes, resolvedMailer),
 		handleIfMoreThan3DaysPassed: createHandleIfMoreThan3DaysPassed(abandonUser, resolvedMailer),
-		handleIfTooMuchRequestsTimes: createHandleIfTooMuchRequestsTimes(abandonUser, resolvedMailer),
 		handleIfAccountDeleted: createHandleIfAccountDeleted(resolvedMailer),
 		handleIfAccountDisabled: createHandleIfAccountDisabled(resolvedMailer)
 	})

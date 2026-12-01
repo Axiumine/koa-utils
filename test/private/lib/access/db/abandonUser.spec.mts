@@ -38,30 +38,26 @@ describe('createAbandonUser', () => {
 	})
 
 	describe('with a reason from a guard', () => {
-		it("'delete' hands it to the delete filter: unverified and at 5 strikes or more", async () => {
+		it("'delete' hands 'strikes' to the delete filter as 'expired': unverified, last requested before the cutoff, no counter", async () => {
 			const { model, deleteOne } = makeModel()
 			const abandon = createAbandonUser({ model, paths: PATHS, mode: 'delete' })
 
 			await abandon('gone@test.com', 'strikes')
 
-			expect(JSON.parse(JSON.stringify(deleteOne.firstCall.args[0]))).to.deep.equal({
-				mail: 'gone@test.com',
-				'account.email.valid': { $ne: true },
-				'account.email.requestTimes': { $gte: 5 }
-			})
+			const filter = deleteOne.firstCall.args[0] as Record<string, { $lt?: Date }>
+			expect(Object.keys(filter)).to.deep.equal(['mail', 'account.email.valid', 'account.email.dateLastReq'])
+			expect(filter['account.email.dateLastReq']?.$lt).to.be.instanceOf(Date)
 		})
 
-		it("'soft-delete' hands it to the update filter, the $set stays the tombstone alone", async () => {
+		it("'soft-delete' hands 'strikes' to the update filter as 'expired', the $set stays the tombstone alone", async () => {
 			const { model, updateOne, deleteOne } = makeModel()
 			const abandon = createAbandonUser({ model, paths: PATHS, mode: 'soft-delete' })
 
 			await abandon('kept@test.com', 'strikes')
 
-			expect(JSON.parse(JSON.stringify(updateOne.firstCall.args[0]))).to.deep.equal({
-				mail: 'kept@test.com',
-				'account.email.valid': { $ne: true },
-				'account.email.requestTimes': { $gte: 5 }
-			})
+			const filter = updateOne.firstCall.args[0] as Record<string, { $lt?: Date }>
+			expect(Object.keys(filter)).to.deep.equal(['mail', 'account.email.valid', 'account.email.dateLastReq'])
+			expect(JSON.parse(JSON.stringify(filter))['account.email.valid']).to.deep.equal({ $ne: true })
 			expect(updateOne.firstCall.args[1]).to.deep.equal({ $set: { 'flags.deletedAt': true } })
 			expect(deleteOne.called).to.equal(false)
 		})

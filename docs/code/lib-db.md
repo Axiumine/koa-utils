@@ -176,6 +176,63 @@ export interface ILoginUnset {
 
 **Notes:** Pure compile-time type — no runtime code. Nothing in the package uses it.
 
+## `ensurePendingRegistrationTtl`
+
+**Import:** `import { ensurePendingRegistrationTtl } from '@axiumine/koa-utils/lib/db/ensurePendingRegistrationTtl'`
+
+**Signature:**
+```ts
+interface IPendingRegistrationTtlOptions {
+	expireAfterSeconds: number          // whole seconds, longer than 3 days (259200), at most 2147483647
+	paths?: Partial<IVerifyEmailPaths>  // only `valid` and `dateLastReq` are read; omitted = the UserBase layout
+}
+interface IPendingRegistrationTtlResult {
+	name: string       // 'pendingRegistrationTtl', or the name of a matching index that already existed
+	created: boolean   // true: this call built the index
+}
+async function ensurePendingRegistrationTtl(model: TAccessModel, options: IPendingRegistrationTtlOptions): Promise<IPendingRegistrationTtlResult>
+```
+
+Makes MongoDB delete a pending registration that nobody activated, by creating a partial TTL index: key `{ [paths.dateLastReq]: 1 }`, `expireAfterSeconds`, `partialFilterExpression: { [paths.valid]: false }`, name `pendingRegistrationTtl`. Through 11.x nothing ever removed a pending row that nobody clicked: the expiry guard runs only when somebody follows the link, so a registration whose mail was lost or whose owner never came stayed for ever.
+
+**It is off unless you call it.** Nothing in the package calls it and `UserBase` declares no such index. Call it once, after the connection is open (at start-up or from a migration), with the same `paths` you give `createVerifyEmailFlow`:
+
+```ts
+import { ensurePendingRegistrationTtl } from '@axiumine/koa-utils/lib/db/ensurePendingRegistrationTtl'
+import { UserBase } from '@axiumine/koa-utils/graphQL/models/MongoDB/UserBase'
+
+await ensurePendingRegistrationTtl(UserBase, { expireAfterSeconds: 7 * 24 * 60 * 60 })
+```
+
+**The server deletes the row, whatever `onAbandon` says.** A TTL index is a hard delete done by the database: no mail, no hook, nothing from the verify-email flow runs. A flow built with `onAbandon: 'keep'` or `'soft-delete'` loses its pending rows here all the same, and so does a row flagged `disabled` or `deleted` that is still pending: the index tests `valid` only, so it does not spare a banned address, and a deleted row frees its address for a new sign-up. Do not call this helper when other documents depend on a pending registration, or when you keep or tombstone abandoned registrations on purpose.
+
+**What is in the scope of the index.** A row is deleted only while its `valid` path is exactly `false` and its `dateLastReq` path holds a date older than the life. An activated row (`valid` is `true`), a row with no `valid` field, a row whose `valid` is the string `'false'`, an invited user with no `dateLastReq`, and a row whose `dateLastReq` is not a date are never touched. Activation and a password reset take a row out of scope by setting `valid` to `true`. `dateLastReq` is the moment the activation link was last issued (`registerNewUser`, `setEmailHash`), not the registration date, so a link that was just re-issued gets a full life again. MongoDB checks the index about once a minute, so a row can outlive its life by a minute or more.
+
+**The life.** `expireAfterSeconds` must be a whole number of seconds, at most 2147483647, and longer than 3 days (259200 seconds), the life of the activation link: a shorter life would delete a row whose link still works. A value outside that range is a `RangeError` and nothing is touched. The guard counts calendar days, so on a daylight-saving change the link can live an hour longer than 72 hours: choose a life with a margin (seven days is a reasonable value).
+
+**Steps, in order.**
+1. The life is checked (`RangeError`).
+2. The collection is created if it does not exist.
+3. The indexes are read. An index with the wanted options (the same key, `expireAfterSeconds` and `partialFilterExpression`, and no other option), under any name, is left alone: the answer is `{ name, created: false }`. This is why a second call, at every start-up, is harmless.
+4. An index on the same key, or under the name `pendingRegistrationTtl`, with other options is **reported** with an `Error` that names it and lists its options and the wanted ones. Nothing is changed. To change the life, drop the index (`model.collection.dropIndex('pendingRegistrationTtl')`) and call the helper again.
+5. Otherwise the index is built and the answer is `{ name: 'pendingRegistrationTtl', created: true }`. An error of the server (a refused build) propagates unchanged.
+
+**Before the first call on a collection that already holds rows.** The first build is followed within about a minute by the deletion of every pending row older than the life, including rows you parked on purpose and abandoned rows that stayed for ever. It cannot be undone. Count them first (the operator needs `mongoose.trusted`, because `MongoDBConnect` turns on `sanitizeFilter`):
+
+```ts
+import mongoose from 'mongoose'
+
+const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)
+const rows = await UserBase.countDocuments({
+	'account.email.valid': false,
+	'account.email.dateLastReq': mongoose.trusted({ $lt: cutoff })
+})
+```
+
+**Other things to know.** `Model.syncIndexes()` drops every index the schema does not declare, this one included: call this helper after it, or do not use `syncIndexes()` on that model. The index bounds the stock of pending rows, not the rate of sign-ups: each `signUp` still costs one bcrypt hash and one insert, so limit the rate at the proxy (`docs/security.md`, L3). On a model whose layout differs from `UserBase`, pass the paths of that layout; the helper reads only `valid` and `dateLastReq`.
+
+**Throws:** `RangeError` for a life out of range; `Error` for an index with the same key or name and other options. Specs: `test/lib/db/ensurePendingRegistrationTtl.spec.mts` runs the helper against a real `mongod` with the TTL monitor at one second and shows which rows the server deletes and which it leaves.
+
 ## `registerNewUser`
 
 **Import:** `import { registerNewUser } from '@axiumine/koa-utils/lib/db/registerNewUser'`
@@ -202,7 +259,7 @@ and inserts it via `UserBase.create(newUsers, { session })`.
 
 **Returns:** `Promise<string>` — the generated `hashConfirmEmail` (from `emailHash()`), the raw activation token, used by the caller to build the "verify your email" link/email. The row holds only its digest, so this return value is the one place the token exists: a caller that drops it cannot send the same link again and has to mint a new token (`setEmailHash` writes one for an existing row and returns it).
 
-**Notes:** Emits no output. Through 5.5.0 it dumped the constructed `newUsers` array — including the bcrypt hash and the activation hash — via `console.debug` before insert; that line was removed in 5.6.0. Called from `signUp` (`src/graphQL/schema/mutations/signUp.mts`) only after `userExist` has confirmed the email is free, inside the same `mongoose.startSession()` / `session.withTransaction(...)` block. Depends on `emailHash` (`@lib/emailHash.mjs`) and `encryptPassword` (`@lib/encryptPassword.mjs`) — neither is part of this file's exports.
+**Notes:** Emits no output. Through 5.5.0 it dumped the constructed `newUsers` array — including the bcrypt hash and the activation hash — via `console.debug` before insert; that line was removed in 5.6.0. Called from `signUp` (`src/graphQL/schema/mutations/signUp.mts`) only after its reader found no row for the email, inside the same `mongoose.startSession()` / `session.withTransaction(...)` block. Depends on `emailHash` (`@lib/emailHash.mjs`) and `encryptPassword` (`@lib/encryptPassword.mjs`) — neither is part of this file's exports.
 
 ## `userExist`
 
@@ -224,4 +281,4 @@ Checks whether a user with the given email already exists in the `user` collecti
 
 **Returns:** `Promise<boolean>` — `true` if a matching `UserBase` document exists, `false` if `findOne` returned `null`.
 
-**Notes:** The lookup is a collection scan unless you create an index on `login.email`, and the check-then-insert of `signUp` is not atomic: the `user` collection has no unique index on `login.email` unless you create one (see `UserBase` in [GraphQL — Mongoose Models](./graphql-models.md)). Used as the first step of `signUp` (`src/graphQL/schema/mutations/signUp.mts`), inside the transaction, before `registerNewUser` is called. When it returns `true`, `signUp` deliberately sends an "email already valid" notification **and** throws `throwConflictError()` (409) — a privacy/timing trade-off documented at the mutation level, not inside this function.
+**Notes:** The lookup is a collection scan unless you create an index on `login.email`, and the check-then-insert of `signUp` is not atomic: the `user` collection has no unique index on `login.email` unless you create one (see `UserBase` in [GraphQL — Mongoose Models](./graphql-models.md)). Public and unchanged (same signature, same `boolean`). `signUp` no longer calls it: it uses a private lean reader that also returns the `valid`, `disabled` and `deleted` values, so it can pick the notice for an existing row (see `signUp` in [GraphQL Mutations](./graphql-mutations.md)). A consumer's own sign-up that wants only "is it taken" keeps using this function.

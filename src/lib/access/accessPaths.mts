@@ -57,6 +57,18 @@ export interface IResetPwdPaths {
 	/** Account lockout flag. A set value makes `getResetPwd` answer `null`, as for an unknown address. */
 	disabled: string
 	/**
+	 * Address-verified flag. `updatePassword` sets it to `true` in the same `$set` that writes the new password, because the
+	 * reset link reaches the inbox exactly as the activation link does: a user whose activation mail never came, or whose
+	 * pending registration somebody else made, can finish by resetting the password. Only this one path is written. The
+	 * activation token slot (`IVerifyEmailPaths.hash`, `requestTimes`, `dateLastReq`) is never read or written by a reset.
+	 *
+	 * Defaults to `account.email.valid`, so a flow with its own layout that overrides `email` but not `valid` writes
+	 * `account.email.valid` into its documents (a strict schema drops it, a non-strict one stores a stray field, a database
+	 * validator that forbids unknown fields refuses every reset). Pass its own path, or `undefined` to write nothing.
+	 */
+	// eslint-disable-next-line sonarjs/no-redundant-optional -- under exactOptionalPropertyTypes `?: T` rejects an explicit `undefined`, so `| undefined` is what lets a flow switch the write off with `valid: undefined`
+	valid?: string | undefined
+	/**
 	 * Paths `removeResetReq` `$unset`s once a reset has been consumed.
 	 *
 	 * Kept separate from `resetDateReq` / `resetHash` on purpose — it is NOT always the same list.
@@ -79,6 +91,7 @@ export const DEFAULT_RESET_PWD_PATHS: IResetPwdPaths = Object.freeze({
 	resetHash: 'account.resetHash',
 	deleted: 'account.deleted',
 	disabled: 'account.disabled',
+	valid: 'account.email.valid',
 	resetClear: Object.freeze(['account.resetDateReq', 'account.resetHash'])
 })
 
@@ -110,7 +123,10 @@ export interface IVerifyEmailPaths {
 	hash: string
 	/** When the current token was issued. Drives the 3-day link window. */
 	dateLastReq: string
-	/** Strike counter. Five wrong hashes delete the account. */
+	/**
+	 * Strike counter: starts at 1 when the registration is made and goes up with every wrong hash. It only measures. No count locks
+	 * the account or disposes of the row (the hash has 250 random bits, so a limit would only let anybody delete a pending sign-up).
+	 */
 	requestTimes: string
 	/** Address awaiting confirmation during an email change. */
 	newEmailTmp: string
@@ -154,8 +170,9 @@ export function resolveVerifyEmailPaths(paths?: Partial<IVerifyEmailPaths>): IVe
 }
 
 /**
- * What the verify-email guards do with an abandoned pending registration — a link older than 3 days, or a
- * fifth wrong hash.
+ * What the verify-email guards do with an abandoned pending registration — a link older than 3 days. (Through 11.x a fifth
+ * wrong hash disposed of it too; a wrong hash is now only counted.) A row that is deleted or disabled is never disposed of:
+ * the flag guards run first.
  *
  * `'delete'` removes the row. It is the behaviour through 5.6.1, the only one the chain had, and it is safe
  * for `UserBase`, whose rows own nothing. It is not safe for a model at the head of a hierarchy the package
@@ -176,9 +193,12 @@ export type TOnAbandon = 'delete' | 'soft-delete' | 'keep'
  * Why a guard is disposing of a pending registration, passed to the disposal writer as its optional second
  * argument.
  *
- * `'strikes'` is the fifth wrong hash and `'expired'` a link older than 3 days. The default writers use it to
+ * `'expired'` is a link older than 3 days, the only reason the package passes. The default writers use it to
  * delete only a row that still deserves it when the write runs: the guard judged a snapshot read earlier, and
  * a row re-armed, re-created or activated since is left alone. A writer you supply may ignore the argument,
  * and one called without it (`flow.deleteUserByEmail(email)`) matches on the address alone, as before.
+ *
+ * `'strikes'` was the fifth wrong hash. The member stays so that code that names it still compiles, but no guard passes it
+ * any more, and a default writer called with it treats it as `'expired'`.
  */
 export type TAbandonReason = 'strikes' | 'expired'

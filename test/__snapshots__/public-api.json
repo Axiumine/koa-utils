@@ -709,6 +709,9 @@
 	"./lib/checkPwdLen": [
 		"checkPwdLen"
 	],
+	"./lib/db/ensurePendingRegistrationTtl": [
+		"ensurePendingRegistrationTtl"
+	],
 	"./lib/db/log/hitStat": [
 		"hitStat"
 	],

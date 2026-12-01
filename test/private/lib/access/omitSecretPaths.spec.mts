@@ -8,9 +8,11 @@
  * - missing parent at each depth, null parent, non-object parent, leaf already absent → no throw, nothing created
  * - SECURITY: array of paths all applied, order irrelevant; same object returned (mongoose reads the return value)
  * - string parent: unguarded `Reflect.deleteProperty` throws on non-object → guard on object type is observable
+ * - global toJSON transform of consumer: chained first, call time, delete last. Non-function ignored, undefined result keeps ret
  */
 import { createOmitSecretPaths } from '@private/lib/access/omitSecretPaths.mjs'
 import { expect } from 'chai'
+import mongoose from 'mongoose'
 
 const PATHS = ['login.password', 'account.email.hash', 'account.resetHash'] as const
 
@@ -164,11 +166,143 @@ describe('createOmitSecretPaths', () => {
 		})
 	})
 
-	describe('as the transform of a real schema (mongoose calls it for the document and for every sub-document)', () => {
-		it('a sub-document call, whose plain object has no such parent, changes nothing', () => {
+	describe('a plain object that has none of the parents', () => {
+		// claims only what it proves: transform walk paths from the root it gets. Whether mongoose ever hand it a sub-document → no (see model specs)
+		it('is returned unchanged, whatever keys it holds', () => {
 			const sub = { email: 'a@b.c', password: 'p' }
 
 			expect(transform(undefined, sub)).to.deep.equal({ email: 'a@b.c', password: 'p' })
+		})
+	})
+
+	// mongoose merge global toJSON option under the schema one → schema `transform` replace the global `transform`.
+	// Chain: global first (call time), secret paths deleted last from what is returned.
+	describe('a global toJSON transform of the consumer (mongoose.set("toJSON", { transform }))', () => {
+		const saved = mongoose.get('toJSON')
+
+		afterEach(() => {
+			mongoose.set('toJSON', saved)
+		})
+
+		const withGlobal = (value: unknown) => mongoose.set('toJSON', value as never)
+
+		it('none set: the plain delete, as before', () => {
+			withGlobal(undefined)
+
+			expect(transform(undefined, full())).to.deep.equal({
+				login: { email: 'a@b.c', lastLogin: 1 },
+				account: { email: { valid: true, newEmailTmp: 'n@b.c' }, resetDateReq: 2 },
+				personalData: { name: 'Ann' }
+			})
+		})
+
+		it('options without a transform: ignored, the plain delete', () => {
+			withGlobal({ virtuals: true })
+
+			expect(JSON.stringify(transform(undefined, full()))).to.not.match(/bcrypt-hash|"hash"|reset-digest/)
+		})
+
+		it('a function runs first with (doc, ret, options), and what it changes in place is kept', () => {
+			const calls: unknown[][] = []
+			withGlobal({
+				transform: (...args: unknown[]) => {
+					calls.push(args)
+					const target = args[1] as Record<string, unknown>
+					target['renamed'] = true
+				}
+			})
+			const doc = { is: 'doc' }
+			const opts = { json: true }
+			const ret = full()
+
+			const out = transform(doc, ret, opts) as Record<string, unknown>
+
+			expect(calls).to.have.length(1)
+			expect(calls[0]![0]).to.equal(doc)
+			expect(calls[0]![1]).to.equal(ret)
+			expect(calls[0]![2]).to.equal(opts)
+			expect(out).to.equal(ret)
+			expect(out['renamed']).to.equal(true)
+			expect(out).to.not.have.nested.property('login.password')
+		})
+
+		it('what it returns replaces ret, and the secrets are deleted from that, not from the discarded one', () => {
+			const replacement = { id: 'x', login: { email: 'a@b.c', password: 'still-here' }, account: { resetHash: 'again' } }
+			withGlobal({ transform: () => replacement })
+			const ret = full()
+
+			const out = transform(undefined, ret)
+
+			expect(out).to.equal(replacement)
+			expect(out).to.deep.equal({ id: 'x', login: { email: 'a@b.c' }, account: {} })
+			// the discarded object is left as the transform got it
+			expect(ret.login.password).to.equal('bcrypt-hash')
+		})
+
+		it('a result of undefined keeps ret, as mongoose does', () => {
+			withGlobal({ transform: () => undefined })
+			const ret = full()
+
+			expect(transform(undefined, ret)).to.equal(ret)
+			expect(ret).to.not.have.nested.property('login.password')
+		})
+
+		it('SECURITY: secrets a global transform adds back are removed: the delete runs last', () => {
+			withGlobal({
+				transform: (_doc: unknown, ret: Record<string, Record<string, unknown>>) => {
+					ret['login']!['password'] = 'readded'
+					ret['account']!['resetHash'] = 'readded'
+					ret['account']!['email'] = { hash: 'readded' }
+				}
+			})
+
+			const text = JSON.stringify(transform(undefined, full()))
+
+			expect(text).to.not.include('readded')
+			expect(text).to.not.match(/"password"|"hash"|"resetHash"/)
+		})
+
+		it('a result that is not an object does not throw: nothing to delete from, returned as it is', () => {
+			for (const value of ['text', 5, null, false]) {
+				withGlobal({ transform: () => value })
+
+				expect(() => transform(undefined, full()), String(value)).to.not.throw()
+				expect(transform(undefined, full()), String(value)).to.equal(value)
+			}
+		})
+
+		it('a transform that throws is not swallowed', () => {
+			withGlobal({
+				transform: () => {
+					throw new Error('consumer transform failed')
+				}
+			})
+
+			expect(() => transform(undefined, full())).to.throw('consumer transform failed')
+		})
+
+		it('a value that is not a function (true, false, a string, an object) is ignored', () => {
+			for (const value of [true, false, 'strip', {}, 5, null]) {
+				withGlobal({ transform: value })
+				const ret = full()
+
+				const out = transform(undefined, ret)
+
+				expect(out, String(value)).to.equal(ret)
+				expect(JSON.stringify(out), String(value)).to.not.match(/bcrypt-hash|"hash"|reset-digest/)
+			}
+		})
+
+		it('is read at call time: set after the transform was built, changed and removed again', () => {
+			const built = createOmitSecretPaths(PATHS)
+			withGlobal({ transform: (_d: unknown, ret: Record<string, unknown>) => ({ ...ret, tag: 1 }) })
+			expect((built(undefined, full()) as Record<string, unknown>)['tag']).to.equal(1)
+
+			withGlobal({ transform: (_d: unknown, ret: Record<string, unknown>) => ({ ...ret, tag: 2 }) })
+			expect((built(undefined, full()) as Record<string, unknown>)['tag']).to.equal(2)
+
+			withGlobal(undefined)
+			expect(built(undefined, full())).to.not.have.property('tag')
 		})
 	})
 })

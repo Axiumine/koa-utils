@@ -7,6 +7,7 @@
  * - throttleMailer debounce per template AND per address, pass the delivery result through.
  * - throttle key = <method>:<address lower-cased + trimmed>; mail still go to the address as given.
  *   Case variants of one address shared no window → R6 "no mail-bomb" held for one spelling only.
+ * - optional notices: offered iff wrapped mailer has them at build; member that runs read at send (swap / removal after build)
  * - sendWelcome never debounced: fire once per account, on the one path already requiring
  * a valid hash → suppress it = a real user lose their welcome mail.
  */
@@ -21,7 +22,15 @@ import { SocketLabsLib } from '@email/SocketLabsLib.mjs'
 import { expect } from 'chai'
 import sinon from 'sinon'
 
-import { fakeVerifyEmailMailer, IFakeVerifyEmailMailer } from '../../helpers/fakeVerifyEmailMailer.mjs'
+import { createHandleIfHashBad } from '@private/lib/access/handleIfHashBad.mjs'
+import { Types } from 'mongoose'
+
+import {
+	fakeLegacyVerifyEmailMailer,
+	fakeVerifyEmailMailer,
+	IFakeVerifyEmailMailer
+} from '../../helpers/fakeVerifyEmailMailer.mjs'
+import { STORED_A, TOKEN_B } from '../../helpers/tokenFixtures.mjs'
 
 // ---------------------------------------------------------------------------
 
@@ -35,7 +44,9 @@ describe('socketLabsVerifyEmailMailer', () => {
 			tooMuchVerifyRequests: sinon.stub(SocketLabsLib.prototype, 'tooMuchVerifyRequests').resolves(),
 			hashReqTooOld: sinon.stub(SocketLabsLib.prototype, 'hashReqTooOld').resolves(),
 			accountDisabled: sinon.stub(SocketLabsLib.prototype, 'accountDisabled').resolves(),
-			sendWelcome: sinon.stub(SocketLabsLib.prototype, 'sendWelcome').resolves()
+			sendWelcome: sinon.stub(SocketLabsLib.prototype, 'sendWelcome').resolves(),
+			registrationPending: sinon.stub(SocketLabsLib.prototype, 'registrationPending').resolves(),
+			wrongHashNotice: sinon.stub(SocketLabsLib.prototype, 'wrongHashNotice').resolves()
 		}
 
 		await socketLabsVerifyEmailMailer.emailAlreadyValid('a@test.com')
@@ -44,6 +55,8 @@ describe('socketLabsVerifyEmailMailer', () => {
 		await socketLabsVerifyEmailMailer.hashReqTooOld('d@test.com')
 		await socketLabsVerifyEmailMailer.accountDisabled('e@test.com')
 		await socketLabsVerifyEmailMailer.sendWelcome('f@test.com')
+		await socketLabsVerifyEmailMailer.registrationPending?.('g@test.com')
+		await socketLabsVerifyEmailMailer.wrongHashNotice?.('h@test.com')
 
 		expect(stubs.emailAlreadyValid.calledOnceWithExactly('a@test.com')).to.equal(true)
 		expect(stubs.wrongHash.calledOnceWithExactly('b@test.com', 3)).to.equal(true)
@@ -51,6 +64,13 @@ describe('socketLabsVerifyEmailMailer', () => {
 		expect(stubs.hashReqTooOld.calledOnceWithExactly('d@test.com')).to.equal(true)
 		expect(stubs.accountDisabled.calledOnceWithExactly('e@test.com')).to.equal(true)
 		expect(stubs.sendWelcome.calledOnceWithExactly('f@test.com')).to.equal(true)
+		expect(stubs.registrationPending.calledOnceWithExactly('g@test.com')).to.equal(true)
+		expect(stubs.wrongHashNotice.calledOnceWithExactly('h@test.com')).to.equal(true)
+	})
+
+	it('has both optional notices: the default SocketLabs mailer implements them', () => {
+		expect(socketLabsVerifyEmailMailer.registrationPending).to.be.a('function')
+		expect(socketLabsVerifyEmailMailer.wrongHashNotice).to.be.a('function')
 	})
 
 	it('returns what the SocketLabs client returns', async () => {
@@ -144,6 +164,165 @@ describe('throttleMailer', () => {
 			'hashReqTooOld:a@test.com',
 			'accountDisabled:a@test.com'
 		])
+	})
+
+	describe('the two optional notices (registrationPending, wrongHashNotice)', () => {
+		it('are debounced per address, each under its own key kind', async () => {
+			const seen: string[] = []
+			const mailer = throttleMailer(inner, (key) => {
+				seen.push(key)
+				return true
+			})
+
+			await mailer.registrationPending?.('a@test.com')
+			await mailer.wrongHashNotice?.('a@test.com')
+
+			expect(seen).to.deep.equal(['registrationPending:a@test.com', 'wrongHashNotice:a@test.com'])
+			expect(inner.registrationPending.calledOnceWithExactly('a@test.com')).to.equal(true)
+			expect(inner.wrongHashNotice.calledOnceWithExactly('a@test.com')).to.equal(true)
+		})
+
+		it('drop a repeat inside the window and send again after it, key lower-cased and trimmed', async () => {
+			const mailer = throttleMailer(inner, createMailThrottle({ windowMs: 1000 }))
+
+			for (const spelling of ['Alice@x.com', ' alice@x.com ']) {
+				await mailer.registrationPending?.(spelling)
+				await mailer.wrongHashNotice?.(spelling)
+			}
+
+			expect(inner.registrationPending.callCount).to.equal(1)
+			expect(inner.wrongHashNotice.callCount).to.equal(1)
+
+			clock.tick(1000)
+			await mailer.registrationPending?.('alice@x.com')
+			await mailer.wrongHashNotice?.('alice@x.com')
+
+			expect(inner.registrationPending.callCount).to.equal(2)
+			expect(inner.wrongHashNotice.callCount).to.equal(2)
+		})
+
+		it('share no window with the older notices of the same address', async () => {
+			const mailer = throttleMailer(inner, createMailThrottle({ windowMs: 1000 }))
+
+			await mailer.emailAlreadyValid('a@test.com')
+			await mailer.registrationPending?.('a@test.com')
+			await mailer.wrongHash('a@test.com', 1)
+			await mailer.wrongHashNotice?.('a@test.com')
+
+			expect(inner.emailAlreadyValid.calledOnce).to.equal(true)
+			expect(inner.registrationPending.calledOnce).to.equal(true)
+			expect(inner.wrongHash.calledOnce).to.equal(true)
+			expect(inner.wrongHashNotice.calledOnce).to.equal(true)
+		})
+
+		it('pass the delivery result through, and resolve undefined when suppressed', async () => {
+			inner.registrationPending.resolves('sent')
+			const mailer = throttleMailer(inner, createMailThrottle({ windowMs: 1000 }))
+
+			expect(await mailer.registrationPending?.('a@test.com')).to.equal('sent')
+			expect(await mailer.registrationPending?.('a@test.com')).to.equal(undefined)
+		})
+
+		it('are called on the wrapped mailer: a class whose methods read this keeps working', async () => {
+			class ClassMailer {
+				seen: string[] = []
+				emailAlreadyValid = sinon.stub().resolves()
+				wrongHash = sinon.stub().resolves()
+				tooMuchVerifyRequests = sinon.stub().resolves()
+				hashReqTooOld = sinon.stub().resolves()
+				accountDisabled = sinon.stub().resolves()
+				sendWelcome = sinon.stub().resolves()
+				registrationPending(email: string) {
+					this.seen.push(`pending:${email}`)
+					return Promise.resolve()
+				}
+				wrongHashNotice(email: string) {
+					this.seen.push(`wrong:${email}`)
+					return Promise.resolve()
+				}
+			}
+			const wrapped = new ClassMailer()
+			const mailer = throttleMailer(wrapped, createMailThrottle({ windowMs: 1000 }))
+
+			await mailer.registrationPending?.('a@test.com')
+			await mailer.wrongHashNotice?.('a@test.com')
+
+			expect(wrapped.seen).to.deep.equal(['pending:a@test.com', 'wrong:a@test.com'])
+		})
+
+		it('the member that runs is read when the notice is sent: one replaced or removed after the wrapper was built', async () => {
+			// offered-or-not decided at build. Which fn runs decided at send → stub swap after build = swapped one called.
+			const mailer = throttleMailer(inner, createMailThrottle({ windowMs: 1000 }))
+			const original = { pending: inner.registrationPending, wrong: inner.wrongHashNotice }
+			const replacedPending = sinon.stub().resolves('replaced-pending')
+			const replacedWrong = sinon.stub().resolves('replaced-wrong')
+			inner.registrationPending = replacedPending
+			inner.wrongHashNotice = replacedWrong
+
+			expect(await mailer.registrationPending?.('swap@test.com')).to.equal('replaced-pending')
+			expect(await mailer.wrongHashNotice?.('swap@test.com')).to.equal('replaced-wrong')
+			expect(replacedPending.calledOnceWithExactly('swap@test.com')).to.equal(true)
+			expect(replacedWrong.calledOnceWithExactly('swap@test.com')).to.equal(true)
+			expect(original.pending.called).to.equal(false)
+			expect(original.wrong.called).to.equal(false)
+
+			// removed after build → still offered (decided at build), nothing to call → undefined, no throw
+			delete (inner as { registrationPending?: unknown }).registrationPending
+			delete (inner as { wrongHashNotice?: unknown }).wrongHashNotice
+
+			expect(await mailer.registrationPending?.('gone@test.com')).to.equal(undefined)
+			expect(await mailer.wrongHashNotice?.('gone@test.com')).to.equal(undefined)
+			expect(replacedPending.callCount).to.equal(1)
+			expect(replacedWrong.callCount).to.equal(1)
+		})
+
+		describe('a mailer written before they existed', () => {
+			it('stays without them: the throttled mailer does not offer what the wrapped one lacks', () => {
+				const mailer = throttleMailer(fakeLegacyVerifyEmailMailer(), createMailThrottle({ windowMs: 1000 }))
+
+				expect(mailer.registrationPending).to.equal(undefined)
+				expect(mailer.wrongHashNotice).to.equal(undefined)
+				expect(Object.keys(mailer).sort()).to.deep.equal([
+					'accountDisabled',
+					'emailAlreadyValid',
+					'hashReqTooOld',
+					'sendWelcome',
+					'tooMuchVerifyRequests',
+					'wrongHash'
+				])
+			})
+
+			it('each notice is offered only when the wrapped mailer has that one', () => {
+				const onlyPending = { ...fakeLegacyVerifyEmailMailer(), registrationPending: sinon.stub().resolves() }
+				const onlyWrong = { ...fakeLegacyVerifyEmailMailer(), wrongHashNotice: sinon.stub().resolves() }
+
+				const pending = throttleMailer(onlyPending, createMailThrottle())
+				const wrong = throttleMailer(onlyWrong, createMailThrottle())
+
+				expect([typeof pending.registrationPending, typeof pending.wrongHashNotice]).to.deep.equal(['function', 'undefined'])
+				expect([typeof wrong.registrationPending, typeof wrong.wrongHashNotice]).to.deep.equal(['undefined', 'function'])
+			})
+
+			it('a guard built on the throttled mailer still gets the old call, debounced under its own key', async () => {
+				const legacy = fakeLegacyVerifyEmailMailer()
+				const guard = createHandleIfHashBad(sinon.stub().resolves() as never, throttleMailer(legacy, createMailThrottle({ windowMs: 1000 })))
+				const wrong = async () => {
+					try {
+						await guard({ uId: new Types.ObjectId(), uEmail: 'old@test.com', hash: TOKEN_B, requestTimes: 1, dbHash: STORED_A })
+					} catch {
+						// guard always throws EMAIL_CHECK_LINK
+					}
+					// fake timers on → setImmediate frozen, flushDetached would hang: drain microtasks through the clock
+					await clock.tickAsync(0)
+				}
+
+				await wrong()
+				await wrong()
+
+				// 2nd request inside the window → mail dropped by the throttle, strike counted by the guard
+				expect(legacy.wrongHash.calledOnceWithExactly('old@test.com', 2)).to.equal(true)
+			})
+		})
 	})
 
 	// Router passed the raw URL spelling to the guards → every case variant of one address = own key = own mail.

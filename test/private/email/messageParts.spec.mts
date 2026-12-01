@@ -167,6 +167,33 @@ describe('confirmationLink', () => {
 			expect(url.hash, email).to.equal('')
 		}
 	})
+
+	// encodeURI throw URIError on lone surrogate → raw rejection for caller who skipped `checkEmailLen`. Typed 400 instead.
+	it('answers the typed 400 of checkEmailLen for an address with a lone surrogate, not a URIError', () => {
+		for (const email of ['\ud800@x.com', 'a\udc00b@x.com', 'a@x.com\ud83d']) {
+			expectGraphQLError(
+				() => confirmationLink('https://a.example.com', '/p', email, 'h'),
+				400,
+				'Bad Request',
+				'Email contains invalid characters'
+			)
+		}
+	})
+
+	it('still builds the link of a well-formed pair (astral character)', () => {
+		expect(confirmationLink('https://a.example.com', '/p', '😀@x.com', 'h')).to.equal(
+			'https://a.example.com/p/%F0%9F%98%80@x.com/h'
+		)
+	})
+
+	it('a bad base answers 500 before a lone surrogate answers 400', () => {
+		expectGraphQLError(
+			() => confirmationLink('javascript:alert(1)', '/p', '\ud800@x.com', 'h'),
+			500,
+			'Internal Server Error',
+			'Error reported to Dev Team.'
+		)
+	})
 })
 
 describe('httpLinkBase', () => {

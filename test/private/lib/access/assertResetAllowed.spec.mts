@@ -153,6 +153,25 @@ describe('assertResetAllowed', () => {
 		})
 	}
 
+	// 11.x: safeEqualSecret(non-string) = false → 403. prepareToken throws on it → check must own this case, not a 500.
+	for (const [label, bad] of [
+		['undefined', undefined],
+		['null', null],
+		['a number', 5],
+		['an object', {}],
+		['a Buffer holding the right token', Buffer.from(TOKEN_A)]
+	] as const) {
+		it(`SECURITY: a hash that is not a string (${label}) → 403, nothing reported, nothing compared`, async () => {
+			const timing = stubTimingSafeEqual(true)
+
+			await expectGraphQLErrorAsync(attempt(record(), bad as never), 403, 'Forbidden')
+			await probe.flush()
+
+			expect(probe.texts()).to.deep.equal([])
+			expect(timing.called).to.equal(false)
+		})
+	}
+
 	it('right hash but link 61 min old → 403', async () => {
 		await expectGraphQLErrorAsync(attempt(record({ resetDateReq: minutesAgo(61) }), TOKEN_A), 403, 'Forbidden')
 	})

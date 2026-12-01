@@ -6,7 +6,7 @@
  */
 import UserAdminKoaUtils from '@private/graphQL/models/MongoDB/private/UserAdminKoaUtils.mjs'
 import { expect } from 'chai'
-import { Types } from 'mongoose'
+import mongoose, { Types } from 'mongoose'
 
 describe('private/graphQL/models/MongoDB/private/UserAdminKoaUtils', () => {
 	it('maps to the "userAdmin" collection with nested login + account.email', () => {
@@ -108,6 +108,37 @@ describe('private/graphQL/models/MongoDB/private/UserAdminKoaUtils', () => {
 			expect(json['account']).to.deep.equal({ email: { valid: true }, registrationDate: new Date(0) })
 			expect(json['personalData']).to.deep.equal({ name: 'n', surname: 's' })
 			expect(JSON.stringify(doc)).to.not.include('bcrypt-hash')
+		})
+
+		// pin documented limit, not wanted behaviour: mongoose run the schema transform once per root doc,
+		// sub-document serialised alone print its secret → never hand doc.login / doc.account to a client
+		it('a sub-document serialised on its own still prints its secret (documented limit of toJSON)', () => {
+			const doc = new UserAdminKoaUtils(fullRow())
+
+			expect(JSON.stringify(doc.login)).to.include('bcrypt-hash')
+			expect(JSON.stringify(doc.account.email)).to.include('EKaF1UNg403qvnJKWFFkQlp-Lf-zSvsJmW71lzTD-0k')
+			expect(JSON.stringify(doc.account)).to.include('EKaF1UNg403qvnJKWFFkQlp-Lf-zSvsJmW71lzTD-0k')
+		})
+
+		// schema toJSON option replace the global one in mongoose option merge → model chain it (omitSecretPaths)
+		it('a global toJSON transform of the consumer still runs on this model, and the secrets still go', () => {
+			const saved = mongoose.get('toJSON')
+			mongoose.set('toJSON', {
+				transform: (_doc: unknown, ret: Record<string, Record<string, unknown>>) => {
+					ret['viaGlobal'] = { ran: true }
+					ret['login']!['password'] = 'readded'
+				}
+			} as never)
+			try {
+				const json = new UserAdminKoaUtils(fullRow()).toJSON() as unknown as Record<string, unknown>
+
+				expect(json['viaGlobal']).to.deep.equal({ ran: true })
+				expect(JSON.stringify(json)).to.not.include('readded')
+				expect(JSON.stringify(json)).to.not.include('bcrypt-hash')
+				expect(json['login']).to.deep.equal({ email: 'root@b.c' })
+			} finally {
+				mongoose.set('toJSON', saved)
+			}
 		})
 
 		const PARTIAL: Array<[string, Record<string, unknown>]> = [

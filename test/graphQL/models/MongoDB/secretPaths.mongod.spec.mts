@@ -4,7 +4,7 @@
  * `login.password`, `account.email.hash`, `account.resetHash` (admin model: first two) → `select: false`. Query w/o projection
  * no longer return them → every package read needing one must name it. `findOne` stub cannot prove that (return whatever doc
  * spec built) → every reader below run vs real server:
- * - 3 logins + admin login: `infoUserForLogin`, `infoUserAdminForLogin`, `checkUser*LoginAuthorization`, 3 mutations
+ * - 2 user logins + admin login: `infoUserForLogin`, `infoUserAdminForLogin`, `checkUser*LoginAuthorization`, 3 mutations
  * - reset: `getResetPwd`, `resetPwd` (write digest), `updatePassword` (compare, write, clear)
  * - activation: `userData4VerifyEmail`, guard chain, `enableEmailAccess`, via router
  * - email change: `loadVerifyContext`, `setEmailHash`, `confirmNewEmail`, via `emailChangeHashVerify`
@@ -249,7 +249,7 @@ describe('secret paths on a real mongod', function () {
 	// logins
 	// -------------------------------------------------------------------------
 
-	describe('the three logins and the admin login', () => {
+	describe('the two user logins and the admin login', () => {
 		let savedRedisKey: string | undefined
 
 		beforeEach(() => {

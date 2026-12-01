@@ -13,6 +13,7 @@
  * - hash mismatch + requestTimes undefined → throw 500
  * - hash mismatch + requestTimes defined → incReqTimes + mail wrongHash(requestTimes + 1) → return false
  * - strike > 5 → no wrongHash mail (builder throw past 5)
+ * - sent hash not a string (direct call) → wrong hash, 1 strike + 1 mail, false, no TypeError
  * - stored hash '' → never match, even for sent ''
  * - stored = digest (new rows) or raw 50 chars (rows before upgrade) → right token matches; other shape → never matches
  * - SECURITY: stored digest submitted as the hash → no match, strike (digest never accepted through raw compare)
@@ -282,6 +283,26 @@ describe('emailChangeHashVerify — resolve', () => {
 
 			expect(result, sent).to.equal(false)
 			expect(wrongHashStub.calledOnce, sent).to.equal(true)
+		}
+		expect(countDocumentsStub.called, 'confirm path never reached').to.equal(false)
+	})
+
+	it('a hash that is not a string (direct call) is a wrong hash: one strike, one wrong-hash mail, false, never a TypeError', async () => {
+		// GraphQL type `String!` → only direct caller reach this. `prepareToken` throw TypeError on non-string → would be 500.
+		// Same as `handleIfHashBad` + `assertResetAllowed`: guard `typeof` before. Own address per iteration (mailer debounce).
+		const sentValues: unknown[] = [undefined, 42, { toString: () => TOKEN_A }, Buffer.from(TOKEN_A)]
+		for (const [i, sent] of sentValues.entries()) {
+			updateOneStub.resetHistory()
+			wrongHashStub.resetHistory()
+			findStub.returns(makeFindOneChain(fakeUser({ hash: TOKEN_A, requestTimes: 2 })))
+
+			const result = await emailChangeHashVerify.resolve(null, { email: `non-string-${i}@test.com`, hash: sent as string })
+			await flushDetached()
+
+			expect(result, String(i)).to.equal(false)
+			expect(updateOneStub.calledOnce, `strike ${i}`).to.equal(true)
+			expect(wrongHashStub.calledOnce, `mail ${i}`).to.equal(true)
+			expect(wrongHashStub.firstCall.args[1], `strike figure ${i}`).to.equal(3)
 		}
 		expect(countDocumentsStub.called, 'confirm path never reached').to.equal(false)
 	})

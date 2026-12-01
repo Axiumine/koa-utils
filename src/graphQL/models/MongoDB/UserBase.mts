@@ -68,8 +68,11 @@ export interface IUserBaseSchema {
 //   and `account.resetHash` (reset token digest). Each has `select: false`, so a query without a projection, `.lean()` too,
 //   does not return them; a query that needs one names it (`.select('+login.password')`, or an inclusive projection that
 //   lists it). The `toJSON` transform deletes the same paths, so `JSON.stringify(doc)` and `ctx.body = doc` leave them out.
-//   `toObject` is unchanged. Neither covers a parent select (`select('login')`), `aggregate`, `populate` into another
-//   model, the raw driver, or `doc.get(...)`: project what you return.
+//   It runs once per serialised root document: a sub-document serialised on its own (`doc.login`, `doc.account`,
+//   `doc.account.email`) still prints its secret. A transform the consumer set globally (`mongoose.set('toJSON', ...)`)
+//   is chained, run first, and the secrets are deleted from what it returns. `toObject` is unchanged. Neither covers a
+//   parent select (`select('login')`), `aggregate`, `populate` into another model, the raw driver, or `doc.get(...)`:
+//   project what you return.
 // - No index is declared, and none is unique. Two parallel `signUp` calls for one address can both succeed, and every
 //   lookup by `login.email` scans the collection. The consumer creates the unique index.
 // Both points, with the projection and the `createIndex` call: docs/code/graphql-models.md.

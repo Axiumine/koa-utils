@@ -205,7 +205,7 @@ Generates a random verification-hash string of length `EMAIL_HASH_LEN` (50) usin
 export function checkEmailLen(email: string): void
 ```
 
-Validates an email's length and characters before further processing. Throws (via `throwErrorWrongUserInput`) if the email is the empty string, if it exceeds `EMAIL_MAX_LEN` (255) characters, or if it holds an unpaired UTF-16 surrogate (a lone `\ud800` to `\udfff`, which a JSON request can carry). The last check keeps `encodeURI` in the mail link builders from throwing `URIError`, which would have reached the client as a 500 and a Sentry event. A well-formed pair (an emoji, say) passes. Call this at the start of every resolver that accepts an email, after normalizing with `email.toLowerCase().trim()`.
+Validates an email's length and characters before further processing. Throws (via `throwErrorWrongUserInput`) if the email is the empty string, if it exceeds `EMAIL_MAX_LEN` (255) characters, or if it holds an unpaired UTF-16 surrogate (a lone `\ud800` to `\udfff`, which a JSON request can carry). The last check keeps `encodeURI` in the mail link builders from throwing `URIError`, which would have reached the client as a 500 and a Sentry event. The surrogate check is the private `assertNoLoneSurrogate`, which the link builders of `SocketLabsLib` run on the address too (see [An address with an unpaired surrogate](./email.md#an-address-with-an-unpaired-surrogate)). A well-formed pair (an emoji, say) passes. Call this at the start of every resolver that accepts an email, after normalizing with `email.toLowerCase().trim()`.
 
 **Parameters:**
 

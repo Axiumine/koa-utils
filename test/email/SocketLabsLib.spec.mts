@@ -407,6 +407,41 @@ describe('SocketLabsLib — wrongHash', () => {
 })
 
 // ---------------------------------------------------------------------------
+// wrongHashNotice, registrationPending
+// ---------------------------------------------------------------------------
+
+describe('SocketLabsLib — wrongHashNotice and registrationPending', () => {
+	let lib: SocketLabsLib
+	let sendStub: sinon.SinonStub
+
+	beforeEach(() => {
+		lib = new SocketLabsLib()
+		sendStub = makeSendStub(true)
+		injectClient(lib, sendStub)
+	})
+
+	afterEach(() => sinon.restore())
+
+	it('wrongHashNotice sends one mail and returns true, whatever the strike (no count to refuse)', async () => {
+		expect(await lib.wrongHashNotice('u@x.com')).to.equal(true)
+		expect(sendStub.calledOnce).to.equal(true)
+	})
+
+	it('registrationPending sends one mail and returns true', async () => {
+		expect(await lib.registrationPending('p@x.com')).to.equal(true)
+		expect(sendStub.calledOnce).to.equal(true)
+	})
+
+	it('both return false when send rejects', async () => {
+		sendStub = makeSendStubReject(new Error('fail'))
+		injectClient(lib, sendStub)
+
+		expect(await lib.wrongHashNotice('u@x.com')).to.equal(false)
+		expect(await lib.registrationPending('p@x.com')).to.equal(false)
+	})
+})
+
+// ---------------------------------------------------------------------------
 // tooMuchVerifyRequests
 // ---------------------------------------------------------------------------
 
@@ -1038,11 +1073,31 @@ describe('SocketLabsLib — exact copy of every mail', () => {
 		)
 	})
 
-	it('hashReqTooOld', async () => {
+	it('hashReqTooOld repeats the registration and, for an address still registered, says to try the password reset or contact the site', async () => {
 		await lib.hashReqTooOld('h@x.com')
 		const text =
-			'Hi, the activation link you are trying to use is older than 3 days and has expired. You need to repeat the registration request.'
+			'Hi, the activation link you are trying to use is older than 3 days and has expired. Repeat the registration request. If the site tells you that the address is already registered, try the password reset of the site, or contact the site if that does not help.'
 		expectMail('h@x.com', 'Activation link expired', text, `<p>${text}</p>`)
+	})
+
+	it('wrongHashNotice says a wrong link was used, with no count of attempts and no word of a limit', async () => {
+		await lib.wrongHashNotice('u@x.com')
+		const text =
+			'Hi, you or someone else is trying to verify your email with a wrong link. If it was not you, you can ignore this mail: the correct link in your own mail still works until it expires.'
+		expectMail('u@x.com', 'Wrong activation link', text, `<p>${text}</p>`)
+		const { textBody } = fullMessage(sendStub)
+		expect(textBody).to.not.match(/attempt|remaining|\d/i)
+	})
+
+	it('registrationPending says the address is not confirmed, names the password reset, and never the activation link', async () => {
+		await lib.registrationPending('p@x.com')
+		const text =
+			'Hi, somebody tried to register this address again, but the address is not confirmed yet. To finish, use the password reset of the site: it confirms your address and sets your password. If it was not you, you can ignore this mail.'
+		expectMail('p@x.com', 'Registration not completed', text, `<p>${text}</p>`)
+		// an owner sent back to the activation link may activate a password somebody else chose (B-40)
+		// htmlBody = frame + <p>text</p>, pinned equal by expectMail above → subject + text enough
+		const { subject, textBody } = fullMessage(sendStub)
+		expect(`${subject} ${textBody}`).to.not.match(/activat|link|http/i)
 	})
 
 	it('emailAlreadyValid', async () => {
@@ -1749,6 +1804,88 @@ describe('SocketLabsLib — link base must be an absolute http(s) URL', () => {
 				const { textBody, htmlBody } = sentMessage(sendStub)
 				expect(textBody + htmlBody).to.contain('http://localhost:3000')
 			})
+		}
+	})
+})
+
+// ---------------------------------------------------------------------------
+// address with a lone surrogate: typed 400, not URIError
+// ---------------------------------------------------------------------------
+
+// encodeURI / encodeURIComponent throw URIError on lone surrogate. Own resolvers stop it in `checkEmailLen`; consumer who call the
+// link methods with an address no resolver checked (own email-change mutation: `newEmailTmp` is consumer-written) got a raw
+// rejection, no status. Now same 400 as `checkEmailLen`, nothing sent.
+describe('SocketLabsLib — an address with a lone surrogate answers the typed 400', () => {
+	let lib: SocketLabsLib
+	let sendStub: sinon.SinonStub
+
+	beforeEach(() => {
+		lib = new SocketLabsLib()
+		sendStub = makeSendStub(true)
+		injectClient(lib, sendStub)
+	})
+
+	afterEach(() => sinon.restore())
+
+	const reject = (fn: () => Promise<unknown>) =>
+		expectGraphQLErrorAsync(fn, 400, 'Bad Request', 'Email contains invalid characters')
+
+	const BAD_ADDRESSES = ['\ud800@x.com', 'a\udc00b@x.com', 'a@x.com\ud83d']
+
+	const METHODS: [string, (address: string) => Promise<unknown>][] = [
+		['sendEmailVerify', (address) => lib.sendEmailVerify(address, 'h9')],
+		['sendEmailChangeVerify', (address) => lib.sendEmailChangeVerify(address, 'h9')],
+		['sendEmailReset', (address) => lib.sendEmailReset(address, 'r9')],
+		['sendResetPwdConfirmationHash', (address) => lib.sendResetPwdConfirmationHash(address, 'Ada', 'h9')]
+	]
+
+	for (const [method, call] of METHODS) {
+		for (const address of BAD_ADDRESSES) {
+			it(`${method} rejects ${JSON.stringify(address)} with the 400 and sends nothing`, async () => {
+				await reject(() => call(address))
+
+				expect(sendStub.called).to.equal(false)
+			})
+		}
+
+		it(`${method} still sends for a well-formed pair (astral character)`, async () => {
+			expect(await call('😀@x.com')).to.equal(true)
+
+			expect(sendStub.calledOnce).to.equal(true)
+		})
+	}
+
+	it('a bad link base answers 500 before the address answers 400', async () => {
+		await expectGraphQLErrorAsync(
+			() => lib.sendEmailVerify('\ud800@x.com', 'h9', '', 'javascript:alert(1)'),
+			500,
+			'Internal Server Error',
+			'Error reported to Dev Team.'
+		)
+		await expectGraphQLErrorAsync(
+			() => lib.sendEmailReset('\ud800@x.com', 'r9', '', 'javascript:alert(1)'),
+			500,
+			'Internal Server Error',
+			'Error reported to Dev Team.'
+		)
+	})
+
+	it('sendResetPwdConfirmationHash: a bad APP_DOMAIN answers 500 before the address answers 400', async () => {
+		const saved = process.env['APP_DOMAIN']
+		process.env['APP_DOMAIN'] = 'javascript:alert(1)'
+		try {
+			const badBase = new SocketLabsLib()
+			injectClient(badBase, sendStub)
+
+			await expectGraphQLErrorAsync(
+				() => badBase.sendResetPwdConfirmationHash('\ud800@x.com', 'Ada', 'h9'),
+				500,
+				'Internal Server Error',
+				'Error reported to Dev Team.'
+			)
+		} finally {
+			if (saved === undefined) delete process.env['APP_DOMAIN']
+			else process.env['APP_DOMAIN'] = saved
 		}
 	})
 })
