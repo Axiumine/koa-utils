@@ -86,6 +86,7 @@ const PEER_BUDGET: Record<string, string[]> = {
 	'./s3/putObject': ['@aws-sdk/client-s3'],
 	'./lib/Constants': [],
 	'./lib/emailHash': [],
+	'./lib/escapeHtml': [],
 	'./lib/tokens': [],
 	// session stamp: isStampCurrent = pure fn, 0 peers at runtime AND in .d.mts. lib/Redis/{ensure,read,revoke}*: redis (the client), and
 	// dotenv + @sentry/node lazy through loadEnv + the Sentry facade like every Redis subpath. Never mongoose: param type is structural

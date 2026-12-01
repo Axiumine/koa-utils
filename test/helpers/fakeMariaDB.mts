@@ -1,6 +1,7 @@
 // Min MariaDB wire server for real mariadb driver: handshake, any login accepted, each COM_QUERY answered OK or ERR.
 // Server version string say MariaDB 10.11 → driver treat it as MariaDB. No result sets: only SET-style statements.
-// queries = COM_QUERY text in arrival order · connections = sockets accepted · fail = query matching `on` get ERR 1193
+// queries = COM_QUERY text in arrival order · connections = sockets accepted · fail = query matching `on` get ERR
+// (errno + SQL state of choice, default 1193 + HY000) or, with `drop`, socket destroyed with no answer
 import net from 'node:net'
 
 export interface IFakeMariaDB {
@@ -13,8 +14,11 @@ export interface IFakeMariaDB {
 }
 
 export interface IFakeMariaDBOptions {
-	/** query matching `on` get ERR 1193 with `message`, as server without that system variable do */
-	fail?: { on: RegExp; message: string }
+	/**
+	 * query matching `on` get ERR with `message`. `errno` default 1193 + `sqlState` default HY000 = server without that
+	 * system variable. `drop` → socket destroyed mid-statement, nothing sent back (`message` unused)
+	 */
+	fail?: { on: RegExp; message: string; errno?: number; sqlState?: string; drop?: boolean }
 }
 
 const COM_QUIT = 1
@@ -61,8 +65,9 @@ const handshake = () => {
 	])
 }
 
-const error = (errno: number, message: string) =>
-	Buffer.concat([Buffer.from([0xff]), u16(errno), Buffer.from(`#HY000${message}`)])
+// SQL state = 5 chars after `#`
+const error = (errno: number, sqlState: string, message: string) =>
+	Buffer.concat([Buffer.from([0xff]), u16(errno), Buffer.from(`#${sqlState}${message}`)])
 
 export const startFakeMariaDB = async (options: IFakeMariaDBOptions = {}): Promise<IFakeMariaDB> => {
 	const queries: string[] = []
@@ -82,8 +87,14 @@ export const startFakeMariaDB = async (options: IFakeMariaDBOptions = {}): Promi
 			} else if (payload.readUInt8(0) === COM_QUERY) {
 				const sql = payload.subarray(1).toString()
 				queries.push(sql)
-				const refused = options.fail?.on.test(sql) === true
-				socket.write(packet(1, refused ? error(ERR_UNKNOWN_SYSTEM_VARIABLE, options.fail?.message ?? '') : OK))
+				const { fail } = options
+				if (fail?.on.test(sql) !== true) {
+					socket.write(packet(1, OK))
+				} else if (fail.drop === true) {
+					socket.destroy()
+				} else {
+					socket.write(packet(1, error(fail.errno ?? ERR_UNKNOWN_SYSTEM_VARIABLE, fail.sqlState ?? 'HY000', fail.message)))
+				}
 			} else {
 				socket.write(packet(1, OK))
 			}

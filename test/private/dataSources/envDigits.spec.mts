@@ -3,9 +3,12 @@
  *
  * envDigits(value) → only string of decimal digits → number, else undefined. Call site pass `process.env['NAME']`.
  *
- * Why exist: MARIADB_TIMEOUT did nothing until now (wrong driver option). Now live → parseInt prefix read turn
- * '30s' → 30, '1e3' → 1 into real tiny timeout → server abort every statement (max_statement_time 0.001).
- * Malformed value must stay ignored, like before. Strict: no unit, no exponent, no sign, no space, no fraction.
+ * Why exist: 2 callers in dataSources/MariaDB.mts, 2 reasons. envInt (parseInt prefix read) stay for POSTGRESQL_* only.
+ * - MARIADB_TIMEOUT did nothing until now (wrong driver option). Now live → prefix read turn '30s' → 30, '1e3' → 1
+ *   into real tiny timeout → server abort every statement (max_statement_time 0.001). Malformed value must stay
+ *   ignored, like before.
+ * - MARIADB_RETRY: prefix read of '1e3' → 1 → retry off, silent. Strict read → malformed = unset → caller give default 5.
+ * Strict: no unit, no exponent, no sign, no space, no fraction.
  */
 import { envDigits } from '@private/dataSources/envDigits.mjs'
 import { expect } from 'chai'

@@ -1,13 +1,11 @@
 const NOT_AN_ERROR = 'not an Error'
 const UNREADABLE = 'unreadable error'
 
-// `Error.isError` (ES2026) is in Node 24, the floor of `engines`, but the ES2023 lib of this repo does not type it yet
-type TErrorWithIsError = ErrorConstructor & { isError: (value: unknown) => value is Error }
-
 // An Error of this realm, or an Error of another one (a vm context, a Jest sandbox, a worker's host): `instanceof Error`
 // is false across realms, the internal Error brand that `Error.isError` reads is not. A plain object with a `message`
-// is neither, whatever it says.
-const isError = (value: unknown): value is Error => value instanceof Error || (Error as TErrorWithIsError).isError(value)
+// is neither, whatever it says. `Error.isError` is in Node 24, the floor of `engines`; the `ESNext.Error` entry of `lib`
+// in `tsconfig.json` types it.
+const isError = (value: unknown): value is Error => value instanceof Error || Error.isError(value)
 
 // only a string is ever logged: a message, code or name that is anything else counts as missing
 const text = (value: unknown): string => (typeof value === 'string' ? value : '')

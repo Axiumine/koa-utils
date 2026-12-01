@@ -5,10 +5,13 @@ const DIGITS = /^\d+$/
  * counts (`'5000'`, `'0'`, `'007'`). Anything else is `undefined`, as if the variable were unset: empty, `'30s'`,
  * `'1e3'`, `' 5 '`, `'-5'`, `'1.5'`, and a run of digits too large to be an exact number.
  *
- * It is the opposite of `envInt` on purpose. `envInt` reads leading digits as `parseInt` always did, which suits
- * settings that were parsed that way before. This one is for a setting that did nothing until now (`MARIADB_TIMEOUT`):
- * if `'30s'` or `'1e3'` were read by prefix they would become a real timeout of 30 ms or 1 ms and the server would abort
- * every statement, where a malformed value used to be ignored.
+ * It is the opposite of `envInt` on purpose. `envInt` reads leading digits as `parseInt` always did, which suits the
+ * settings that were parsed that way before (the `POSTGRESQL_*` numbers, which are `envInt`'s only users). This one is
+ * for two settings of `dataSources/MariaDB.mts`, each for its own reason:
+ * - `MARIADB_TIMEOUT` did nothing until now. Read by prefix, `'30s'` or `'1e3'` would become a real timeout of 30 ms or
+ *   1 ms and the server would abort every statement, where a malformed value used to be ignored.
+ * - `MARIADB_RETRY` was read by prefix before. Read that way, `'1e3'` is `1`, which switches the retry off without a
+ *   word. Read strictly, a malformed value is unset, and the caller turns unset into the default of 5 attempts.
  *
  * The call site passes `process.env['NAME']` itself, so the variable is read at call time and stays a literal key.
  */

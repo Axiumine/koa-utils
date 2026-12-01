@@ -4,7 +4,7 @@ Everything under `src/private/**` is **INTERNAL** — none of it appears in `pac
 
 ## `dataSources/` — environment and error helpers
 
-Five helpers backing `dataSources/MariaDB.mts`, `dataSources/PostgreSQL.mts` and `dataSources/Redis.mts`. They exist so the unset-variable and error-text rules of the legacy data sources live in one place and stay under coverage.
+Six helpers backing `dataSources/MariaDB.mts`, `dataSources/PostgreSQL.mts` and `dataSources/Redis.mts`. They exist so the unset-variable and error-text rules of the legacy data sources live in one place and stay under coverage.
 
 ### `envString`
 
@@ -32,11 +32,11 @@ Turns the value of one connection setting into what the driver expects: `value |
 export const envInt = (value: string | undefined): number | undefined
 ```
 
-Turns the value of one connection setting into a whole number: `parseInt(value, 10)`, kept only when `Number.isSafeInteger`, else `undefined`. Unset, empty, `'abc'` and a number too large to be exact all give `undefined`, never `NaN`: this matters to `pg-pool` for `idleTimeoutMillis`: it applies its 10 s default only for `undefined` and keeps a `NaN`, which switched the idle eviction off. `max` already fell back to 10 clients for any falsy value (`NaN` and `0` included), so routing `POSTGRESQL_POOL_MAX` through `envInt` changes nothing for the pool. An explicit `'0'` is `0`, and a negative value is returned as it is, for the caller to judge (`MARIADB_RETRY` clamps it to 1). Leading digits are read as `parseInt` always did (`'12abc'` is `12`).
+Turns the value of one connection setting into a whole number: `parseInt(value, 10)`, kept only when `Number.isSafeInteger`, else `undefined`. Unset, empty, `'abc'` and a number too large to be exact all give `undefined`, never `NaN`: this matters to `pg-pool` for `idleTimeoutMillis`: it applies its 10 s default only for `undefined` and keeps a `NaN`, which switched the idle eviction off. `max` already fell back to 10 clients for any falsy value (`NaN` and `0` included), so routing `POSTGRESQL_POOL_MAX` through `envInt` changes nothing for the pool. An explicit `'0'` is `0`, and a negative value is returned as it is, for the caller to judge. Leading digits are read as `parseInt` always did (`'12abc'` is `12`). It reads the numeric `POSTGRESQL_*` variables of `dataSources/PostgreSQL.mts` only: `MARIADB_TIMEOUT` and `MARIADB_RETRY` go through `envDigits`; `MARIADB_PORT` is still a plain `parseInt` in `MariaDB.mts`.
 
 | Name | Type | Description |
 |---|---|---|
-| value | string \| undefined | `process.env['POSTGRESQL_IDLE_TIMEOUT']`, `process.env['MARIADB_RETRY']`, ... |
+| value | string \| undefined | `process.env['POSTGRESQL_IDLE_TIMEOUT']`, `process.env['POSTGRESQL_PORT']`, ... |
 
 **Returns:** `number | undefined`.
 
@@ -49,11 +49,11 @@ Turns the value of one connection setting into a whole number: `parseInt(value, 
 export const envDigits = (value: string | undefined): number | undefined
 ```
 
-The strict twin of `envInt`, used for `MARIADB_TIMEOUT` only. Only a string made of decimal digits counts (`'5000'`, `'0'`, `'007'` is `7`); it is turned into a number with `Number`, and kept only when it is a safe integer. Everything else is `undefined`, as if the variable were unset: empty, `'30s'`, `'1e3'`, `'1.5'`, `'-5'`, `'+5'`, `' 5 '`, `'0x10'`, a non-ASCII digit, and a run of digits too large to be exact. It is not `envInt` on purpose: `envInt` reads leading digits as `parseInt` always did, which suits the settings that were parsed that way before, but `MARIADB_TIMEOUT` did nothing until it was wired to the server's `max_statement_time`, and read by prefix `'30s'` would become a real 30 ms limit and `'1e3'` a 1 ms one, so the server would abort every statement where a malformed value used to be ignored.
+The strict twin of `envInt`, used for `MARIADB_TIMEOUT` and `MARIADB_RETRY`. Only a string made of decimal digits counts (`'5000'`, `'0'`, `'007'` is `7`); it is turned into a number with `Number`, and kept only when it is a safe integer. Everything else is `undefined`, as if the variable were unset: empty, `'30s'`, `'1e3'`, `'1.5'`, `'-5'`, `'+5'`, `' 5 '`, `'0x10'`, a non-ASCII digit, and a run of digits too large to be exact. It is not `envInt` on purpose: `envInt` reads leading digits as `parseInt` always did, which suits the settings that were parsed that way before. `MARIADB_TIMEOUT` did nothing until it was wired to the server's `max_statement_time`, and read by prefix `'30s'` would become a real 30 ms limit and `'1e3'` a 1 ms one, so the server would abort every statement where a malformed value used to be ignored. `MARIADB_RETRY` is read strictly because a prefix read of `'1e3'` is `1`, which switches the retry off without a word; the caller turns a missing value into the default 5 and caps a large one at 30.
 
 | Name | Type | Description |
 |---|---|---|
-| value | string \| undefined | `process.env['MARIADB_TIMEOUT']` |
+| value | string \| undefined | `process.env['MARIADB_TIMEOUT']`, `process.env['MARIADB_RETRY']` |
 
 **Returns:** `number | undefined`.
 
@@ -86,6 +86,21 @@ export const isRetryableConnectionError = (error: unknown): boolean
 The one entry of `retry.match` of the `sequelize` instance in `dataSources/MariaDB.mts`. `true` for an instance of Sequelize's `ConnectionError`, which the mariadb dialect throws only while it opens a connection (refused, host not found or not reachable, invalid, any other connect failure), except `AccessDeniedError` (the credentials; a retry cannot fix them) and `ConnectionAcquireTimeoutError` (the pool stayed exhausted for the whole `acquire` period; a retry would queue for another period, `max` times over). `false` for everything else, in particular every `DatabaseError` (duplicate key, data too long, syntax error, deadlock, a connection lost while the statement runs): those either fail the same way again or may already be committed.
 
 It never throws and answers `false` for any value, so a `null` or `undefined` rejection (only a consumer hook such as `beforeQuery` can produce one; the dialect never does) and a hostile object (a `Proxy` whose prototype lookup throws) are not retried and reach the caller as they are, after one attempt. That takes two things, both about how `retry-as-promised` 7 calls a `match` function. It first tries `error instanceof match` and uses `match(error)` as a predicate only when that throws. `instanceof` throws for an arrow function (no `prototype`) when the error is an object, but not for `null`, `undefined` or any other primitive: it answers `false`, the library goes on to `err.toString()` inside its own `.catch` handler, throws there, and the query never settles with an unhandled `TypeError` (with the old empty `match` such a rejection reached the caller). So the function carries a `Symbol.hasInstance` that throws for every value, defined with `Object.defineProperty` because `Function.prototype[Symbol.hasInstance]` is not writable, and the library always takes the predicate path. The body is wrapped in `try` / `catch` returning `false`, so a throw of the filter itself cannot reach the same handler. The `Symbol.hasInstance` also means the function cannot be used with `instanceof` yourself: it throws a `TypeError` for every operand. The spec of `dataSources/MariaDB.mts` drives a real `sequelize.query` with a `null`, an `undefined` and a hostile rejection through it, so a change in that behaviour of the library shows up as a failing test. The module imports `sequelize`, so `./dataSources/MariaDB` is listed under `sequelize` in `test/__snapshots__/peer-reach.json`.
+
+**Returns:** `boolean`.
+
+### `isRefusedStatementTimeout`
+
+**Import:** _internal — not exported_
+
+**Signature:**
+```ts
+export const isRefusedStatementTimeout = (error: unknown): boolean
+```
+
+Used by `MariaDBConnect` to decide whether to log its one hint line about `MARIADB_TIMEOUT`. `true` when the `parent` of the error (the mariadb driver's fatal error under Sequelize's `ConnectionError`) has the code `ER_INITIAL_SQL_ERROR`, which the driver gives to any failed `initSql` statement, **and** a message that holds the statement that failed, `sql: SET max_statement_time=` (the driver ends the message with the text of that statement, as `sql: SET max_statement_time=1.5 - parameters:[]`). Both have to hold: the code alone would take a refused `SET time_zone` for the timeout. The check reads the failed statement and not the server's own error text, because that text names `max_statement_time` for any statement the server aborts for running too long (errno 1969), a `SET time_zone` of Sequelize included, and the hint would then tell the operator to unset a variable that is not the cause. It does not read the server's own error number, which the driver puts only into the message text.
+
+It never throws and answers `false` for any value. The shape is read inside a `try`, so a `null` or `undefined` rejection, an error with no `parent` and a hostile object all end in the `catch`, which matters because `MariaDBConnect` calls it inside its own `catch`, where a throw would replace the `{ shutdown: true }` object.
 
 **Returns:** `boolean`.
 

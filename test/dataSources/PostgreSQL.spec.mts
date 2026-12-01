@@ -292,27 +292,84 @@ describe('PostgreSQL', () => {
 			expect(errorLog.args).to.deep.equal([['[PostgreSQL Client] something bad has happened!', 'not an Error']])
 		})
 
-		it('notification listener logs channel and payload and reports a warning with extra', async () => {
+		it('notification listener logs and reports the channel and the payload length, never the payload', async () => {
+			// NOTIFY often carry a whole row (row_to_json(NEW)::text) → personal data into the log and Sentry. Length only.
 			const { pgClient, PostgreSQLClientConnect } = await connectFresh()
+			// all five console methods stubbed → payload can leak through none of them. Listener print via info only → rest silent.
 			const info = sinon.stub(console, 'info')
+			const silent = {
+				log: sinon.stub(console, 'log'),
+				warn: sinon.stub(console, 'warn'),
+				error: sinon.stub(console, 'error'),
+				debug: sinon.stub(console, 'debug')
+			}
 			await PostgreSQLClientConnect()
-			info.resetHistory()
+			for (const spy of [info, ...Object.values(silent)]) spy.resetHistory()
 			const capture = startSentryCapture()
 			try {
-				pgClient.emit('notification', { channel: 'chan1', payload: 'pay1' })
+				pgClient.emit('notification', { channel: 'chan1', payload: '{"email":"a@b.c"}' })
 			} finally {
 				await capture.stop()
 			}
 			expect(info.getCalls().map((c) => c.args)).to.deep.equal([
 				['[PostgreSQL Client]', 'chan1'],
-				['[PostgreSQL Client]', 'pay1']
+				['[PostgreSQL Client]', 'payload length', 17]
 			])
+			expect({ log: silent.log.args, warn: silent.warn.args, error: silent.error.args, debug: silent.debug.args }).to.deep.equal({
+				log: [],
+				warn: [],
+				error: [],
+				debug: []
+			})
 			expect(capture.events).to.have.length(1)
 			expect(capture.events[0]).to.deep.include({
 				message: '[PostgreSQL Client] notification: chan1',
 				level: 'warning'
 			})
-			expect(capture.events[0]?.extra).to.deep.include({ channel: 'chan1', payload: 'pay1' })
+			expect(capture.events[0]?.extra).to.deep.equal({ channel: 'chan1', payloadLength: 17 })
+			// args of all five console methods + whole event: payload text nowhere
+			const everyArg = [info.args, silent.log.args, silent.warn.args, silent.error.args, silent.debug.args]
+			expect(JSON.stringify([everyArg, capture.events])).to.not.include('a@b.c')
+		})
+
+		it('notification listener reports length 0 for an empty payload and for a missing one', async () => {
+			const { pgClient, PostgreSQLClientConnect } = await connectFresh()
+			const info = sinon.stub(console, 'info')
+			await PostgreSQLClientConnect()
+			for (const payload of ['', undefined]) {
+				info.resetHistory()
+				const capture = startSentryCapture()
+				try {
+					pgClient.emit('notification', { channel: 'chan2', payload })
+				} finally {
+					await capture.stop()
+				}
+				expect(info.getCalls().map((c) => c.args)).to.deep.equal([
+					['[PostgreSQL Client]', 'chan2'],
+					['[PostgreSQL Client]', 'payload length', 0]
+				])
+				expect(capture.events[0]?.extra).to.deep.equal({ channel: 'chan2', payloadLength: 0 })
+			}
+		})
+
+		it('a notification listener of the consumer, registered before connect, replaces the default one', async () => {
+			// guard `listenerCount('notification')` → doc tell consumer this is the way to read payloads on their own terms
+			const { pgClient, PostgreSQLClientConnect } = await connectFresh()
+			const own = sinon.stub()
+			pgClient.on('notification', own)
+			const info = sinon.stub(console, 'info')
+			await PostgreSQLClientConnect()
+			info.resetHistory()
+			const capture = startSentryCapture()
+			try {
+				pgClient.emit('notification', { channel: 'chan3', payload: 'pay3' })
+			} finally {
+				await capture.stop()
+			}
+			expect(pgClient.listenerCount('notification')).to.equal(1)
+			expect(own.calledOnceWithExactly({ channel: 'chan3', payload: 'pay3' })).to.equal(true)
+			expect(info.called).to.equal(false)
+			expect(capture.events).to.deep.equal([])
 		})
 
 		it('notice listener reports a warning with the notice text', async () => {

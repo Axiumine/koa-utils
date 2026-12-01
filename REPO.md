@@ -87,7 +87,7 @@ src/
 ├── s3/               # S3-compatible storage (Cloudflare R2): createS3Client, putObject, headObject, getObjectToFile, deleteObject, presignPutUrl, S3ObjectTooLargeError — AWS SDK peers, docs/code/s3.md
 └── private/          # Internal helpers — NOT exported via package.json
     ├── dataSources/isRedisTlsRequired.mts, redisNodeUrl.mts, resolveRedisUrl.mts  # REDIS_TLS scheme gate
-    ├── dataSources/envString.mts, envInt.mts, envDigits.mts, errorMessage.mts, isRetryableConnectionError.mts  # unset env → undefined, error text for listeners, MariaDB retry filter
+    ├── dataSources/envString.mts, envInt.mts, envDigits.mts, errorMessage.mts, isRetryableConnectionError.mts, isRefusedStatementTimeout.mts  # unset env → undefined, error text for listeners, MariaDB retry filter, MariaDB refused-SET check (reads the failed statement)
     ├── email/accountMessages.mts, resetMessages.mts, noticeMessages.mts, htmlFrame.mts, messageParts.mts, escapeHtml.mts, orFalse.mts, IEmailContent.mts  # SocketLabsLib copy builders + HTML escaping
     ├── files/_validateMimeType.mts, reEncode.mts, assertImageLimits.mts, assertReEncodeOptions.mts, replaceExtension.mts, assertWholeNumber.mts, assertFolder.mts, assertNoTraversal.mts, copyStreamToFile.mts, destroySource.mts
     ├── glb/            # GLB sanitiser internals (27 modules + 1 type file): policy resolver, JSON checks, image header readers, validator, rewrite, texture re-encode
@@ -246,7 +246,7 @@ Loaded ad-hoc per module via the internal `loadEnv()` (`dotenv.config()` when `d
 | Var | Used by |
 |---|---|
 | `MONGODB_URI` | `dataSources/MongoDB` |
-| `MARIADB_DBNAME` / `_USER` / `_PWD` / `_IP` / `_PORT` / `_RETRY` / `_TIMEOUT` / `_LOGGING` | `dataSources/MariaDB` — unset or empty name/user/password/host is passed as unset; `_RETRY` is total attempts, read like `parseInt` (unset → 5, `0` or `1` → no retry); `_TIMEOUT` is sent as `SET max_statement_time` through `initSql` when it is digits only and above 0, else (and unset) no limit |
+| `MARIADB_DBNAME` / `_USER` / `_PWD` / `_IP` / `_PORT` / `_RETRY` / `_TIMEOUT` / `_LOGGING` | `dataSources/MariaDB` — unset or empty name/user/password/host is passed as unset; `_RETRY` is total attempts, digits only (unset or malformed → 5, `0` or `1` → no retry, above 30 up to 9007199254740991 → 30, a larger number is too large to be exact: unset → 5); `MariaDBConnect` throws `{ shutdown: true }` when `_DBNAME` is unset; `_TIMEOUT` is sent as `SET max_statement_time` through `initSql` when it is digits only and above 0, else (and unset) no limit |
 | `POSTGRESQL_USER` / `_PWD` / `_HOST` / `_PORT` / `_DBNAME` / `_POOL_MAX` / `_IDLE_TIMEOUT` | `dataSources/PostgreSQL` — unset or empty is passed as unset, so the `PG*` variables and pg defaults apply; `_IDLE_TIMEOUT` unset → pg-pool's 10 s |
 | `REDIS_URL`, `REDIS_IS_CLUSTER`, `REDIS_DB{1,2,3}_HOST/PORT`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_KEY` | `dataSources/Redis`, middleware, mutations |
 | `REDIS_TLS` | `dataSources/Redis` via `private/dataSources/{isRedisTlsRequired,redisNodeUrl,resolveRedisUrl}` — exactly `true` requires the `rediss://` scheme, anything else is off |
