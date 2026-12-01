@@ -22,11 +22,12 @@ import mongoose from 'mongoose'
  *
  * The field names come from the `paths` map fixed when the flow is built, never from request data. They are
  * computed keys, built here and handed to the model as one object, so the Semgrep rule `dynamic-filter-key` (it matches a
- * computed key written inline in a model call) does not see them. The rule `dynamic-filter-key-helper` does: it flags a
- * `return` of an object with a computed key, so each of the two returns below carries a `nosemgrep` comment that states
- * where the keys come from, and a new such return anywhere in `src/` is flagged. A comment covers the whole statement,
- * so a computed key added inside one of these two objects is not flagged again: review any edit to them by hand
- * (`docs/security.md` section 8).
+ * computed key written inline in a model call) does not see them. The rule `dynamic-filter-key-helper` sees these two: it
+ * flags a computed key written at the top level of a returned object literal, or inside a spread of a ternary in it, in a
+ * named function. Each of the two returns below carries a `nosemgrep` comment that states where the keys come from. The rule
+ * does not flag a returned conditional, `Object.assign`, a spread of a literal, an object filled by index or returned by
+ * name, or a key nested below the top level. A comment covers the whole statement, so a computed key added inside one of
+ * these two objects is not flagged again: review any edit to them by hand (`docs/security.md` section 8).
  */
 export function buildAbandonFilter(
 	paths: IVerifyEmailPaths,

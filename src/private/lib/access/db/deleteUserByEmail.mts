@@ -37,6 +37,11 @@ export const createDeleteUserByEmail = (model: TAccessModel, paths: IVerifyEmail
  * guarded filter the built-in writers run (see `buildAbandonFilter`). A writer written as `(email, reason?)` or
  * `(email)` still satisfies this type and still runs, but then it deletes by whatever it builds itself. The built-in
  * writers take no third argument and build their own filter.
+ *
+ * `filter` is typed optional only because this type is shared with direct calls of the built-in writers; the flow always
+ * passes it to a writer it wraps. A writer of yours must throw when it is `undefined`: a bare `deleteOne(undefined)`
+ * deletes the first row of the collection. The filter protects only the write it is passed to, so delete the row with it
+ * first and cascade only when that delete matched.
  */
 export type TDeleteUserByEmail = (email: string, reason?: TAbandonReason, filter?: Record<string, unknown>) => Promise<void>
 

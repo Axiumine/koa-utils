@@ -90,10 +90,18 @@ rules:
   # Companion to `dynamic-filter-key`, for a filter built in a helper and returned. That rule matches a computed
   # key written inline in the model call, or in a local `const` of the same scope as the call, so a function that
   # returns the object (`buildAbandonFilter`) and a call that passes the function's result match neither: these are
-  # pattern rules, not taint, and there is no flow to follow. This rule matches the other end: a `return` of an
-  # object with a computed key inside any function, whatever the function is called and whoever calls it. It is
-  # broad on purpose: a future helper that returns a computed key is flagged, and its author states in a
-  # `nosemgrep` reason where the key comes from.
+  # pattern rules, not taint, and there is no flow to follow. This rule matches the other end: a computed key
+  # written at the top level of the object literal that a `return` hands back, or inside a spread of a ternary in
+  # that literal (`...(c ? { [k]: v } : {})`), when the `return` sits inside a named function (a declaration, a
+  # method, or a function bound to a `const` or a property; the name and the caller do not matter). A future helper
+  # of that shape is flagged, and its author states in a `nosemgrep` reason where the key comes from.
+  # NOT matched, measured on the pinned image: a returned conditional (`return c ? { [k]: v } : {...}`),
+  # `Object.assign`, a spread of a literal (`...{ [k]: v }`), a spread of `c && {...}`, an object filled by index
+  # (`f[k] = v`) or built in a variable and returned by name, a computed key nested below the top level
+  # (`{ a: { [k]: v } }`), and a `return` outside any named function (a callback at module top level, an IIFE).
+  # The returned-conditional shape is kept as a tripwire in scripts/semgrep-canaries/known-gap/. A `nosemgrep`
+  # comment covers its whole statement, so a key added inside an object it covers is not reported again: review
+  # `abandonFilter.mts` by hand when it changes.
   # STATUS: fires on 2 real statements today (4 raw hits: one per computed key), both in `abandonFilter.mts`, both
   # suppressed inline with nosemgrep and a reason: the keys are field names from the access factory `paths` argument (trusted startup config, never
   # request data).

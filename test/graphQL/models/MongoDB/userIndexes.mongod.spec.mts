@@ -7,7 +7,7 @@
  * - unique refuse 2nd row w/ same address (E11000)
  * - read by `newEmailTmp` use the sparse index (IXSCAN)
  * - duplicates → build refused (11000), 1 `console.error` line, app keeps running (3rd duplicate insert works), no address in log
- * - index w/ same key under other name (85) or same name other options (86) → refused + logged, consumer's index stays
+ * - index w/ same key + same options under other name (85) or same name w/ other key or other options (86) → refused + logged, consumer's index stays
  * - 2 refusals → 2 lines (model `index` event carry first only)
  * - consumer's own index w/ same name + options → no-op, no log
  * `createIndexes()` called by hand: connect-time build run once per connect, spec wipe collections after it.

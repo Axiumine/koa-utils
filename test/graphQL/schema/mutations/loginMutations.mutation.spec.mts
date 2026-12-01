@@ -232,10 +232,14 @@ for (const c of cases) {
 			expect(multi.sessionWrites()).to.have.lengthOf(2)
 		})
 
-		it('reports a Redis failure after the commit through tryCatchRethrow: 500, no cookie, nothing returned', async () => {
+		it('a Redis failure after the commit is reported once by setRedisLoginSession and answered 500: no cookie, nothing returned', async () => {
 			findOneStub.returns(makeQuery(fakeUser()))
 			multi.stub.restore()
-			fakeRedisMulti(() => Promise.reject(new Error('redis down')))
+			// ensure (starts w/ setNX) answer, session hashes (start w/ hSet) reject → failure sit in session write, after commit
+			const ensureOk = marksHandler([MARK_A])
+			const failing = fakeRedisMulti((ops) =>
+				ops[0]?.command === 'setNX' ? ensureOk(ops) : Promise.reject(new Error('redis down'))
+			)
 			const ctx = makeCtx()
 
 			await expectGraphQLErrorAsync(
@@ -243,8 +247,13 @@ for (const c of cases) {
 				500,
 				'Internal Server Error'
 			)
+			await probe.flush()
 
 			expect(ctx.cookies.set.called).to.equal(false)
+			// both session hashes tried: failure was in session write, not in mark read before commit
+			expect(failing.sessionWrites(), 'the session write was reached').to.have.lengthOf(2)
+			// 1 report in total: setRedisLoginSession capture it, then tryCatchRethrow rethrow its GraphQLError w/o capture. 2 = double report
+			expect(probe.texts()).to.deep.equal(['redis down'])
 		})
 
 		it('SECURITY: a plain Error from the post-commit session step is answered as the fixed 500 and reported to Sentry', async () => {
@@ -392,6 +401,9 @@ for (const c of cases) {
 			expect((c.model.updateOne as sinon.SinonStub).called, 'lastLogin must not be written').to.equal(false)
 			expect(multi.sessionWrites()).to.have.lengthOf(0)
 			expect(ctx.cookies.set.called).to.equal(false)
+			// mark read fail inside the try: plain Error → tryCatchRethrow capture it once
+			await probe.flush()
+			expect(probe.texts()).to.deep.equal(['redis down'])
 		})
 
 		it('SECURITY: an ensure that never answers is cut at 3000 ms: 500, no stats write, no session, no cookie', async () => {
