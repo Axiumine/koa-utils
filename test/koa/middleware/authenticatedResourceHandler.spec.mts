@@ -6,6 +6,7 @@ import * as RedisMod from '../../../dist/dataSources/Redis.mjs'
 import { expectGraphQLErrorAsync } from '../../helpers/assertGraphQLError.mjs'
 import { restoreIntrospectionCode, saveIntrospectionCode } from '../../helpers/introspectionCode.mjs'
 import { restoreNodeEnv, saveNodeEnv } from '../../helpers/nodeEnv.mjs'
+import { expectRedisKeyUnset, unsetRedisKey, useRedisKey } from '../../helpers/redisKeyEnv.mjs'
 
 const VALID_UUID = '11111111-1111-4111-8111-111111111111'
 const USER_ID = '507f1f77bcf86cd799439011'
@@ -19,6 +20,7 @@ function makeCtx(extraHeaders: Record<string, string> = {}) {
 const userOf = (ctx: unknown) => (ctx as { state: { user?: { id: { toHexString(): string }; stamp?: string } } }).state.user
 
 describe('authenticatedResourceHandler', () => {
+	useRedisKey()
 	let savedEnv: string | undefined
 	// mark of the user: default null (no mark yet) → legacy hashes below stay valid. Specs of the stamp rule set their own.
 	let getStub: sinon.SinonStub
@@ -81,6 +83,36 @@ describe('authenticatedResourceHandler', () => {
 		)
 		// malformed token never reach Redis
 		expect(hGetAll.callCount).to.equal(0)
+	})
+
+	it('SECURITY: an unset REDIS_KEY throws the plain error that names the var, before any Redis read, next never called', async () => {
+		// Koa handler answer err.message to the client → text must name var only. No status → 500.
+		unsetRedisKey()
+		const hGetAll = sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ id: USER_ID })
+		const ctx = makeCtx()
+		let nextCalled = false
+		let caught: unknown
+
+		try {
+			await authenticatedResourceHandler()(ctx, async () => void (nextCalled = true))
+		} catch (e) {
+			caught = e
+		}
+
+		expectRedisKeyUnset(caught)
+		expect(hGetAll.called).to.equal(false)
+		expect(getStub.called).to.equal(false)
+		expect(nextCalled).to.equal(false)
+		expect(userOf(ctx)).to.equal(undefined)
+	})
+
+	it('an empty REDIS_KEY is a real value: the session key carries no prefix', async () => {
+		process.env['REDIS_KEY'] = ''
+		const hGetAll = sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ id: USER_ID })
+
+		await authenticatedResourceHandler()(makeCtx(), async () => undefined)
+
+		expect(hGetAll.calledOnceWithExactly(`access:${VALID_UUID}`)).to.equal(true)
 	})
 
 	it('populates ctx.state.user and calls next when valid session found in Redis', async () => {

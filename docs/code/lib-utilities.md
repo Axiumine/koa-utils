@@ -364,7 +364,7 @@ Terms used on this page and in the rest of the docs:
 |legacy session|A session hash with no `stamp` field (written before revocation existed, or by your own code).|
 |revoke|One call of `revokeUserSessions`.|
 
-**Keys.** `<P>` is `process.env.REDIS_KEY`, read at call time. `<id>` is the user `_id` as 24 lower-case hex digits.
+**Keys.** `<P>` is `process.env.REDIS_KEY`, read at call time. An unset variable is a plain `Error` that names it (the call rejects, no command is sent, and a bad `userId` still answers its `TypeError` first); an empty one is no prefix. `<id>` is the user `_id` as 24 lower-case hex digits.
 
 |Key|Type|Value|TTL|
 |---|---|---|---|
@@ -409,7 +409,7 @@ Call it after you write `disabled` or `deleted` on an account, and after any eve
 
 **Returns:** `Promise<void>`.
 
-**Throws:** `TypeError` for any other `userId`, before Redis is called (a typo never revokes nothing silently). It rejects with the node-redis error when Redis refuses or does not answer; the call is idempotent, so retry it.
+**Throws:** `TypeError` for any other `userId`, before Redis is called (a typo never revokes nothing silently), and a plain `Error` that names `REDIS_KEY` when it is unset (also before Redis is called, so no `userStampKey` is built). It rejects with the node-redis error when Redis refuses, or when the command waits in the client queue longer than `REDIS_COMMAND_TIMEOUT`; the call is idempotent, so retry it. A `SETEX` already written to a server that then stops answering is not bounded by the package (the client timeout covers only the wait before the write): the promise stays pending, so wrap the call in a deadline of your own if that matters.
 
 **Notes:** Needs `RedisConnect()` called in the process and the same `REDIS_KEY` and Redis instance as the process that serves the sessions; the package cannot check either. Imports no `mongoose`, and its `.d.mts` names no peer. Loading it loads `redis` (through `dataSources/Redis`). The Redis user needs `SETEX` on `<P>stamp:*`.
 
@@ -430,7 +430,7 @@ For your own login code, which writes its own `access:` and `refresh:` hashes: w
 
 **Returns:** `Promise<string>` — the current mark (a seed, or the revoke mark that is already there).
 
-**Throws:** `TypeError` for an invalid `userId` (before Redis is called), or `TypeError('Redis did not answer the user stamp as a string')` when the third reply is not a string. A refused `MULTI` rejects. It sets no deadline of its own: inside a Mongo transaction wrap it in one (the package logins cut it at 3000 ms, so a hung Redis fails the login before `lastLogin` is written).
+**Throws:** `TypeError` for an invalid `userId` (before Redis is called), or `TypeError('Redis did not answer the user stamp as a string')` when the third reply is not a string; a plain `Error` that names `REDIS_KEY` when it is unset (before Redis is called). A refused `MULTI` rejects. The `exec()` runs under the `REDIS_COMMAND_TIMEOUT` deadline (default 5000 ms, `0` for none), which covers the wait for the reply: when it runs out the call rejects with `Redis did not answer in <n> ms`. Inside a Mongo transaction the package logins add a shorter deadline of 3000 ms, so a hung Redis fails the login before `lastLogin` is written.
 
 **Notes:** Needs `MULTI`, `EXEC`, `SETNX`, `EXPIRE` and `GET` on `<P>stamp:*`. The Redis documentation marks `SETNX` as deprecated (use `SET` with `NX`), but it still works in Redis 8, the server the maintainers test against. It is used because the options of `SET` differ between the versions of the npm package `redis` (node-redis) that the peer range `<7` allows, and `setNX` takes no options.
 
@@ -449,7 +449,7 @@ The current mark of a user, or `null` when none exists. One `GET`, read only. Fo
 
 **Returns:** `Promise<string | null>`.
 
-**Throws:** `TypeError` for an invalid `userId`, before Redis is called.
+**Throws:** `TypeError` for an invalid `userId`, and a plain `Error` that names `REDIS_KEY` when it is unset, both before Redis is called. It rejects with the node-redis error when Redis refuses, or when the `GET` waits in the client queue longer than `REDIS_COMMAND_TIMEOUT`. A `GET` already written to a server that then stops answering is not bounded by the package: the promise stays pending, so a guard of your own that must not hang wraps the call in a deadline of its own.
 
 **Notes:** Read it from the primary: do not set `useReplicas` on a cluster client, or a lagging replica can answer the mark from before a revoke. Needs `GET` on `<P>stamp:*`.
 

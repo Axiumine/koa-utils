@@ -99,7 +99,7 @@ export type IContextLogout = {
 }
 ```
 
-The context shape used by the `logout` mutation / `authenticatedLogoutHandler`. `state.user.refreshToken` is the 90-day refresh token (read from the signed cookie) and `state.user.accessToken` is the optional 90-minute access token (read from the `Authorization` header) — both are plain `string`s here (already resolved to their token values, not the raw cookie/header). `cookies` gives access to clear the `refresh_token` cookie on logout, and `request.header` exposes the common headers merged with Node's `IncomingHttpHeaders`.
+The context shape used by the `logout` mutation / `authenticatedLogoutHandler`. `state.user.refreshToken` is the 90-day refresh token (read from the signed cookie) and `state.user.accessToken` is the optional 90-minute access token (read from the `Authorization` header) — both are plain `string`s here (already resolved to their token values, not the raw cookie/header). `cookies` gives access to expire the refresh cookie on logout (`refresh_token`, or `__Host-refresh_token` and `refresh_token` under `REFRESH_COOKIE_HOST_PREFIX` `migrate` or `true`, through `clearRefreshCookies`), and `request.header` exposes the common headers merged with Node's `IncomingHttpHeaders`.
 
 **Notes:** The `90 days` / `90 min` inline comments document the token lifetimes enforced elsewhere in the package (refresh token TTL and access token TTL respectively) — see `tokens`/`tokenOptions` and the 30–90 min access-token jitter behavior, which this type does not itself implement but whose output it carries. `ISessionApi` and `IStateApi` here are internal, file-local re-declarations (not exported, and distinct from the same-named internal types in `IContextAuthenticatedResource.mts`).
 

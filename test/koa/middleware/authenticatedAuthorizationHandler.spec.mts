@@ -9,6 +9,7 @@ import { restoreIntrospectionCode, saveIntrospectionCode } from '../../helpers/i
 import { dotenvConfigRanOnFreshImport } from '../../helpers/dotenvProbe.mjs'
 import { FAKE_SEED_STAMP, fakeRedisMulti, type IFakeMulti, type TExecHandler } from '../../helpers/fakeRedisMulti.mjs'
 import { restoreNodeEnv, saveNodeEnv } from '../../helpers/nodeEnv.mjs'
+import { expectRedisKeyUnset, unsetRedisKey, useRedisKey } from '../../helpers/redisKeyEnv.mjs'
 import { setRefreshCookieMode } from '../../helpers/refreshCookieEnv.mjs'
 
 // Real Keygrip → valid signed cookies → verifySignedRefreshToken
@@ -33,6 +34,7 @@ const makeCtx = (extraHeaders: Record<string, string> = {}) =>
 const userOf = (ctx: unknown) => (ctx as { state: { user?: { stamp?: string; refreshToken?: string } } }).state.user
 
 describe('authenticatedAuthorizationHandler', () => {
+	useRedisKey()
 	let savedEnv: string | undefined
 	// the ensure goes through redisClient.multi(key): default fake answers a seed mark, so legacy hashes stay valid
 	let multi: IFakeMulti
@@ -209,6 +211,36 @@ describe('authenticatedAuthorizationHandler', () => {
 			if (savedKey === undefined) delete process.env['REDIS_KEY']
 			else process.env['REDIS_KEY'] = savedKey
 		}
+	})
+
+	it('SECURITY: an unset REDIS_KEY throws the plain error that names the var, before any Redis read, next never called', async () => {
+		// Koa handler answer err.message to the client → text must name var only. No status → 500.
+		unsetRedisKey()
+		const hGetAll = sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ id: USER_ID })
+		const ctx = makeCtx()
+		let nextCalled = false
+		let caught: unknown
+
+		try {
+			await authenticatedAuthorizationHandler(keys)(ctx, async () => void (nextCalled = true))
+		} catch (e) {
+			caught = e
+		}
+
+		expectRedisKeyUnset(caught)
+		expect(hGetAll.called).to.equal(false)
+		expect(multi.stub.called).to.equal(false)
+		expect(nextCalled).to.equal(false)
+		expect(userOf(ctx)).to.equal(undefined)
+	})
+
+	it('an empty REDIS_KEY is a real value: the session key carries no prefix', async () => {
+		process.env['REDIS_KEY'] = ''
+		const hGetAll = sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ id: USER_ID })
+
+		await authenticatedAuthorizationHandler(keys)(makeCtx(), async () => undefined)
+
+		expect(hGetAll.calledOnceWithExactly(REDIS_REFRESH_KEY)).to.equal(true)
 	})
 
 	it('loads the dotenv file when the module is evaluated', async () => {

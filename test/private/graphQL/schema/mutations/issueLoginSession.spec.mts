@@ -14,6 +14,7 @@ import sinon from 'sinon'
 
 import { expectGraphQLErrorAsync } from '../../../../helpers/assertGraphQLError.mjs'
 import { fakeRedisMulti, type ISessionWrite } from '../../../../helpers/fakeRedisMulti.mjs'
+import { useRedisKey } from '../../../../helpers/redisKeyEnv.mjs'
 import { setRefreshCookieMode } from '../../../../helpers/refreshCookieEnv.mjs'
 
 // stamp as the login transaction read it, passed through untouched
@@ -29,6 +30,7 @@ function makeCtx() {
 }
 
 describe('issueLoginSession', () => {
+	useRedisKey()
 	afterEach(() => {
 		sinon.restore()
 	})

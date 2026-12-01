@@ -7,6 +7,7 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import sinon from 'sinon'
 import * as RedisMod from '../../../dist/dataSources/Redis.mjs'
+import { REDIS_KEY_UNSET_MESSAGE, unsetRedisKey, useRedisKey } from '../../helpers/redisKeyEnv.mjs'
 import '../../helpers/refreshCookieEnv.mjs'
 
 // Real Koa app + real error handler + real Keygrip → prove Set-Cookie survive error path.
@@ -46,8 +47,30 @@ async function callLogout(headers: Record<string, string>): Promise<TReply> {
 }
 
 describe('authenticatedLogoutHandler — on a real Koa app', () => {
+	useRedisKey()
 	afterEach(() => {
 		sinon.restore()
+	})
+
+	it('SECURITY: an unset REDIS_KEY answers 500 on the wire, the body names the var only, Redis never read', async () => {
+		// Handler error text reach the HTTP client → must not carry any value. Env hold secrets-like vars here to prove it.
+		unsetRedisKey()
+		const secrets = { REDIS_PASSWORD: 'koa-spec-redis-secret', REDIS_URL: 'redis://koa-spec-user:koa-spec-pw@host:6379' }
+		const saved: Record<string, string | undefined> = Object.fromEntries(Object.keys(secrets).map((k) => [k, process.env[k]]))
+		Object.assign(process.env, secrets)
+		const hGet = sinon.stub(RedisMod.redisClient, 'hGet').resolves('507f1f77bcf86cd799439011')
+		try {
+			const reply = await callLogout({ cookie: VALID_COOKIE })
+			expect(reply.status).to.equal(500)
+			expect(reply.text).to.include(REDIS_KEY_UNSET_MESSAGE.slice(0, 40))
+			expect(reply.text).to.not.include('koa-spec')
+			expect(hGet.called).to.equal(false)
+		} finally {
+			for (const [k, value] of Object.entries(saved)) {
+				if (value === undefined) delete process.env[k]
+				else process.env[k] = value
+			}
+		}
 	})
 
 	it('answers 204 with Set-Cookie expiring refresh_token and its .sig when the session is already gone', async () => {

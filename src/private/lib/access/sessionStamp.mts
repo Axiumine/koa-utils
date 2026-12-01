@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 
 import { REFRESH_TOKEN_EXPIRY } from '@lib/tokens.mjs'
+import { redisKeyPrefix } from '@private/lib/redisKeyPrefix.mjs'
 
 /** A user id as the stamp helpers take it: an ObjectId (structurally) or its hexadecimal text. */
 type TStampUserId = string | { toHexString(): string }
@@ -20,9 +21,10 @@ const USER_ID_HEX = /^[0-9a-f]{24}$/
 
 /**
  * The Redis key of the user's mark: `<REDIS_KEY>stamp:<24 lower-case hex digits>`. `REDIS_KEY` is read at call time, as
- * the rest of the package does.
+ * the rest of the package does (`redisKeyPrefix`).
  *
  * @throws TypeError unless `userId` is an ObjectId or 24 hexadecimal digits, so a typo never revokes nothing silently
+ * @throws Error when `REDIS_KEY` is unset, after the check of `userId`
  */
 export function userStampKey(userId: TStampUserId): string {
 	const hex = (typeof userId === 'string' ? userId : userId.toHexString()).toLowerCase()
@@ -30,7 +32,7 @@ export function userStampKey(userId: TStampUserId): string {
 		throw new TypeError('userId must be an ObjectId or a string of 24 hexadecimal digits')
 	}
 
-	return `${process.env['REDIS_KEY']}stamp:${hex}`
+	return `${redisKeyPrefix()}stamp:${hex}`
 }
 
 /**

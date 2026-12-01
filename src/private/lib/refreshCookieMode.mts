@@ -26,7 +26,7 @@ export type TRefreshCookieMode = 'off' | 'migrate' | 'host'
  * An unset, empty or `false` variable is `off`, `migrate` is `migrate` and `true` is `host`.
  *
  * @returns the mode
- * @throws Error that names the variable, when it holds any other value (the comparison is exact: `TRUE` and ` true` are refused)
+ * @throws Error that names the variable and not its value, when it holds any other value (the comparison is exact: `TRUE` and ` true` are refused)
  */
 export function refreshCookieMode(): TRefreshCookieMode {
 	const value = process.env['REFRESH_COOKIE_HOST_PREFIX']
@@ -39,5 +39,5 @@ export function refreshCookieMode(): TRefreshCookieMode {
 	if (value === 'true') {
 		return 'host'
 	}
-	throw new Error(`REFRESH_COOKIE_HOST_PREFIX must be unset, empty, 'false', 'migrate' or 'true', not '${value}'`)
+	throw new Error("REFRESH_COOKIE_HOST_PREFIX must be unset, empty, 'false', 'migrate' or 'true'")
 }

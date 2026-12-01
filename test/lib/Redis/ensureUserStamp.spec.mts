@@ -13,6 +13,7 @@ import { createClient } from 'redis'
 import sinon from 'sinon'
 
 import { FAKE_SEED_STAMP, fakeRedisMulti } from '../../helpers/fakeRedisMulti.mjs'
+import { expectRedisKeyUnset } from '../../helpers/redisKeyEnv.mjs'
 import { envLoadedByImport } from '../../helpers/dotenvProbeS2.mjs'
 import { startFakeRedisServer } from '../../helpers/fakeRedisServer.mjs'
 
@@ -232,6 +233,63 @@ describe('lib/Redis/ensureUserStamp', () => {
 
 				expect(error).to.be.instanceOf(Error)
 			})
+		})
+	})
+
+	describe('deadline of REDIS_COMMAND_TIMEOUT', () => {
+		let saved: string | undefined
+
+		beforeEach(() => {
+			saved = process.env['REDIS_COMMAND_TIMEOUT']
+		})
+
+		afterEach(() => {
+			if (saved === undefined) delete process.env['REDIS_COMMAND_TIMEOUT']
+			else process.env['REDIS_COMMAND_TIMEOUT'] = saved
+		})
+
+		it('rejects when the chain never answers: the refresh guard has no other deadline, node-redis 6.3 put none on a chain', async () => {
+			process.env['REDIS_COMMAND_TIMEOUT'] = '20'
+			fakeRedisMulti(() => new Promise(() => {}))
+
+			const error = await rejectionOf(ensureUserStamp(HEX))
+
+			expect((error as Error).message).to.equal('Redis did not answer in 20 ms')
+		})
+
+		it('gives the mark of a chain that answers in time', async () => {
+			process.env['REDIS_COMMAND_TIMEOUT'] = '2000'
+			fakeRedisMulti()
+
+			expect(await ensureUserStamp(HEX)).to.equal(FAKE_SEED_STAMP)
+		})
+
+		it('0 means no bound: a slow chain is waited for', async () => {
+			process.env['REDIS_COMMAND_TIMEOUT'] = '0'
+			fakeRedisMulti(() => new Promise((resolve) => setTimeout(() => resolve([1, 1, FAKE_SEED_STAMP]), 60)))
+
+			expect(await ensureUserStamp(HEX)).to.equal(FAKE_SEED_STAMP)
+		})
+	})
+
+	describe('REDIS_KEY unset', () => {
+		it('SECURITY: rejects with the plain error that names the var, before the chain is built', async () => {
+			// stamp key built from the prefix → unset must never give 'undefinedstamp:<id>'
+			delete process.env['REDIS_KEY']
+			const multi = fakeRedisMulti()
+
+			const error = await rejectionOf(ensureUserStamp(HEX))
+
+			expectRedisKeyUnset(error)
+			expect(multi.stub.called).to.equal(false)
+		})
+
+		it('a bad user id still answers the TypeError first', async () => {
+			delete process.env['REDIS_KEY']
+
+			const error = await rejectionOf(ensureUserStamp('xyz'))
+
+			expect(error).to.be.instanceOf(TypeError)
 		})
 	})
 })

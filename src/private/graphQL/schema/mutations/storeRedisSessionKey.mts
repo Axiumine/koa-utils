@@ -1,4 +1,5 @@
 import { redisClient } from '@dataSources/Redis.mjs'
+import { withRedisDeadline } from '@private/dataSources/withRedisDeadline.mjs'
 
 /**
  * Writes one session hash and its TTL as a single MULTI/EXEC, so a dropped connection or a killed process
@@ -9,7 +10,10 @@ import { redisClient } from '@dataSources/Redis.mjs'
  * and 6.x included) only numbers are turned into strings and the encoder throws a TypeError for anything else,
  * an ObjectId included. (4.0 and 4.1 called toString() on every value.) These are client versions, not Redis
  * server versions.
+ * The chain runs under the deadline of `REDIS_COMMAND_TIMEOUT` (`withRedisDeadline`), which covers the wait for the reply:
+ * without it a chain waits for as long as Redis is unreachable or silent. On a timeout the promise rejects, and the chain may
+ * still run when the connection comes back, or on the server if it was already written.
  */
 export function storeRedisSessionKey(key: string, data: Record<string, string>, ttlSeconds: number) {
-	return redisClient.multi(key).hSet(key, data).expire(key, ttlSeconds).exec()
+	return withRedisDeadline(redisClient.multi(key).hSet(key, data).expire(key, ttlSeconds).exec())
 }

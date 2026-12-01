@@ -4,6 +4,7 @@ import { isSessionBlocked } from '@lib/isSessionBlocked.mjs'
 import { parseSessionUserId } from '@private/lib/access/parseSessionUserId.mjs'
 import { requireRefreshStamp } from '@private/lib/access/requireRefreshStamp.mjs'
 import { loadEnv } from '@private/lib/loadEnv.mjs'
+import { redisKeyPrefix } from '@private/lib/redisKeyPrefix.mjs'
 import { refreshCookieMode } from '@private/lib/refreshCookieMode.mjs'
 import { verifyIntrospectionCode } from '@private/lib/verifyIntrospectionCode.mjs'
 import { throwForbiddenError } from '@throw/throwForbiddenError.mjs'
@@ -23,7 +24,7 @@ const authorizationHandler = (keys: Keygrip) => async (ctx: IContextRefresh, nex
 
 	// does the key exist in redis? ok, read redis
 	const refreshTokenRedis = verifySignedRefreshToken(ctx, keys)
-	const redSession = await redisClient.hGetAll(`${process.env['REDIS_KEY']}${refreshTokenRedis}`)
+	const redSession = await redisClient.hGetAll(`${redisKeyPrefix()}${refreshTokenRedis}`)
 	if (Object.keys(redSession).length !== 0) {
 		const redData = { ...redSession } // For safety, Redis return an object without the default Object.prototype  in its prototype chain.
 

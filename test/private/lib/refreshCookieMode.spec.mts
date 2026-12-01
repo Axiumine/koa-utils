@@ -46,7 +46,8 @@ describe('private/lib/refreshCookieMode', () => {
 		expect(refreshCookieMode()).to.equal('off')
 	})
 
-	it('throws a plain Error that names the variable and the value for any other text', () => {
+	it('throws a plain Error that names the variable but not the value for any other text', () => {
+		// value may be a secret pasted in the wrong var → never echoed to logs / error handler
 		for (const value of ['1', '0', 'yes', 'on', 'TRUE', 'True', 'FALSE', 'Migrate', ' true', 'true ', 'migrate\n', 'host', '__Host-']) {
 			setRefreshCookieMode(value)
 			let caught: unknown
@@ -58,8 +59,8 @@ describe('private/lib/refreshCookieMode', () => {
 			expect(caught, `value ${JSON.stringify(value)}`).to.be.instanceOf(Error)
 			const message = (caught as Error).message
 			expect((caught as Error).constructor, 'plain Error, not a GraphQLError').to.equal(Error)
-			expect(message).to.include('REFRESH_COOKIE_HOST_PREFIX')
-			expect(message).to.include(`'${value}'`)
+			expect(message).to.equal("REFRESH_COOKIE_HOST_PREFIX must be unset, empty, 'false', 'migrate' or 'true'")
+			expect(message, `value ${JSON.stringify(value)} is not echoed`).to.not.include(`'${value}'`)
 		}
 	})
 })

@@ -7,6 +7,7 @@ import { tryCatchRethrow } from '@lib/tryCatchRethrow.mjs'
 import { readRefreshState } from '@private/graphQL/schema/mutations/readRefreshState.mjs'
 import { storeRedisSessionKey } from '@private/graphQL/schema/mutations/storeRedisSessionKey.mjs'
 import { loadEnv } from '@private/lib/loadEnv.mjs'
+import { redisKeyPrefix } from '@private/lib/redisKeyPrefix.mjs'
 import { refreshCookieMode } from '@private/lib/refreshCookieMode.mjs'
 import * as Sentry from '@private/lib/sentry.mjs'
 import { RefreshType } from '@stypes/RefreshType.mjs'
@@ -71,12 +72,15 @@ export const refresh = {
 		// two new hashes were stored, and the catch below does not tell that error from a Redis failure
 		refreshCookieMode()
 
+		// Same for REDIS_KEY: an unset variable throws here, before the first Redis write and outside the try below
+		const prefix = redisKeyPrefix()
+
 		// generates the 2 new tokens
 		let accessToken = generateAccessToken()
 		const refreshToken = generateRefreshToken()
 		const accTokenExp = accessTokenExpiry()
-		const keyAccess = `${process.env['REDIS_KEY']}access:${accessToken}`
-		const keyRefresh = `${process.env['REDIS_KEY']}refresh:${refreshToken}`
+		const keyAccess = `${prefix}access:${accessToken}`
+		const keyRefresh = `${prefix}refresh:${refreshToken}`
 
 		// Built from a copy: ctx.state.user is left untouched. Redis accepts strings only, so every value but `id` is stringified.
 		// `id` is left out of that and set from `userId`, the 24 lower-case hex digits readRefreshState checked: toString() is never
@@ -101,7 +105,7 @@ export const refresh = {
 
 			// Claims the refresh token used to make this call: only the DEL that removes the key answers 1. Any other reply
 			// means a concurrent refresh or a logout got there first, and this call must not hand out a session.
-			if ((await redisClient.del(`${process.env['REDIS_KEY']}${buildPrefixedRedisKey('refresh:', oldRefresh)}`)) === 1) {
+			if ((await redisClient.del(`${prefix}${buildPrefixedRedisKey('refresh:', oldRefresh)}`)) === 1) {
 				// last step: no failure can follow it, so the client never keeps a cookie for a session that was rolled back
 				setLoginCookies(ctx, refreshToken)
 

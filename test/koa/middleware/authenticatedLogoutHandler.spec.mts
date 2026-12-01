@@ -11,6 +11,7 @@ import { refreshTokenOptions } from '../../../dist/lib/tokenOptions.mjs'
 import { expectGraphQLErrorAsync } from '../../helpers/assertGraphQLError.mjs'
 import { restoreIntrospectionCode, saveIntrospectionCode } from '../../helpers/introspectionCode.mjs'
 import { restoreNodeEnv, saveNodeEnv } from '../../helpers/nodeEnv.mjs'
+import { expectRedisKeyUnset, unsetRedisKey, useRedisKey } from '../../helpers/redisKeyEnv.mjs'
 import { setRefreshCookieMode } from '../../helpers/refreshCookieEnv.mjs'
 
 // Real Keygrip: verifySignedRefreshToken is a non-stubbable ESM export →
@@ -23,6 +24,7 @@ const REDIS_REFRESH_KEY = `refresh:${TOKEN}`
 const ACCESS_UUID = '11111111-1111-4111-8111-111111111111'
 
 describe('authenticatedLogoutHandler', () => {
+	useRedisKey()
 	let savedEnv: string | undefined
 
 	beforeEach(() => {
@@ -333,6 +335,62 @@ describe('authenticatedLogoutHandler', () => {
 			if (savedRedisKey === undefined) delete process.env['REDIS_KEY']
 			else process.env['REDIS_KEY'] = savedRedisKey
 		}
+	})
+
+	it('SECURITY: an unset REDIS_KEY throws the plain error that names the var, before any Redis read, next never called', async () => {
+		// Koa handler answer err.message to the client → text must name var only. No status → 500.
+		unsetRedisKey()
+		const hGet = sinon.stub(RedisMod.redisClient, 'hGet').resolves('uid')
+		const ctx = {
+			request: { header: { cookie: VALID_COOKIE, authorization: `Bearer access:${ACCESS_UUID}` } },
+			state: {}
+		} as never
+		let nextCalled = false
+		let caught: unknown
+
+		try {
+			await authenticatedLogoutHandler(keys)(ctx, async () => void (nextCalled = true))
+		} catch (e) {
+			caught = e
+		}
+
+		expectRedisKeyUnset(caught)
+		expect(hGet.called).to.equal(false)
+		expect(nextCalled).to.equal(false)
+	})
+
+	it('an unset REDIS_KEY does not stop the introspection bypass: no key is built there', async () => {
+		unsetRedisKey()
+		const hGet = sinon.stub(RedisMod.redisClient, 'hGet').resolves('uid')
+		const savedCode = saveIntrospectionCode()
+		process.env['INTROSPECTION_CODE'] = 'icode'
+		try {
+			const ctx = { request: { header: { 'x-introspectioncode': 'icode' } }, state: {} } as never
+			let nextCalled = false
+
+			await authenticatedLogoutHandler(keys)(ctx, async () => void (nextCalled = true))
+
+			expect(nextCalled).to.equal(true)
+			expect(hGet.called).to.equal(false)
+		} finally {
+			restoreIntrospectionCode(savedCode)
+		}
+	})
+
+	it('an empty REDIS_KEY is a real value: both lookups carry no prefix', async () => {
+		process.env['REDIS_KEY'] = ''
+		const hGet = sinon.stub(RedisMod.redisClient, 'hGet').resolves('uid')
+		const ctx = {
+			request: { header: { cookie: VALID_COOKIE, authorization: `Bearer access:${ACCESS_UUID}` } },
+			state: {}
+		} as never
+
+		await authenticatedLogoutHandler(keys)(ctx, async () => undefined)
+
+		expect(hGet.args).to.deep.equal([
+			[REDIS_REFRESH_KEY, 'id'],
+			[`access:${ACCESS_UUID}`, 'id']
+		])
 	})
 
 	it('ignores a different 14-char prefix followed by a valid v4 uuid (startsWith pins the exact prefix)', async () => {

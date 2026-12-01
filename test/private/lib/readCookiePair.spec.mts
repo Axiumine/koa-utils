@@ -7,6 +7,12 @@
 import { carriesHostPair, isCompletePair, readCookiePair, readRefreshCookiePair } from '@private/lib/readCookiePair.mjs'
 import { expect } from 'chai'
 
+// Built from code points: a typed U+00A0 is invisible in the source. Every one of them is stripped by String.prototype.trim().
+const NBSP = String.fromCharCode(0xa0)
+const UNICODE_SPACES = [0xa0, 0x2000, 0x2003, 0x3000, 0xfeff, 0x85, 0x0b, 0x0c, 0x1680, 0x202f, 0x205f].map((code) =>
+	String.fromCharCode(code)
+)
+
 describe('private/lib/readCookiePair', () => {
 	it('reads the value and the signature of one pair, each counted once', () => {
 		expect(readCookiePair('refresh_token=abc; refresh_token.sig=XYZ', 'refresh_token')).to.deep.equal({
@@ -63,6 +69,62 @@ describe('private/lib/readCookiePair', () => {
 			tokenCount: 1,
 			signatureCount: 1
 		})
+	})
+
+	it('strips spaces and tabs around a pair, in any mix, front and back', () => {
+		expect(readCookiePair('\trefresh_token=a\t ; \t refresh_token.sig=b \t', 'refresh_token')).to.deep.equal({
+			token: 'a',
+			signature: 'b',
+			tokenCount: 1,
+			signatureCount: 1
+		})
+		expect(readCookiePair(' \t \trefresh_token=a;refresh_token.sig=b', 'refresh_token').tokenCount).to.equal(1)
+		expect(readCookiePair('refresh_token=a;refresh_token.sig=b\t\t  ', 'refresh_token').signature).to.equal('b')
+	})
+
+	it('a header, or a piece of it, that is only spaces and tabs holds no cookie', () => {
+		// both loops must stop at the ends of the text
+		for (const header of [' ', '\t', ' \t \t', ';', ' ; \t ;', 'refresh_token=a; \t ']) {
+			const pair = readCookiePair(header, 'refresh_token')
+			expect(pair.signatureCount, JSON.stringify(header)).to.equal(0)
+			expect(pair.tokenCount, JSON.stringify(header)).to.equal(header.startsWith('refresh_token') ? 1 : 0)
+		}
+	})
+
+	it('SECURITY: a name that starts with any other white space is another name, so it counts for neither name of the pair', () => {
+		// String.prototype.trim() strip U+00A0 + every Unicode space, Node read header bytes as latin1 → 0xA0 byte + '__Host-refresh_token'
+		// was read as the __Host- cookie, which a browser never treats as __Host- and a sibling subdomain can therefore set
+		for (const name of ['__Host-refresh_token', 'refresh_token']) {
+			for (const space of UNICODE_SPACES) {
+				const label = `${JSON.stringify(space)} before ${name}`
+				expect(readCookiePair(`${space}${name}=a; ${space}${name}.sig=b`, name), label).to.deep.equal({
+					token: undefined,
+					signature: undefined,
+					tokenCount: 0,
+					signatureCount: 0
+				})
+				// behind a real space or tab, and in the middle of a header, the same
+				expect(readCookiePair(`other=1; \t${space}${name}=a; ${space}${name}.sig=b`, name).tokenCount, label).to.equal(0)
+			}
+		}
+	})
+
+	it('a space that is not an ASCII space or tab is no padding of the value either', () => {
+		// trim() also cut the back: a value that end in U+00A0 is another value
+		const [ideographic, emSpace] = [String.fromCharCode(0x3000), String.fromCharCode(0x2003)]
+
+		expect(readCookiePair(`refresh_token=a${NBSP}; refresh_token.sig=b${ideographic}${emSpace}`, 'refresh_token')).to.deep.equal({
+			token: `a${NBSP}`,
+			signature: `b${ideographic}${emSpace}`,
+			tokenCount: 1,
+			signatureCount: 1
+		})
+	})
+
+	it('the real name still counts when a look-alike with a leading U+00A0 sits next to it', () => {
+		const pair = readCookiePair(`${NBSP}__Host-refresh_token=evil; __Host-refresh_token=a; __Host-refresh_token.sig=b`, '__Host-refresh_token')
+
+		expect(pair).to.deep.equal({ token: 'a', signature: 'b', tokenCount: 1, signatureCount: 1 })
 	})
 
 	it('reads the name it is given, and only that pair', () => {
@@ -135,6 +197,17 @@ describe('private/lib/readCookiePair — carriesHostPair', () => {
 	it('is false for no header, and for an empty one', () => {
 		expect(carriesHostPair(undefined)).to.equal(false)
 		expect(carriesHostPair('')).to.equal(false)
+	})
+
+	it('SECURITY: is false for a pair whose names start with U+00A0 or another Unicode space, which a sibling subdomain can set', () => {
+		for (const space of UNICODE_SPACES) {
+			expect(carriesHostPair(`${space}__Host-refresh_token=a; ${space}__Host-refresh_token.sig=b`), JSON.stringify(space)).to.equal(false)
+		}
+		expect(carriesHostPair(`${NBSP}__Host-refresh_token=a; __Host-refresh_token.sig=b`)).to.equal(false)
+	})
+
+	it('is still true behind a space or a tab', () => {
+		expect(carriesHostPair(' __Host-refresh_token=a;\t__Host-refresh_token.sig=b')).to.equal(true)
 	})
 })
 

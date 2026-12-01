@@ -267,6 +267,35 @@ describe('refresh cookie: walk through the modes with a cookie jar', () => {
 			expect((await go(jar, 'migrate', '/login')).status).to.equal(200)
 			await refreshTwiceThenLogout(jar, 'migrate')
 		})
+
+		it('true, off (login, logout), migrate: the __Host- session that off never rotated is read first and refreshes with 200', async () => {
+			// documented case of docs/security.md §8: off logout expire old pair only → __Host- pair + its Redis session survive
+			const jar = createJar('compliant')
+			await go(jar, 'true', '/login')
+			const survivor = jar.get(HOST) as string
+			await go(jar, undefined, '/login')
+			await go(jar, undefined, '/logout')
+			expect(jar.names(), 'off logout left the __Host- pair in the browser').to.deep.equal([HOST, `${HOST}.sig`])
+			expect(store.hashes.has(`walk:refresh:${survivor}`), 'and its session in Redis').to.equal(true)
+
+			expect((await go(jar, 'migrate', '/refresh')).status).to.equal(200)
+			expect(jar.get(HOST), 'the token was rotated').to.not.equal(survivor)
+		})
+
+		it('true, off (login, logout), the Redis session gone (expired), migrate: 498 until a login', async () => {
+			// session gone from Redis (expiry) → surviving __Host- pair is dead, as with a stale pair after a rotation
+			const jar = createJar('compliant')
+			await go(jar, 'true', '/login')
+			const survivor = jar.get(HOST) as string
+			await go(jar, undefined, '/login')
+			await go(jar, undefined, '/logout')
+			store.hashes.delete(`walk:refresh:${survivor}`)
+
+			expect((await go(jar, 'migrate', '/refresh')).status).to.equal(498)
+
+			expect((await go(jar, 'migrate', '/login')).status).to.equal(200)
+			await refreshTwiceThenLogout(jar, 'migrate')
+		})
 	})
 
 	describe('a planted pair', () => {

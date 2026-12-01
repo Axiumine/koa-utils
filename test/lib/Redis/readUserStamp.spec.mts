@@ -13,6 +13,7 @@ import sinon from 'sinon'
 
 import { envLoadedByImport } from '../../helpers/dotenvProbeS2.mjs'
 import { startFakeRedisServer } from '../../helpers/fakeRedisServer.mjs'
+import { expectRedisKeyUnset } from '../../helpers/redisKeyEnv.mjs'
 
 const HEX = '0123456789abcdef01234567'
 const REVOKED = `r${'f'.repeat(32)}`
@@ -39,6 +40,21 @@ describe('lib/Redis/readUserStamp', () => {
 
 		expect(await readUserStamp(HEX)).to.equal(REVOKED)
 		expect(get.calledOnceWithExactly(`app:stamp:${HEX}`)).to.equal(true)
+	})
+
+	it('SECURITY: an unset REDIS_KEY rejects with the plain error that names the var, GET never sent', async () => {
+		delete process.env['REDIS_KEY']
+		const get = sinon.stub(redisClient, 'get').resolves(null as never)
+		let caught: unknown
+
+		try {
+			await readUserStamp(HEX)
+		} catch (e) {
+			caught = e
+		}
+
+		expectRedisKeyUnset(caught)
+		expect(get.called).to.equal(false)
 	})
 
 	it('returns null when there is no mark', async () => {

@@ -17,6 +17,29 @@ export interface ICookiePair {
 	signatureCount: number
 }
 
+const isSpaceOrTab = (character: string): boolean => character === ' ' || character === '\t'
+
+/**
+ * Removes the spaces and tabs around one `name=value` pair, and nothing else. This is the only white space RFC 6265 puts
+ * around a pair. `String.prototype.trim()` is wrong here: it also strips U+00A0 and the other Unicode spaces, and Node decodes
+ * the bytes of a header as latin1, so a cookie named `<0xA0>__Host-refresh_token` (which a browser does not treat as `__Host-`,
+ * and so a sibling subdomain can set) would be read as `__Host-refresh_token`.
+ *
+ * `charAt` answers `''` past either end, so neither loop needs a bound.
+ */
+function stripSpaceAndTab(text: string): string {
+	let start = 0
+	while (isSpaceOrTab(text.charAt(start))) {
+		start++
+	}
+	let end = text.length
+	while (isSpaceOrTab(text.charAt(end - 1))) {
+		end--
+	}
+
+	return text.slice(start, end)
+}
+
 /**
  * Reads one signed cookie, `name` and `<name>.sig`, from the raw `Cookie` header. The one place that reads the refresh cookie
  * pair: `verifySignedRefreshToken` (and so both middleware that use it) refuses a pair that occurs more than once.
@@ -24,7 +47,8 @@ export interface ICookiePair {
  * A cookie is counted by its name, so an empty value (`name=`) counts as present. Only the two names asked for are looked at,
  * each into its own variable: copying every pair into one object under its client-chosen name would let the request pick the
  * property written, `constructor` included. The value is the text between the first `=` and the next `=` or `;`, as the
- * package read it before.
+ * package read it before. Only spaces and tabs are stripped around a pair (`stripSpaceAndTab`): a name that starts with any other
+ * character, U+00A0 or U+FEFF included, is another name and counts for neither of the two.
  *
  * @param header the raw `Cookie` request header
  * @param name the cookie name; its signature cookie is `<name>.sig`
@@ -37,7 +61,7 @@ export function readCookiePair(header: string, name: string): ICookiePair {
 	let tokenCount = 0
 	let signatureCount = 0
 	for (const cookie of header.split(';')) {
-		const [key, value] = cookie.trim().split('=')
+		const [key, value] = stripSpaceAndTab(cookie).split('=')
 		if (key === name) {
 			token = value
 			tokenCount++

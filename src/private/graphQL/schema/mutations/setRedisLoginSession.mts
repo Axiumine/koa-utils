@@ -1,6 +1,7 @@
 import { redisClient } from '@dataSources/Redis.mjs'
 import { REFRESH_TOKEN_EXPIRY } from '@lib/tokens.mjs'
 import { loadEnv } from '@private/lib/loadEnv.mjs'
+import { redisKeyPrefix } from '@private/lib/redisKeyPrefix.mjs'
 import * as Sentry from '@private/lib/sentry.mjs'
 import { throwInternalError } from '@throw/throwInternalError.mjs'
 import { Types } from 'mongoose'
@@ -24,8 +25,10 @@ export async function setRedisLoginSession(
 	const keyDataAccess = { id: id.toString(), stamp }
 	const keyDataRefresh = { ...keyDataAccess, access: accessToken }
 
-	const keyAccess = `${process.env['REDIS_KEY']}access:${accessToken}`
-	const keyRefresh = `${process.env['REDIS_KEY']}refresh:${refreshToken}`
+	// before the try: an unset REDIS_KEY is a mistake of the deployment and reaches the caller as it is
+	const prefix = redisKeyPrefix()
+	const keyAccess = `${prefix}access:${accessToken}`
+	const keyRefresh = `${prefix}refresh:${refreshToken}`
 
 	try {
 		// Store session in Redis: each hash travels with its own TTL

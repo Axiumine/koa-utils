@@ -13,6 +13,7 @@ import sinon from 'sinon'
 
 import { envLoadedByImport } from '../../helpers/dotenvProbeS2.mjs'
 import { startFakeRedisServer } from '../../helpers/fakeRedisServer.mjs'
+import { expectRedisKeyUnset } from '../../helpers/redisKeyEnv.mjs'
 
 const HEX = '0123456789abcdef01234567'
 
@@ -43,6 +44,22 @@ describe('lib/Redis/revokeUserSessions', () => {
 		expect(key).to.equal(`app:stamp:${HEX}`)
 		expect(ttl).to.equal(7862400)
 		expect(value).to.match(/^r[0-9a-f]{32}$/)
+	})
+
+	it('SECURITY: an unset REDIS_KEY rejects with the plain error that names the var, SETEX never sent', async () => {
+		// a revoke written under 'undefinedstamp:<id>' ends nothing the session process reads → loud, not silent
+		delete process.env['REDIS_KEY']
+		const setEx = sinon.stub(redisClient, 'setEx').resolves('OK' as never)
+		let caught: unknown
+
+		try {
+			await revokeUserSessions(HEX)
+		} catch (e) {
+			caught = e
+		}
+
+		expectRedisKeyUnset(caught)
+		expect(setEx.called).to.equal(false)
 	})
 
 	it('resolves with nothing', async () => {

@@ -1,4 +1,5 @@
 import { redisClient } from '@dataSources/Redis.mjs'
+import { withRedisDeadline } from '@private/dataSources/withRedisDeadline.mjs'
 import * as Sentry from '@private/lib/sentry.mjs'
 
 /**
@@ -8,12 +9,16 @@ import * as Sentry from '@private/lib/sentry.mjs'
  * ACL user without MULTI, EXEC or HGET, or a proxy that does not support transactions), the error goes to Sentry
  * and the hash is deleted with a plain DEL, as before the lookup existed. The returned value is then `undefined`,
  * so the access token it named stays valid until its own TTL. A failing plain DEL rejects: the caller decides.
- * The reply is Redis data, not a trusted value: the caller must validate it before using it as a key.
+ * The MULTI runs under the deadline of `REDIS_COMMAND_TIMEOUT` (`withRedisDeadline`): one that times out takes the same road as
+ * a refused one, the plain DEL. A hung Redis can so make this wait up to the deadline plus the plain DEL, which has no bound on
+ * its reply. The reply is Redis data, not a trusted value: the caller must validate it before using it as a key.
  */
 export async function deleteRefreshSession(refreshKey: string): Promise<unknown> {
 	try {
 		// node-redis types a reply as a tagged object, never as `string`, hence the cast: at run time it is the string, or null
-		const [pairedAccess] = (await redisClient.multi(refreshKey).hGet(refreshKey, 'access').del(refreshKey).exec()) as unknown[]
+		const [pairedAccess] = (await withRedisDeadline(
+			redisClient.multi(refreshKey).hGet(refreshKey, 'access').del(refreshKey).exec()
+		)) as unknown[]
 		return pairedAccess
 	} catch (e) {
 		Sentry.captureException(e)

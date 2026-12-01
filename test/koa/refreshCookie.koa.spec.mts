@@ -18,6 +18,8 @@ const HOST = '__Host-refresh_token'
 const OLD = 'refresh_token'
 const EPOCH = 'Thu, 01 Jan 1970 00:00:00 GMT'
 const DAY = 24 * 60 * 60 * 1000
+// built from code point: a typed U+00A0 is invisible in the source
+const NBSP = String.fromCharCode(0xa0)
 
 // expired = `expires` at the epoch. The `.sig` of an expired cookie keeps a value (signature of `<name>=`), only the cookie has none
 const shape = (reply: IReply) =>
@@ -330,6 +332,29 @@ describe('refresh cookie on a real Koa app: Set-Cookie headers per REFRESH_COOKI
 
 				expect(reply.status, mode).to.equal(401)
 			}
+		})
+
+		it('SECURITY: names that start with U+00A0 are no __Host- pair: 499, nothing set, in true and migrate', async () => {
+			// trim() strip U+00A0, Node read header bytes as latin1 → <0xA0>__Host-refresh_token read as __Host- → fixation by sibling subdomain.
+			// fetch send bytes 0x00-0xFF only → U+00A0 only on the wire. U+2000, U+FEFF in unit specs.
+			for (const mode of ['true', 'migrate']) {
+				const { jar } = await loggedIn(mode, 'compliant')
+				const token = jar.get(HOST) as string
+				const hostSig = cookieAppKeys.sign(`${HOST}=${token}`)
+
+				const reply = await app.call('/refresh', `${NBSP}${HOST}=${token}; ${NBSP}${HOST}.sig=${hostSig}`)
+
+				expect(reply.status, mode).to.equal(499)
+				expect(reply.setCookie, mode).to.deep.equal([])
+			}
+		})
+
+		it('a look-alike pair beside the real __Host- pair is ignored: refresh answers 200, no 401 Duplicate', async () => {
+			const { jar } = await loggedIn('true', 'compliant')
+
+			const reply = await app.call('/refresh', `${NBSP}${HOST}=evil; ${NBSP}${HOST}.sig=evil; ${jar.header()}`)
+
+			expect(reply.status).to.equal(200)
 		})
 
 		it('SECURITY: a signature made under the other name is refused: old-name signature on a __Host- cookie', async () => {

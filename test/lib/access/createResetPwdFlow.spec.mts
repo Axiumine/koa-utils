@@ -18,6 +18,7 @@ import { expect } from 'chai'
 import mongoose, { Types } from 'mongoose'
 import sinon from 'sinon'
 
+import { useRedisKey } from '../../helpers/redisKeyEnv.mjs'
 import { STORED_A, TOKEN_A } from '../../helpers/tokenFixtures.mjs'
 
 const EMAIL = 'user@example.com'
@@ -85,6 +86,7 @@ function makeDoc(resetDateReq?: Date) {
 }
 
 describe('createResetPwdFlow', () => {
+	useRedisKey()
 	let sendEmailReset: sinon.SinonStub
 	let sendResetPwdConfirmation: sinon.SinonStub
 

@@ -13,6 +13,7 @@ import { Types } from 'mongoose'
 
 import { expectGraphQLErrorAsync } from '../../../../helpers/assertGraphQLError.mjs'
 import { fakeRedisMulti, type ISessionWrite } from '../../../../helpers/fakeRedisMulti.mjs'
+import { expectRedisKeyUnset, unsetRedisKey, useRedisKey } from '../../../../helpers/redisKeyEnv.mjs'
 
 // NOTE: Sentry.captureException not stubbable (ESM non-writable export). No init → no-op → assert the
 // observable rethrow + Redis cleanup only.
@@ -35,6 +36,7 @@ function tokens(accessToken: string, accTokenExp: number, refreshToken: string, 
 }
 
 describe('setRedisLoginSession', () => {
+	useRedisKey()
 	const savedRedisKey = process.env['REDIS_KEY']
 
 	afterEach(() => {
@@ -209,6 +211,36 @@ describe('setRedisLoginSession', () => {
 		} finally {
 			sentry.restore()
 		}
+	})
+
+	it('SECURITY: an unset REDIS_KEY rejects with the plain error that names the var: nothing written, nothing deleted, no Sentry capture', async () => {
+		// Key built before the try → raw error reach the login resolver. Inside the try → 500 + cleanup + report of a deployment mistake.
+		unsetRedisKey()
+		const multi = fakeRedisMulti()
+		const del = sinon.stub(redisClient, 'del').resolves(1)
+		const sentry = spyOnSentry()
+		let caught: unknown
+		try {
+			await setRedisLoginSession(new Types.ObjectId(), tokens('acc-5', 60, 'ref-5'))
+		} catch (e) {
+			caught = e
+		} finally {
+			sentry.restore()
+		}
+
+		expectRedisKeyUnset(caught)
+		expect(multi.stub.called).to.equal(false)
+		expect(del.called).to.equal(false)
+		expect(sentry.captureException.called).to.equal(false)
+	})
+
+	it('an empty REDIS_KEY is a real value: the keys carry no prefix', async () => {
+		process.env['REDIS_KEY'] = ''
+		const multi = fakeRedisMulti()
+
+		await setRedisLoginSession(new Types.ObjectId(), tokens('acc-6', 60, 'ref-6'))
+
+		expect(multi.sessionWrites().map((w) => w.key)).to.deep.equal(['access:acc-6', 'refresh:ref-6'])
 	})
 
 	it('success: nothing reported to Sentry', async () => {

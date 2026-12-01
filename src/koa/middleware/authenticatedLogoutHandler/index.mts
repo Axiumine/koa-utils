@@ -4,6 +4,7 @@ import { redisClient } from '@dataSources/Redis.mjs'
 import { isValidUuidV4 } from '@lib/isValidUuidV4.mjs'
 import { clearRefreshCookies } from '@private/lib/clearRefreshCookies.mjs'
 import { loadEnv } from '@private/lib/loadEnv.mjs'
+import { redisKeyPrefix } from '@private/lib/redisKeyPrefix.mjs'
 import { refreshCookieMode } from '@private/lib/refreshCookieMode.mjs'
 import { verifyIntrospectionCode } from '@private/lib/verifyIntrospectionCode.mjs'
 import { throwAlreadyDone } from '@throw/throwAlreadyDone.mjs'
@@ -45,7 +46,8 @@ const logoutHandler = (keys: Keygrip) => async (ctx: IContextLogout, next: Next)
 
 	if (!introspection) {
 		const refreshToken = verifySignedRefreshToken(ctx as unknown as IContextRefresh, keys)
-		const redRefreshSession = await redisClient.hGet(`${process.env['REDIS_KEY']}${refreshToken}`, 'id')
+		const prefix = redisKeyPrefix()
+		const redRefreshSession = await redisClient.hGet(`${prefix}${refreshToken}`, 'id')
 		if (redRefreshSession == null) {
 			// The session is gone but the signed httpOnly cookie is still in the browser, and only a Set-Cookie
 			// can remove it: expire it here, because the throw below stops the request before the logout mutation.
@@ -68,7 +70,7 @@ const logoutHandler = (keys: Keygrip) => async (ctx: IContextLogout, next: Next)
 		// rejected: the access token remains optional here.
 		const accessToken = extractBearerAccessToken(authorization)
 		if (accessToken !== '') {
-			const redAccessSession = await redisClient.hGet(`${process.env['REDIS_KEY']}${accessToken}`, 'id') // 'access:' already present
+			const redAccessSession = await redisClient.hGet(`${prefix}${accessToken}`, 'id') // 'access:' already present
 			if (redAccessSession != null) {
 				ctx.state.user.accessToken = accessToken
 			} // else no problem, session could be expired

@@ -190,10 +190,28 @@ export const redisClient: RedisClientType | RedisClusterType
 ```
 
 The shared Redis handle, chosen at module load time based on `REDIS_IS_CLUSTER`:
-- `REDIS_IS_CLUSTER === '1'` → `createCluster({ rootNodes: [...3 nodes...], defaults: { username, password, socket } })`, with root nodes built from `REDIS_DB1_HOST`/`REDIS_DB1_PORT`, `REDIS_DB2_HOST`/`REDIS_DB2_PORT`, `REDIS_DB3_HOST`/`REDIS_DB3_PORT`, and auth from `REDIS_USERNAME` / `REDIS_PASSWORD`.
-- otherwise → `createClient({ url: resolveRedisUrl(process.env.REDIS_URL) })`.
+- `REDIS_IS_CLUSTER === '1'` → `createCluster({ rootNodes: [...3 nodes...], commandOptions: { timeout }, defaults: { username, password, socket, disableOfflineQueue? } })`, with root nodes built from `REDIS_DB1_HOST`/`REDIS_DB1_PORT`, `REDIS_DB2_HOST`/`REDIS_DB2_PORT`, `REDIS_DB3_HOST`/`REDIS_DB3_PORT`, and auth from `REDIS_USERNAME` / `REDIS_PASSWORD`.
+- otherwise → `createClient({ url: resolveRedisUrl(process.env.REDIS_URL), commandOptions: { timeout }, disableOfflineQueue? })`.
 
 Use `RedisConnect` / `RedisDisconnect` to manage its lifecycle.
+
+### Timeouts and the offline queue (12.0.0)
+
+Before 12.0.0 the package set no bound on any wait for Redis: `connect()` waited for ever for a server that never answered. Three variables set bounds; all are optional. Read the second row with care: it does not bound the wait for a reply (see below).
+
+| Variable | Read | Meaning |
+|---|---|---|
+| `REDIS_CONNECT_TIMEOUT` | at each `RedisConnect()` call | Milliseconds `RedisConnect` waits for `connect()`. Unset: `30000`. `0`: wait for ever, as before 12.0.0. Digits only: a value that is empty, signed, fractional, in exponent form, has a space, or is a run of digits too large to be an exact number (above `9007199254740991`) is read as unset and gives `30000`; a value above `2147483647` (the longest delay a Node timer holds) acts as that value. |
+| `REDIS_COMMAND_TIMEOUT` | the client option at module load, the chain deadline at each call | node-redis' `commandOptions.timeout`: the milliseconds a command may wait in the client's queue **before it is written** to the socket. It does not bound the wait for the reply to a command already sent. It is also the whole-wait deadline of the package's three `multi().exec()` chains, which do cover the reply. Unset: `5000`. `0`: no timeout. Same digit rule: a run of digits above `9007199254740991` is read as unset (`5000`), and a value from `2147483648` up to `9007199254740991` is cut to `2147483647`. |
+| `REDIS_OFFLINE_QUEUE` | at module load | Exactly `false` turns the offline queue off (`disableOfflineQueue: true`): a plain command sent while the socket is down fails at once with `ClientOfflineError` instead of waiting for the reconnect. The package's three `multi().exec()` chains are not gated by the option on @redis/client 6.3.x and earlier (read in 6.3.1 and 5.12.4): they wait in the queue and end at the next socket error or at the `REDIS_COMMAND_TIMEOUT` deadline; from 6.4.0 (read in its source) they fail at once too. Any other value, unset included, leaves node-redis' queue on. |
+
+`REDIS_COMMAND_TIMEOUT` is passed as `commandOptions: { timeout }` (to the cluster itself, not to `defaults`). It is node-redis' own option and it bounds one thing: how long a command waits in the client's queue before it is written, during a reconnect or behind other commands. node-redis removes the timer at the moment of the write (`commands-queue.js` of @redis/client 6.3.1 and 6.4.0, and 5.12.4, whose comment reads "The timeout covers only the wait to be sent"; probed on 6.3.1: a `get` sent to a server that answered the handshake and then went silent was still pending after 3 s with the option at 300 ms). The option exists from node-redis 5.6.0 (6.0.0 added the 5000 ms default); 4.x and 5.5.5 and earlier ignore it (not run here). The consequence is that **a plain command already sent to a server that stops answering is not bounded by the package**: the `HGETALL` and `GET` of the guards, `readUserStamp`, and the plain `del` that `logout` falls back to. Only `socket.socketTimeout` would bound them, and the package never sets it: it also closes a connection that is merely idle.
+
+The three `multi().exec()` chains of the package (the write of a session hash and its TTL in `storeRedisSessionKey`, used by every login and by `refresh`; the delete of the refresh session in `logout`, `deleteRefreshSession`; and `ensureUserStamp`) are the exception, and they are bounded as a whole, reply included. node-redis 6.3.x and earlier put no timeout on a chain. From 6.4.0 the client applies its timeout to the chain too, but again only until the first command of the batch is written (the read side is the opt-in `commandOptions.rejectInFlight`, which the package does not set). So the chains run under the same number as a deadline of their own through `withDeadline`, which does cover the reply; where the client's timeout also exists, both fire at about the same time. The deadline cuts the wait, not the command: the command may still run on the server after the caller was told that Redis did not answer (`Redis did not answer in <n> ms`). The package never sets `commandsQueueMaxLength`, `socket.socketTimeout` or a capped reconnect strategy: they change what node-redis does with an outage that the application should see, or end a connection that a slow `MULTI` is still using.
+
+### The key prefix — `REDIS_KEY` (12.0.0, breaking)
+
+Every key of the package starts with `REDIS_KEY`: `access:`, `refresh:` and `stamp:` (every site that builds a key). The variable is read at each call through one private function, never at import, and an unset variable is a plain `Error` that names it (`[Redis] REDIS_KEY is not set. Set it to a key prefix such as "app:" (an empty string means no prefix).`), thrown before a command is built. An empty variable (`REDIS_KEY=`) is a real value: no prefix. Before 12.0.0 an unset variable became the text `undefined` in the key (`undefinedaccess:<uuid>`); a deployment that ran like that holds its sessions under the prefix `undefined`, and setting `REDIS_KEY=undefined` keeps every one of them. `RedisConnect` calls the same function first, so a process without `REDIS_KEY` refuses to start, a consumer that uses `redisClient` only as a cache included: set `REDIS_KEY` to anything, or to an empty string, for it.
 
 ### TLS — the `REDIS_TLS` flag
 
@@ -235,7 +253,7 @@ that type — the handle is imported and its methods are called — so the gener
 published surface: a consumer that writes `const c: RedisClientType<..., 2, ...> = redisClient` would fail to compile,
 and the parameter moves on its own whenever the `redis` major moves, without any source change here.
 
-**Notes:** All Redis key conventions elsewhere in this package assume `redisClient` is connected (e.g. keys prefixed with `${process.env.REDIS_KEY}`, refresh tokens under `${REDIS_KEY}refresh:<uuid>`, access tokens under `${REDIS_KEY}access:<uuid>`, and the per-user session mark under `${REDIS_KEY}stamp:<id>`, see [Lib — Utility Classes](./lib-utilities.md#session-revocation-the-per-user-mark)).
+**Notes:** All Redis key conventions elsewhere in this package assume `redisClient` is connected (e.g. keys prefixed with `${REDIS_KEY}`, which must be set (see above), refresh tokens under `${REDIS_KEY}refresh:<uuid>`, access tokens under `${REDIS_KEY}access:<uuid>`, and the per-user session mark under `${REDIS_KEY}stamp:<id>`, see [Lib — Utility Classes](./lib-utilities.md#session-revocation-the-per-user-mark)).
 
 ## `RedisConnect`
 
@@ -246,11 +264,19 @@ and the parameter moves on its own whenever the `redis` major moves, without any
 export const RedisConnect = async (): Promise<void>
 ```
 
-Attaches an `'error'` listener to `redisClient` (logs `'Redis Client Error'` followed by the cause, and reports it to Sentry via `Sentry.captureException`; the cause is the message of the error, or when that is empty (a connect failure to `localhost` with the port closed is an `AggregateError` with an empty message) the messages of the errors it holds, else its `code`, else its `name`; a value that is not an `Error` logs the fixed text `not an Error`, an unreadable one `unreadable error`, and connection settings are never logged; without `@sentry/node` the console line is the only trace of the cause), then calls `redisClient.connect()`. Call once at boot.
+Checks `REDIS_KEY` first (an unset variable throws the plain `Error` described above, before anything else happens), then attaches an `'error'` listener to `redisClient` and calls `redisClient.connect()`, waiting at most `REDIS_CONNECT_TIMEOUT` milliseconds. Call once at boot.
+
+The listener logs `'Redis Client Error'` followed by the cause for every error, and reports to Sentry (`Sentry.captureException`) only the first error of an outage: node-redis emits `error` on every failed attempt, about one every 2 seconds for as long as Redis is down, and one report per attempt would bury the incident. The outage ends, and the next error is reported again, on `ready` (a single client) or `node-ready` (a cluster, which has no `ready` of its own), or when `RedisConnect` runs again; `connect` and `reconnecting` do not end it, because a wrong password connects on every retry. The cause is the message of the error, or when that is empty (a connect failure to `localhost` with the port closed is an `AggregateError` with an empty message) the messages of the errors it holds, else its `code`, else its `name`; a value that is not an `Error` logs the fixed text `not an Error`, an unreadable one `unreadable error`, and connection settings are never logged; without `@sentry/node` the console line is the only trace of the cause. Registering the listeners is idempotent: they are removed before they are added, so any number of calls leaves one of each, and a listener of your own stays. The call itself is not: a second `RedisConnect` on an open client rejects with node-redis' `Socket already opened`.
 
 **Returns:** `Promise<void>`.
 
-**Notes:** Unlike the MariaDB/PostgreSQL connect helpers, this function does not wrap `redisClient.connect()` in a try/catch — a rejected `connect()` call propagates to the caller unwrapped, it is not converted into a `{ message, shutdown }` object.
+**Throws:**
+- a plain `Error` that names `REDIS_KEY`, when it is unset.
+- `{ message: '[Redis] FAIL: Unable to connect to the database', shutdown: true }`, the same object as the MariaDB connect, when `connect()` did not finish within `REDIS_CONNECT_TIMEOUT` (default 30000 ms). Before it is thrown the timeout is reported to Sentry once (`extra.connectTimeoutMs` holds the wait) and the client is dropped (`destroy()`, or `disconnect()` on a 4.x client; an error of that call is logged and does not replace the object). Handle it as you do the other connect helpers: log and exit. **With a single client this is how every failure to connect ends.** A wrong or missing password, an unreachable host, a DNS or a TLS failure does not make `connect()` reject: node-redis retries the connection for ever with its default reconnect strategy and emits an `error` event on each attempt (probed: a server that answers every handshake with `WRONGPASS` leaves `connect()` pending, with six error events in 3.5 s). The call therefore ends as the shutdown object after the timeout, and the cause is only in the `Redis Client Error` lines and in the first Sentry report, never in the thrown object.
+- What propagates unchanged, because it is not the timeout of this function (which has a fixed message that begins with `[Redis]`): a second call on an open client (`Socket already opened`); a client that was closed meanwhile (node-redis' `ClientClosedError`); on a cluster, a failed discovery of the root nodes, which rejects at once with `All the root nodes are unavailable` (the discovery connections do not retry; read in 6.3.1, no cluster was run here) and `Cluster already open` for a second call.
+- A refused `REDIS_URL` (`REDIS_TLS=true` with the URL unset, unparsable, or with a scheme other than `rediss://`) is not a rejection of this function at all: it throws when `dataSources/Redis` is imported (see the TLS section).
+
+**Notes:** `REDIS_CONNECT_TIMEOUT=0` restores the wait for ever: with it the cases that end as the shutdown object never end, `RedisConnect` stays pending, as before 12.0.0, and the only trace is the error lines. The timeout does not cover a later outage: after a first connection node-redis reconnects by itself, and the commands that wait in the client queue for the socket are bounded by `REDIS_COMMAND_TIMEOUT` (or fail at once with `REDIS_OFFLINE_QUEUE=false`); a command already sent is not (see above).
 
 ## `RedisDisconnect`
 
@@ -261,10 +287,10 @@ Attaches an `'error'` listener to `redisClient` (logs `'Redis Client Error'` fol
 export async function RedisDisconnect(): Promise<void>
 ```
 
-Gracefully closes the `redisClient` connection (`redisClient.close()`). Call during graceful shutdown.
+Gracefully closes the `redisClient` connection with `redisClient.close()`, or with `redisClient.quit()` on a 4.x client, which has no `close` (node-redis 5 and 6 keep `quit` as a deprecated alias). Call during graceful shutdown.
 
 **Returns:** `Promise<void>`.
 
 **Throws:** Re-throws any error other than the specific "already closed" case (see Notes) after logging and reporting it to Sentry via `Sentry.captureException`.
 
-**Notes:** If `redisClient.close()` rejects with an `Error` whose `message === 'The client is closed'`, this is treated as a no-op success — it logs `'[Redis] Client was already closed'` and returns normally instead of throwing, so calling `RedisDisconnect` on an already-closed client is safe.
+**Notes:** Any other error is logged as `'[Redis] Error during disconnection'` followed by its cause (the same text as the `RedisConnect` listener, from `errorMessage`), reported to Sentry and re-thrown. If `redisClient.close()` (or `quit()`) rejects with an `Error` whose `message === 'The client is closed'`, this is treated as a no-op success — it logs `'[Redis] Client was already closed'` and returns normally instead of throwing, so calling `RedisDisconnect` on an already-closed client is safe.

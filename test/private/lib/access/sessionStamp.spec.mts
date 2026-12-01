@@ -7,6 +7,8 @@ import { newStamp, SESSION_STAMP_DEADLINE_MS, STAMP_TTL_SECONDS, userStampKey } 
 import { expect } from 'chai'
 import { Types } from 'mongoose'
 
+import { expectRedisKeyUnset } from '../../../helpers/redisKeyEnv.mjs'
+
 const HEX = '0123456789abcdef01234567'
 
 describe('private/lib/access/sessionStamp', () => {
@@ -35,6 +37,32 @@ describe('private/lib/access/sessionStamp', () => {
 	describe('userStampKey', () => {
 		it('builds <REDIS_KEY>stamp:<hex> from a hex string', () => {
 			expect(userStampKey(HEX)).to.equal(`app:stamp:${HEX}`)
+		})
+
+		it('SECURITY: an unset REDIS_KEY throws the plain error that names the var, never the key "undefinedstamp:<hex>"', () => {
+			// reset process with var unset wrote 'undefinedstamp:<id>' while session process read 'app:stamp:<id>' → revoke did nothing, silent
+			delete process.env['REDIS_KEY']
+			let caught: unknown
+
+			try {
+				userStampKey(HEX)
+			} catch (e) {
+				caught = e
+			}
+
+			expectRedisKeyUnset(caught)
+		})
+
+		it('an empty REDIS_KEY is a real value: the key carries no prefix', () => {
+			process.env['REDIS_KEY'] = ''
+
+			expect(userStampKey(HEX)).to.equal(`stamp:${HEX}`)
+		})
+
+		it('a bad user id answers its TypeError before REDIS_KEY is read', () => {
+			delete process.env['REDIS_KEY']
+
+			expect(() => userStampKey('xyz')).to.throw(TypeError, 'userId must be an ObjectId or a string of 24 hexadecimal digits')
 		})
 
 		it('builds the same key from an ObjectId', () => {

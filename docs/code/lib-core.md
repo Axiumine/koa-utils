@@ -24,7 +24,7 @@ Generates a new access token. Internally calls a private `generateToken()` helpe
 export function generateRefreshToken(): string
 ```
 
-Generates a new refresh token using the same UUID v4 generator as `generateAccessToken`. Call this on successful login; the resulting value is stored in Redis under `${REDIS_KEY}refresh:<uuid>` and set as the signed `refresh_token` cookie via `setLoginCookies`.
+Generates a new refresh token using the same UUID v4 generator as `generateAccessToken`. Call this on successful login; the resulting value is stored in Redis under `${REDIS_KEY}refresh:<uuid>` and set as the signed refresh cookie via `setLoginCookies` (`refresh_token`, or `__Host-refresh_token` under `REFRESH_COOKIE_HOST_PREFIX`).
 
 **Returns:** `string` — a UUID v4 string.
 

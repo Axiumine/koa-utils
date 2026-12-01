@@ -89,4 +89,49 @@ describe('deleteRefreshSession', () => {
 
 		expect((caught as Error | undefined)?.message).to.equal('DEL down')
 	})
+
+	describe('deadline of REDIS_COMMAND_TIMEOUT', () => {
+		let saved: string | undefined
+
+		beforeEach(() => {
+			saved = process.env['REDIS_COMMAND_TIMEOUT']
+			process.env['REDIS_COMMAND_TIMEOUT'] = '20'
+		})
+
+		afterEach(() => {
+			if (saved === undefined) delete process.env['REDIS_COMMAND_TIMEOUT']
+			else process.env['REDIS_COMMAND_TIMEOUT'] = saved
+		})
+
+		it('a MULTI that never answers takes the road of a refused one: Sentry report, then the plain DEL', async () => {
+			// node-redis 6.3 put no timeout on a chain → revocation of the refresh session would hang with it
+			fakeRedisMulti(() => new Promise(() => {}))
+			const del = sinon.stub(redisClient, 'del').resolves(1)
+
+			const paired = await deleteRefreshSession(KEY)
+			await probe.flush()
+
+			expect(paired).to.equal(undefined)
+			expect(del.args).to.deep.equal([[KEY]])
+			expect(probe.texts()).to.deep.equal(['Redis did not answer in 20 ms'])
+		})
+
+		it('gives the paired access token of a chain that answers in time', async () => {
+			process.env['REDIS_COMMAND_TIMEOUT'] = '2000'
+			fakeRedisMulti(() => ['paired-access', 1])
+			const del = sinon.stub(redisClient, 'del').resolves(1)
+
+			expect(await deleteRefreshSession(KEY)).to.equal('paired-access')
+			expect(del.called).to.equal(false)
+		})
+
+		it('0 means no bound: a slow MULTI is waited for, no fallback DEL', async () => {
+			process.env['REDIS_COMMAND_TIMEOUT'] = '0'
+			fakeRedisMulti(() => new Promise((resolve) => setTimeout(() => resolve(['paired-access', 1]), 60)))
+			const del = sinon.stub(redisClient, 'del').resolves(1)
+
+			expect(await deleteRefreshSession(KEY)).to.equal('paired-access')
+			expect(del.called).to.equal(false)
+		})
+	})
 })

@@ -4,7 +4,7 @@ Repo-wide rules in root `CLAUDE.md`. Editing this file → Rule 0 there first (c
 
 ## Tokens, cookies, Redis
 
-- Redis keys: prefix all with `${process.env.REDIS_KEY}`. Refresh → `${REDIS_KEY}refresh:<uuid>`, access → `${REDIS_KEY}access:<uuid>`.
+- Redis keys: prefix all with `redisKeyPrefix()` (`src/private/lib/redisKeyPrefix.mts`), read at call time. Never `process.env['REDIS_KEY']` direct, never `?? ''`: unset must throw a plain `Error` naming the var (it once put `undefined` in every key). Refresh → `${prefix}refresh:<uuid>`, access → `${prefix}access:<uuid>`. `authenticatedLogoutHandler` read it after `verifySignedRefreshToken`.
 - `verifySignedRefreshToken` return `refresh:<uuid>` — `refresh:` prefix already included. Never double-prefix.
 - `verifySignedRefreshToken` read `Cookie` header through `readCookiePair` (`src/private/lib/`), the 1 place that read the pair. More than one cookie of either name of the picked pair (`refresh_token` / `refresh_token.sig`, or `__Host-` pair; empty value counts) → 401 `Duplicate Refresh Cookie`, before the 499 checks and before the signature. Signature checked over `<name>=<token>` with picked pair's own name. Logout handler call same fn → same refusal. Never go back to first-wins or last-wins: a cookie planted by a sibling subdomain would pick the session.
 - Cookie name = `REFRESH_COOKIE_HOST_PREFIX` (unset / empty / `false` off, `migrate`, `true`, else plain `Error` naming var). Names + `refreshCookieMode()` live in `src/private/lib/refreshCookieMode.mts`, nowhere else hard-code a name. `ICookies`, `TCookieRefreshToken`, `IContextLogin` stay type-only (c8 + Stryker exclude them → no runtime code there).

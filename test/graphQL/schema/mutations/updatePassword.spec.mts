@@ -33,6 +33,7 @@ import sinon from 'sinon'
 import mongoose, { Types } from 'mongoose'
 
 import { expectGraphQLErrorAsync } from '../../../helpers/assertGraphQLError.mjs'
+import { useRedisKey } from '../../../helpers/redisKeyEnv.mjs'
 import { STORED_A, TOKEN_A, TOKEN_B } from '../../../helpers/tokenFixtures.mjs'
 
 // ---------------------------------------------------------------------------
@@ -96,6 +97,7 @@ function rawDbDoc(overrides: Partial<{
 // ---------------------------------------------------------------------------
 
 describe('updatePassword — resolve', () => {
+	useRedisKey()
 	let startSessionStub: sinon.SinonStub
 	let findOneStub: sinon.SinonStub
 	let updateOneStub: sinon.SinonStub

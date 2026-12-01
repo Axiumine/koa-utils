@@ -7,7 +7,9 @@ const DIGITS = /^\d+$/
  *
  * It is the opposite of `envInt` on purpose. `envInt` reads leading digits as `parseInt` always did, which suits the
  * settings that were parsed that way before (the `POSTGRESQL_*` numbers, which are `envInt`'s only users). This one is
- * for two settings of `dataSources/MariaDB.mts`, each for its own reason:
+ * for settings where a prefix read would do harm. `REDIS_CONNECT_TIMEOUT` and `REDIS_COMMAND_TIMEOUT` (read through
+ * `redisClientOptions`) are new, so nothing was ever read by prefix there. The two settings of `dataSources/MariaDB.mts`
+ * each have their own reason:
  * - `MARIADB_TIMEOUT` did nothing until now. Read by prefix, `'30s'` or `'1e3'` would become a real timeout of 30 ms or
  *   1 ms and the server would abort every statement, where a malformed value used to be ignored.
  * - `MARIADB_RETRY` was read by prefix before. Read that way, `'1e3'` is `1`, which switches the retry off without a

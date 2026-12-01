@@ -131,6 +131,8 @@ describe('verifySignedRefreshToken', () => {
 		const oldPair = `refresh_token=${token}; refresh_token.sig=${sig}`
 		// pair that a sibling subdomain plants for the parent domain, signed with nothing the server knows
 		const planted = 'refresh_token=planted-1; refresh_token=planted-2; refresh_token.sig=x; refresh_token.sig=y'
+		// built from code points: a typed U+00A0 is invisible in the source. trim() strip each, an RFC 6265 pair is padded by SP + HTAB only
+		const LOOK_ALIKE_SPACES = [0xa0, 0x2000, 0xfeff, 0x3000].map((code) => String.fromCharCode(code))
 
 		const invalid = (cookie: string) =>
 			expectGraphQLError(() => verifySignedRefreshToken(makeCtx(cookie), keys), 401, 'Unauthorized', 'Invalid Refresh Cookie signature')
@@ -205,10 +207,40 @@ describe('verifySignedRefreshToken', () => {
 			it('with no Cookie header it still answers 412', () => {
 				expectGraphQLError(() => verifySignedRefreshToken(makeCtx(), keys), 412, 'Precondition Failed', 'No authorization cookie.')
 			})
+
+			it('SECURITY: a validly signed pair whose names start with U+00A0 or another Unicode space is no __Host- pair: 499, fixation refused', () => {
+				// trim() strip U+00A0; Node read header bytes as latin1 → <0xA0>__Host-refresh_token was read as the __Host- cookie.
+				// Browser does not treat it as __Host- → sibling subdomain can set it, signed with its own session → fixation.
+				for (const space of LOOK_ALIKE_SPACES) {
+					tokenRequired(`${space}__Host-refresh_token=${hostToken}; ${space}__Host-refresh_token.sig=${hostSig}`)
+					tokenRequired(`${space}__Host-refresh_token=${hostToken}; ${space}__Host-refresh_token.sig=${hostSig}; ${oldPair}`)
+				}
+			})
+
+			it('a look-alike pair beside the real __Host- pair counts for nothing: the real one is read, no 401 Duplicate', () => {
+				for (const space of LOOK_ALIKE_SPACES) {
+					const lookAlike = `${space}__Host-refresh_token=evil; ${space}__Host-refresh_token.sig=evil`
+					expect(verifySignedRefreshToken(makeCtx(`${lookAlike}; ${hostPair}`), keys)).to.equal(`refresh:${hostToken}`)
+				}
+			})
+
+			it('a space or a tab before a name is still stripped', () => {
+				expect(verifySignedRefreshToken(makeCtx(` __Host-refresh_token=${hostToken};\t__Host-refresh_token.sig=${hostSig}`), keys)).to.equal(
+					`refresh:${hostToken}`
+				)
+			})
 		})
 
 		describe('migrate', () => {
 			beforeEach(() => setRefreshCookieMode('migrate'))
+
+			it('SECURITY: a look-alike __Host- pair (leading U+00A0 or another Unicode space) is not one: the old pair is read, or 499 without it', () => {
+				for (const space of LOOK_ALIKE_SPACES) {
+					const lookAlike = `${space}__Host-refresh_token=${hostToken}; ${space}__Host-refresh_token.sig=${hostSig}`
+					expect(verifySignedRefreshToken(makeCtx(`${lookAlike}; ${oldPair}`), keys)).to.equal(`refresh:${token}`)
+					tokenRequired(lookAlike)
+				}
+			})
 
 			it('reads the __Host- pair when it is complete, and ignores the old pair beside it', () => {
 				expect(verifySignedRefreshToken(makeCtx(`${oldPair}; ${hostPair}`), keys)).to.equal(`refresh:${hostToken}`)

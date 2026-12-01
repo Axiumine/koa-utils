@@ -19,7 +19,9 @@ import { createClient } from 'redis'
 import { expectGraphQLErrorAsync } from '../../../helpers/assertGraphQLError.mjs'
 import { fakeRedisMulti, type IFakeMulti } from '../../../helpers/fakeRedisMulti.mjs'
 import { startFakeRedisServer } from '../../../helpers/fakeRedisServer.mjs'
+import { expectRedisKeyUnset, unsetRedisKey, useRedisKey } from '../../../helpers/redisKeyEnv.mjs'
 import { setRefreshCookieMode } from '../../../helpers/refreshCookieEnv.mjs'
+import { probeSentry } from '../../../helpers/sentryProbe.mjs'
 
 // ---------------------------------------------------------------------------
 
@@ -58,6 +60,7 @@ function writtenHash(multi: IFakeMulti, name: 'access:' | 'refresh:') {
 // ---------------------------------------------------------------------------
 
 describe('refresh — resolve', () => {
+	useRedisKey()
 	let multi: IFakeMulti
 	let delStub: sinon.SinonStub
 
@@ -201,6 +204,7 @@ describe('refresh — resolve', () => {
 // ---------------------------------------------------------------------------
 
 describe('refresh — session payloads', () => {
+	useRedisKey()
 	let multi: IFakeMulti
 
 	beforeEach(() => {
@@ -328,6 +332,7 @@ describe('refresh — session payloads', () => {
 // ---------------------------------------------------------------------------
 
 describe('refresh — order and cleanup', () => {
+	useRedisKey()
 	let delStub: sinon.SinonStub
 
 	beforeEach(() => {
@@ -458,6 +463,7 @@ describe('refresh — order and cleanup', () => {
 // ---------------------------------------------------------------------------
 
 describe('refresh — precondition: a refresh session was authenticated', () => {
+	useRedisKey()
 	let multi: IFakeMulti
 	let delStub: sinon.SinonStub
 
@@ -599,6 +605,7 @@ describe('refresh — precondition: a refresh session was authenticated', () => 
 // ---------------------------------------------------------------------------
 
 describe('refresh — through a real node-redis client', () => {
+	useRedisKey()
 	afterEach(() => {
 		sinon.restore()
 	})
@@ -634,6 +641,7 @@ describe('refresh — through a real node-redis client', () => {
 // ---------------------------------------------------------------------------
 
 describe('refresh — REFRESH_COOKIE_HOST_PREFIX', () => {
+	useRedisKey()
 	let multi: IFakeMulti
 	let delStub: sinon.SinonStub
 
@@ -712,5 +720,57 @@ describe('refresh — REFRESH_COOKIE_HOST_PREFIX', () => {
 		expect(calls[0]?.[0]).to.equal('__Host-refresh_token')
 		expect(calls[0]?.[1]).to.match(/^[0-9a-f-]{36}$/)
 		expect(calls[1]?.slice(0, 2)).to.deep.equal(['refresh_token', ''])
+	})
+})
+
+// ---------------------------------------------------------------------------
+
+describe('refresh — REDIS_KEY unset', () => {
+	useRedisKey()
+	let multi: IFakeMulti
+	let delStub: sinon.SinonStub
+
+	beforeEach(() => {
+		multi = fakeRedisMulti()
+		delStub = sinon.stub(redisClient, 'del').resolves(1)
+	})
+
+	afterEach(() => {
+		sinon.restore()
+	})
+
+	it('SECURITY: rejects with the plain error that names the var, before the first Redis write, no cookie, no Sentry capture', async () => {
+		// 3 key builds in resolve. Read in the try → catch would roll back + report a deployment mistake as Redis failure.
+		// Before try → raw error reach the app, nothing written, nothing deleted.
+		unsetRedisKey()
+		const ctx = makeCtx()
+
+		let caught: unknown
+		const events = await probeSentry(async () => {
+			try {
+				await refresh.resolve(null, {}, ctx)
+			} catch (e) {
+				caught = e
+			}
+		})
+
+		expectRedisKeyUnset(caught)
+		expect(multi.stub.called, 'no hash written').to.equal(false)
+		expect(delStub.called, 'nothing claimed or rolled back').to.equal(false)
+		expect(ctx.cookies.set.called).to.equal(false)
+		expect(events, 'a deployment mistake is no Redis failure').to.deep.equal([])
+	})
+
+	it('empty REDIS_KEY is a real value: keys carry no prefix', async () => {
+		process.env['REDIS_KEY'] = ''
+		const ctx = makeCtx()
+
+		const result = (await refresh.resolve(null, {}, ctx)) as { status: boolean }
+
+		expect(result.status).to.equal(true)
+		const keys = multi.sessionWrites().map((w) => w.key)
+		expect(keys[0]).to.match(/^access:[0-9a-f-]{36}$/)
+		expect(keys[1]).to.match(/^refresh:[0-9a-f-]{36}$/)
+		expect(delStub.firstCall.args[0]).to.equal('refresh:oldRefreshUUID')
 	})
 })

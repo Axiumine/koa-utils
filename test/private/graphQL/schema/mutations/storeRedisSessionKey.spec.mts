@@ -81,4 +81,45 @@ describe('storeRedisSessionKey', () => {
 			await server.close()
 		}
 	})
+
+	describe('deadline of REDIS_COMMAND_TIMEOUT', () => {
+		let saved: string | undefined
+
+		beforeEach(() => {
+			saved = process.env['REDIS_COMMAND_TIMEOUT']
+		})
+
+		afterEach(() => {
+			if (saved === undefined) delete process.env['REDIS_COMMAND_TIMEOUT']
+			else process.env['REDIS_COMMAND_TIMEOUT'] = saved
+		})
+
+		it('rejects when the chain never answers: node-redis 6.3 put no timeout on a chain, older clients none on any command', async () => {
+			process.env['REDIS_COMMAND_TIMEOUT'] = '20'
+			fakeRedisMulti(() => new Promise(() => {}))
+			let caught: unknown
+
+			try {
+				await storeRedisSessionKey('pfx:access:abc', { id: '1' }, 60)
+			} catch (e) {
+				caught = e
+			}
+
+			expect((caught as Error).message).to.equal('Redis did not answer in 20 ms')
+		})
+
+		it('gives the replies of a chain that answers in time', async () => {
+			process.env['REDIS_COMMAND_TIMEOUT'] = '2000'
+			fakeRedisMulti(() => [1, 1])
+
+			expect(await storeRedisSessionKey('pfx:access:abc', { id: '1' }, 60)).to.deep.equal([1, 1])
+		})
+
+		it('0 means no bound: a slow chain is waited for', async () => {
+			process.env['REDIS_COMMAND_TIMEOUT'] = '0'
+			fakeRedisMulti(() => new Promise((resolve) => setTimeout(() => resolve([1, 1]), 60)))
+
+			expect(await storeRedisSessionKey('pfx:access:abc', { id: '1' }, 60)).to.deep.equal([1, 1])
+		})
+	})
 })

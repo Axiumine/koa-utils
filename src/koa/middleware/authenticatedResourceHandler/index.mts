@@ -5,6 +5,7 @@ import { isValidUuidV4 } from '@lib/isValidUuidV4.mjs'
 import { assertAccessStamp } from '@private/lib/access/assertAccessStamp.mjs'
 import { parseSessionUserId } from '@private/lib/access/parseSessionUserId.mjs'
 import { loadEnv } from '@private/lib/loadEnv.mjs'
+import { redisKeyPrefix } from '@private/lib/redisKeyPrefix.mjs'
 import { verifyIntrospectionCode } from '@private/lib/verifyIntrospectionCode.mjs'
 import { throwAccessTokenExpiredOrDeleted } from '@throw/throwAccessTokenExpiredOrDeleted.mjs'
 import { throwAccessTokenRequired } from '@throw/throwAccessTokenRequired.mjs'
@@ -44,7 +45,7 @@ export const authenticatedResourceHandler = () => async (ctx: IContextAuthentica
 
 	// does the key access:xxx exist in Redis ? read Redis...
 	const redSession = await redisClient.hGetAll(
-		`${process.env['REDIS_KEY']}${key}` // 'access:' present inside key
+		`${redisKeyPrefix()}${key}` // 'access:' present inside key
 	)
 	if (Object.keys(redSession).length !== 0) {
 		const redData = { ...redSession } // For safety, Redis return an object without the default Object.prototype  in its prototype chain.

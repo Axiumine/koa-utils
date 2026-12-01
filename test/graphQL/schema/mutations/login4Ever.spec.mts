@@ -14,6 +14,7 @@ import mongoose, { Types } from 'mongoose'
 
 import { expectGraphQLErrorAsync } from '../../../helpers/assertGraphQLError.mjs'
 import { FAKE_SEED_STAMP, fakeRedisMulti, type IFakeMulti } from '../../../helpers/fakeRedisMulti.mjs'
+import { useRedisKey } from '../../../helpers/redisKeyEnv.mjs'
 import '../../../helpers/refreshCookieEnv.mjs'
 
 // ---------------------------------------------------------------------------
@@ -58,6 +59,7 @@ function fakeUser(overrides: Partial<{ account: object; login: object }> = {}) {
 // ---------------------------------------------------------------------------
 
 describe('login4Ever — resolve (deep stubs)', () => {
+	useRedisKey()
 	let startSessionStub: sinon.SinonStub
 	let findOneStub: sinon.SinonStub
 	let updateOneStub: sinon.SinonStub

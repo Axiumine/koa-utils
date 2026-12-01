@@ -20,6 +20,7 @@ import mongoose, { Types } from 'mongoose'
 
 import { expectGraphQLErrorAsync } from '../../../helpers/assertGraphQLError.mjs'
 import { fakeRedisMulti, type IFakeMulti, type TExecHandler } from '../../../helpers/fakeRedisMulti.mjs'
+import { useRedisKey } from '../../../helpers/redisKeyEnv.mjs'
 import '../../../helpers/refreshCookieEnv.mjs'
 import { ISentryProbe, startSentryProbe } from '../../../helpers/sentryProbeS2.mjs'
 
@@ -99,6 +100,7 @@ const stampsOf = (multi: IFakeMulti) => multi.sessionWrites().map((w) => (w.data
 
 for (const c of cases) {
 	describe(`${c.name} — mutation guards`, () => {
+		useRedisKey()
 		let startSessionStub: sinon.SinonStub
 		let findOneStub: sinon.SinonStub
 		let multi: IFakeMulti

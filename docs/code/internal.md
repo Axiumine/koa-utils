@@ -49,7 +49,7 @@ Turns the value of one connection setting into a whole number: `parseInt(value, 
 export const envDigits = (value: string | undefined): number | undefined
 ```
 
-The strict twin of `envInt`, used for `MARIADB_TIMEOUT` and `MARIADB_RETRY`. Only a string made of decimal digits counts (`'5000'`, `'0'`, `'007'` is `7`); it is turned into a number with `Number`, and kept only when it is a safe integer. Everything else is `undefined`, as if the variable were unset: empty, `'30s'`, `'1e3'`, `'1.5'`, `'-5'`, `'+5'`, `' 5 '`, `'0x10'`, a non-ASCII digit, and a run of digits too large to be exact. It is not `envInt` on purpose: `envInt` reads leading digits as `parseInt` always did, which suits the settings that were parsed that way before. `MARIADB_TIMEOUT` did nothing until it was wired to the server's `max_statement_time`, and read by prefix `'30s'` would become a real 30 ms limit and `'1e3'` a 1 ms one, so the server would abort every statement where a malformed value used to be ignored. `MARIADB_RETRY` is read strictly because a prefix read of `'1e3'` is `1`, which switches the retry off without a word; the caller turns a missing value into the default 5 and caps a large one at 30.
+The strict twin of `envInt`, used for `MARIADB_TIMEOUT`, `MARIADB_RETRY`, `REDIS_CONNECT_TIMEOUT` and `REDIS_COMMAND_TIMEOUT` (the last two through `redisClientOptions`). Only a string made of decimal digits counts (`'5000'`, `'0'`, `'007'` is `7`); it is turned into a number with `Number`, and kept only when it is a safe integer. Everything else is `undefined`, as if the variable were unset: empty, `'30s'`, `'1e3'`, `'1.5'`, `'-5'`, `'+5'`, `' 5 '`, `'0x10'`, a non-ASCII digit, and a run of digits too large to be exact. It is not `envInt` on purpose: `envInt` reads leading digits as `parseInt` always did, which suits the settings that were parsed that way before. `MARIADB_TIMEOUT` did nothing until it was wired to the server's `max_statement_time`, and read by prefix `'30s'` would become a real 30 ms limit and `'1e3'` a 1 ms one, so the server would abort every statement where a malformed value used to be ignored. `MARIADB_RETRY` is read strictly because a prefix read of `'1e3'` is `1`, which switches the retry off without a word; the caller turns a missing value into the default 5 and caps a large one at 30.
 
 | Name | Type | Description |
 |---|---|---|
@@ -180,6 +180,43 @@ With `REDIS_TLS=true` the URL must carry the `rediss:` scheme. Anything else thr
 | `url` is not a string, or is empty | `[Redis] REDIS_TLS is enabled but REDIS_URL is not set — a rediss:// URL is required.` |
 | `new URL(url)` throws | `[Redis] REDIS_TLS is enabled but REDIS_URL is not a valid URL — a rediss:// URL is required.` |
 | protocol is not `rediss:` | `` [Redis] REDIS_TLS is enabled but REDIS_URL uses scheme "<protocol>" — rediss:// required. `` |
+
+### `redisClientOptions`
+
+**Import:** _internal — not exported_ (`src/private/dataSources/redisClientOptions.mts`)
+
+**Signature:**
+```ts
+export const redisConnectTimeout = (): number
+export const redisCommandTimeout = (): number
+export const redisCommandOptions = (): { timeout: number }
+export const redisQueueOptions = (): { disableOfflineQueue?: true }
+```
+
+The settings that `dataSources/Redis.mts` hands to node-redis, and the two timeouts it reads later. `redisConnectTimeout()` is `REDIS_CONNECT_TIMEOUT` through `envDigits`, default `30000`, `0` meaning no wait limit; `redisCommandTimeout()` is `REDIS_COMMAND_TIMEOUT` the same way, default `5000`, `0` meaning none. Both read `process.env` at each call. `redisCommandOptions()` answers `{ timeout }` with the command timeout capped at 2147483647: node-redis arms a timer with it, and a Node.js timer longer than that fires after 1 ms. node-redis arms that timeout when a command is queued and drops it when the command is written (`commands-queue.js` of @redis/client 6.3.1; the option exists from 5.6.0), so it bounds only the wait in the client queue before the write, never the wait for the reply to a command already sent: a plain command to a server that stops answering after the write stays pending, and only `socket.socketTimeout` (never set by the package, it also closes an idle client) would bound it. A `0` is passed on as `0` and not left out: node-redis 6 merges its own 5000 ms default under whatever is given, and only a falsy `timeout` switches that default off; a client without the option (4.x, 5.5 and earlier) ignores it. With `REDIS_OFFLINE_QUEUE=false` a plain command sent while the socket is down fails at once (`ClientOfflineError`); the three `multi().exec()` chains are not gated by the option on @redis/client 6.3.x and earlier, and fail at once from 6.4.0. `redisQueueOptions()` answers `{ disableOfflineQueue: true }` only for the exact text `REDIS_OFFLINE_QUEUE=false`, else `{}` (the key is absent, not `false`, because of `exactOptionalPropertyTypes`). `dataSources/Redis.mts` reads the two option helpers once, at module load; `RedisConnect` reads `redisConnectTimeout()` at each call.
+
+### `withRedisDeadline`
+
+**Import:** _internal — not exported_ (`src/private/dataSources/withRedisDeadline.mts`)
+
+**Signature:**
+```ts
+export const withRedisDeadline = <T,>(work: Promise<T>): Promise<T>
+```
+
+`work` under the `REDIS_COMMAND_TIMEOUT` deadline (read at each call), through `withDeadline`: it rejects with `Error('Redis did not answer in <n> ms')` when the promise has not settled in time, and it is `work` itself when the timeout is `0`. This is the only bound on the wait for a reply that the package sets, and it is why the chains go through it: node-redis 6.3.x and earlier put no timeout on a `multi().exec()` chain at all, and from 6.4.0 the client times a chain too, but only until its first command is written, so both fire at about the same time and the package deadline still runs. The chains are `storeRedisSessionKey`, `deleteRefreshSession` and `ensureUserStamp`. A plain command (the guards' `HGETALL` and `GET`, `readUserStamp`, the plain `del`) is not wrapped. The deadline cuts the wait, not the command, which can still run on the server. A raw `setTimeout` is never used for this.
+
+### `redisShutdown`
+
+**Import:** _internal — not exported_ (`src/private/dataSources/redisShutdown.mts`)
+
+**Signature:**
+```ts
+export const closeRedisClient = (client: IRedisShutdown): Promise<unknown>
+export const destroyRedisClient = async (client: IRedisShutdown): Promise<void>
+```
+
+The two ways to end a node-redis connection, for every major the peer range allows. node-redis 5 and 6 have `close()` (graceful) and `destroy()` (at once) and keep `quit()` and `disconnect()` as deprecated aliases; 4.x has only `quit()` and `disconnect()`. `closeRedisClient` calls `close()` when the client has it, else `quit()`. `destroyRedisClient` calls `destroy()` when the client has it, else `disconnect()`, and catches whatever that throws: it logs `[Redis] Error while dropping the connection` with the cause (`errorMessage`) and returns, so the caller that is already failing keeps its own error. `RedisDisconnect` uses the first, `RedisConnect` the second, after a connect timeout. The specs use fakes shaped like each major; a real 4.x or 5.x client was not run.
 
 ## `email/` — message builders and HTML escaping
 
@@ -791,7 +828,7 @@ export async function setRedisLoginSession(
 ): Promise<void>
 ```
 
-Writes both halves of a login session into Redis. Builds `keyAccess = ${process.env.REDIS_KEY}access:${accessToken}` and `keyRefresh = ${process.env.REDIS_KEY}refresh:${refreshToken}`, then writes `{ id, stamp }` under `keyAccess` with `EXPIRE accTokenExp` (seconds) and `{ id, stamp, access: accessToken }` under `keyRefresh` with `EXPIRE REFRESH_TOKEN_EXPIRY` (imported from `@lib/tokens.mjs`). Each key goes through [`storeRedisSessionKey`](#storeredissessionkey), so its hash and its TTL are one `MULTI`/`EXEC`; the two keys are written in parallel. The `access` field of the refresh hash is the link from a refresh session to the access token issued with it: `logout` reads it to revoke that token, and `refresh` writes it again at each rotation. If any step throws, the original error is reported to Sentry first, then **both** keys are deleted (best effort: a cleanup `del` that fails is ignored and cannot replace the original error) before re-throwing `throwInternalError()`.
+Writes both halves of a login session into Redis. Builds `keyAccess = ${prefix}access:${accessToken}` and `keyRefresh = ${prefix}refresh:${refreshToken}`, where `prefix` is `redisKeyPrefix()` (read before the `try`: an unset `REDIS_KEY` throws a plain `Error` that names it, before any key is built), then writes `{ id, stamp }` under `keyAccess` with `EXPIRE accTokenExp` (seconds) and `{ id, stamp, access: accessToken }` under `keyRefresh` with `EXPIRE REFRESH_TOKEN_EXPIRY` (imported from `@lib/tokens.mjs`). Each key goes through [`storeRedisSessionKey`](#storeredissessionkey), so its hash and its TTL are one `MULTI`/`EXEC`; the two keys are written in parallel. The `access` field of the refresh hash is the link from a refresh session to the access token issued with it: `logout` reads it to revoke that token, and `refresh` writes it again at each rotation. If any step throws, the original error is reported to Sentry first, then **both** keys are deleted (best effort: a cleanup `del` that fails is ignored and cannot replace the original error) before re-throwing `throwInternalError()`.
 
 **Parameters:**
 
@@ -807,7 +844,7 @@ Writes both halves of a login session into Redis. Builds `keyAccess = ${process.
 
 **Throws:** `throwInternalError()` — if either `MULTI`/`EXEC` write fails; both Redis keys are deleted first.
 
-**Notes:** Confirms the `${REDIS_KEY}access:<uuid>` / `${REDIS_KEY}refresh:<uuid>` key convention from `CLAUDE.md`; calls `loadEnv()` at module load (`dotenv.config()` when `dotenv` is installed) to ensure `process.env.REDIS_KEY` is populated.
+**Notes:** Confirms the `${REDIS_KEY}access:<uuid>` / `${REDIS_KEY}refresh:<uuid>` key convention from the agent rule file; calls `loadEnv()` at module load (`dotenv.config()` when `dotenv` is installed) to ensure `process.env.REDIS_KEY` is populated.
 
 ### `storeRedisSessionKey`
 
@@ -818,7 +855,7 @@ Writes both halves of a login session into Redis. Builds `keyAccess = ${process.
 export function storeRedisSessionKey(key: string, data: Record<string, string>, ttlSeconds: number)
 ```
 
-Writes one session hash and its TTL as a single transaction: `redisClient.multi(key).hSet(key, data).expire(key, ttlSeconds).exec()`. A hash can therefore never exist without its expiry: a dropped connection or a killed process between two separate `hSet` and `expire` commands used to leave `access:<uuid>` / `refresh:<uuid>` with no TTL for good, outside `volatile-*` eviction. One call per key, because on a Redis cluster the two session keys sit in different slots and cannot share a transaction; the key is also passed to `multi()` as the routing argument of the cluster client (the single-node client ignores it). Returns the promise of `exec()`, which rejects if the connection fails or any command of the transaction answers an error (node-redis `MultiErrorReply`). **Redis requirement:** the Redis user, and any proxy in front of Redis, must be allowed to run `MULTI` and `EXEC`. Without them `exec()` rejects, so every login (`setRedisLoginSession`) and every `refresh` answers `500`, with no fallback; only `logout` falls back to a plain `DEL` (see [`deleteRefreshSession`](#deleterefreshsession)). Every value of `data` must already be a string: from the npm client package `redis` (node-redis) 4.2 on (5.x and 6.x included) only numbers are stringified and the encoder throws a `TypeError` for anything else, an `ObjectId` included (node-redis 4.0 and 4.1 called `toString()` on every value, so they never failed), so callers convert first (`setRedisLoginSession` does `id.toString()`, `refresh` stringifies every field).
+Writes one session hash and its TTL as a single transaction: `redisClient.multi(key).hSet(key, data).expire(key, ttlSeconds).exec()`, under the `REDIS_COMMAND_TIMEOUT` deadline (`withRedisDeadline`, below): when Redis does not answer in time the promise rejects with `Redis did not answer in <n> ms`. A hash can therefore never exist without its expiry: a dropped connection or a killed process between two separate `hSet` and `expire` commands used to leave `access:<uuid>` / `refresh:<uuid>` with no TTL for good, outside `volatile-*` eviction. One call per key, because on a Redis cluster the two session keys sit in different slots and cannot share a transaction; the key is also passed to `multi()` as the routing argument of the cluster client (the single-node client ignores it). Returns the promise of `exec()`, which rejects if the connection fails or any command of the transaction answers an error (node-redis `MultiErrorReply`). **Redis requirement:** the Redis user, and any proxy in front of Redis, must be allowed to run `MULTI` and `EXEC`. Without them `exec()` rejects, so every login (`setRedisLoginSession`) and every `refresh` answers `500`, with no fallback; only `logout` falls back to a plain `DEL` (see [`deleteRefreshSession`](#deleterefreshsession)). Every value of `data` must already be a string: from the npm client package `redis` (node-redis) 4.2 on (5.x and 6.x included) only numbers are stringified and the encoder throws a `TypeError` for anything else, an `ObjectId` included (node-redis 4.0 and 4.1 called `toString()` on every value, so they never failed), so callers convert first (`setRedisLoginSession` does `id.toString()`, `refresh` stringifies every field).
 
 **Parameters:**
 
@@ -841,7 +878,7 @@ Writes one session hash and its TTL as a single transaction: `redisClient.multi(
 export async function deleteRefreshSession(refreshKey: string): Promise<unknown>
 ```
 
-Deletes a refresh session hash and returns the value of its `access` field, the access token issued with it. One `MULTI`: `redisClient.multi(refreshKey).hGet(refreshKey, 'access').del(refreshKey).exec()`, so the field is read before the hash goes. The access lookup is optional, revoking the refresh session is not: if the `MULTI` is refused (a Redis ACL user that may not run `MULTI`, `EXEC` or `HGET`, or a proxy without transaction support), `exec()` rejects, the error is reported to Sentry and the hash is deleted with a plain `redisClient.del(refreshKey)`, as `logout` did before it read the `access` field. What the server ran before the rejection depends on the refusal: if `HGET` is refused, `EXEC` answers `EXECABORT` and nothing in the transaction runs; if `MULTI` itself is refused, no transaction is open, so the `HGET` and the `DEL` run at once, un-queued, and `EXEC` then fails (the plain `DEL` finds the key already gone). Either way the result is `undefined` (the `HGET` reply, if it ran, is discarded with the rejected `exec()`), so the access token that hash named stays valid until its own TTL. The reply is Redis data, not a trusted value: the caller has to validate it (`logout` accepts a v4 uuid only) before it becomes a key.
+Deletes a refresh session hash and returns the value of its `access` field, the access token issued with it. One `MULTI`: `redisClient.multi(refreshKey).hGet(refreshKey, 'access').del(refreshKey).exec()`, so the field is read before the hash goes. The access lookup is optional, revoking the refresh session is not: if the `MULTI` is refused (a Redis ACL user that may not run `MULTI`, `EXEC` or `HGET`, or a proxy without transaction support), `exec()` rejects, the error is reported to Sentry and the hash is deleted with a plain `redisClient.del(refreshKey)`, as `logout` did before it read the `access` field. What the server ran before the rejection depends on the refusal: if `HGET` is refused, `EXEC` answers `EXECABORT` and nothing in the transaction runs; if `MULTI` itself is refused, no transaction is open, so the `HGET` and the `DEL` run at once, un-queued, and `EXEC` then fails (the plain `DEL` finds the key already gone). Either way the result is `undefined` (the `HGET` reply, if it ran, is discarded with the rejected `exec()`), so the access token that hash named stays valid until its own TTL. The `MULTI` runs under the `REDIS_COMMAND_TIMEOUT` deadline (`withRedisDeadline`): one that does not answer in time takes the same road as a refused one, the plain `del`, so a hung Redis can make this wait up to the deadline plus the plain `del`, which has no bound on its reply (the client's timeout covers only the wait before the write). The reply is Redis data, not a trusted value: the caller has to validate it (`logout` accepts a v4 uuid only) before it becomes a key.
 
 **Parameters:**
 
@@ -851,7 +888,7 @@ Deletes a refresh session hash and returns the value of its `access` field, the 
 
 **Returns:** `Promise<unknown>` — the `access` field (a string, or `null` when the field is absent) when the `MULTI` ran, `undefined` after the fallback.
 
-**Throws:** nothing of its own. It rejects only when the fallback `del` rejects too; `logout` swallows that and reports it to Sentry.
+**Throws:** nothing of its own. It rejects only when the fallback `del` rejects too; `logout` swallows that and reports it to Sentry. It does not read `REDIS_KEY` itself: the caller passes the full key (`logout` reads `REDIS_KEY` before its `try`, so an unset variable never reaches this function).
 
 **Used by:** `logout`.
 
@@ -1235,7 +1272,7 @@ export function userStampKey(userId: string | { toHexString(): string }): string
 export function newStamp(kind: 's' | 'r'): string
 ```
 
-`userStampKey` returns `<REDIS_KEY>stamp:<24 lower-case hex digits>`; `REDIS_KEY` is read at call time. The text is lower-cased first, so `'ABC...'` and the `ObjectId` of the same bytes give one key, and a text that is not 24 hexadecimal digits (23 or 25 digits, a non-hex digit) throws `TypeError('userId must be an ObjectId or a string of 24 hexadecimal digits')`. It does not reuse `parseSessionUserId`, which needs `mongoose`. `newStamp` returns `kind` followed by `randomBytes(16).toString('hex')`: `'s'` for a seed, `'r'` for a revoke mark, always random, never a counter. `STAMP_TTL_SECONDS` is the life of the mark; `SESSION_STAMP_DEADLINE_MS` is the longest a Redis call that runs inside a Mongo transaction, or after a commit, may stay pending.
+`userStampKey` returns `<REDIS_KEY>stamp:<24 lower-case hex digits>`; `REDIS_KEY` is read at call time through `redisKeyPrefix()`, after the id check, and an unset variable throws a plain `Error` that names it (never the key `undefinedstamp:<id>`). The text is lower-cased first, so `'ABC...'` and the `ObjectId` of the same bytes give one key, and a text that is not 24 hexadecimal digits (23 or 25 digits, a non-hex digit) throws `TypeError('userId must be an ObjectId or a string of 24 hexadecimal digits')`. It does not reuse `parseSessionUserId`, which needs `mongoose`. `newStamp` returns `kind` followed by `randomBytes(16).toString('hex')`: `'s'` for a seed, `'r'` for a revoke mark, always random, never a counter. `STAMP_TTL_SECONDS` is the life of the mark; `SESSION_STAMP_DEADLINE_MS` is the longest a Redis call that runs inside a Mongo transaction, or after a commit, may stay pending.
 
 ### `assertAccessStamp`
 
@@ -1314,6 +1351,17 @@ It exists because the constructor is too lenient to take a Redis value as it com
 
 `withDeadline(work, milliseconds, message)` answers what the promise `work` answers, or rejects with `Error(message)` when it has not settled in time; the longest delay is the one a Node.js timer takes (2147483647 ms). It does not stop the work. `files/scanVirus` wraps every call to `clamscan` in it.
 
+## `lib/redisKeyPrefix`
+
+**Import:** _internal — not exported_ (`src/private/lib/redisKeyPrefix.mts`)
+
+**Signature:**
+```ts
+export const redisKeyPrefix = (): string
+```
+
+The one reader of `REDIS_KEY`, the prefix of every key the package builds. It reads `process.env` at each call, never at import, and answers the value as it is: an empty string is a real value (no prefix). An unset variable throws a plain `Error` whose message names the variable and nothing else (`[Redis] REDIS_KEY is not set. Set it to a key prefix such as "app:" (an empty string means no prefix).`), where the old code interpolated the text `undefined` into the key. It is called by `RedisConnect` (first, before a socket opens), `authenticatedResourceHandler`, `authenticatedAuthorizationHandler`, `authenticatedLogoutHandler` (after the cookie is verified), `logout` and `refresh` (before the `try`, so the throw is not swallowed by its `catch`), `setRedisLoginSession` (before the `try`) and `userStampKey` (after the id check). The module imports nothing, so it adds nothing to the runtime reach of any subpath in `peer-reach.json`.
+
 ## `lib/readCookiePair`
 
 **Import:** _internal — not exported_ (`src/private/lib/readCookiePair.mts`)
@@ -1330,7 +1378,7 @@ export interface ICookiePair {
 export function readCookiePair(header: string, name: string): ICookiePair
 ```
 
-The one place that reads the signed refresh cookie from the raw `Cookie` header; `verifySignedRefreshToken` calls it through `readRefreshCookiePair` (below) with the name that `REFRESH_COOKIE_HOST_PREFIX` picks, and both `authenticatedAuthorizationHandler` and `authenticatedLogoutHandler` reach it through that function. It splits the header on `;`, then each pair on `=` (the value is the text up to the next `=`, as the parser read it before), and looks at two names only, `name` and `<name>.sig`, each into its own variable: a cookie named `__proto__` or `constructor` changes nothing, because no object is keyed by a client-chosen name. `token` and `signature` are the last value of each name (`undefined` when absent); `tokenCount` and `signatureCount` count the cookies of each name, counted by name, so an empty value (`name=`) or a name with no `=` counts as present. The function refuses nothing: `verifySignedRefreshToken` answers 401 (`Duplicate Refresh Cookie`) when either count is above 1. Names are case sensitive and matched whole (`refresh_token2` is not `refresh_token`).
+The one place that reads the signed refresh cookie from the raw `Cookie` header; `verifySignedRefreshToken` calls it through `readRefreshCookiePair` (below) with the name that `REFRESH_COOKIE_HOST_PREFIX` picks, and both `authenticatedAuthorizationHandler` and `authenticatedLogoutHandler` reach it through that function. It splits the header on `;`, then each pair on `=` (the value is the text up to the next `=`, as the parser read it before), and looks at two names only, `name` and `<name>.sig`, each into its own variable: a cookie named `__proto__` or `constructor` changes nothing, because no object is keyed by a client-chosen name. `token` and `signature` are the last value of each name (`undefined` when absent); `tokenCount` and `signatureCount` count the cookies of each name, counted by name, so an empty value (`name=`) or a name with no `=` counts as present. The function refuses nothing: `verifySignedRefreshToken` answers 401 (`Duplicate Refresh Cookie`) when either count is above 1. Names are case sensitive and matched whole (`refresh_token2` is not `refresh_token`). Only spaces and tabs are stripped around a pair, as RFC 6265 allows, never `String.prototype.trim()`: that also strips U+00A0 and the other Unicode spaces, and Node decodes the bytes of a header as latin1, so a cookie named `<0xA0>__Host-refresh_token`, which a browser does not treat as `__Host-` and a sibling subdomain can therefore set, would be read as the `__Host-` pair. A name that starts with any other white space is another name and counts for neither of the two.
 
 The same file holds three more functions for the `__Host-` name. `isCompletePair(pair)` is `true` when both counts are above 0 (both names occur; an empty value counts). `carriesHostPair(header)` is `true` when the header, `undefined` for a request with none, holds a complete `__Host-refresh_token` pair: `setLoginCookies` uses it as its proof that this browser and this proxy handle the new name. `readRefreshCookiePair(header, mode)` returns the pair of `readCookiePair` plus the `name` it was read under: mode `off` reads `refresh_token`; `host` reads `__Host-refresh_token` only, whatever else the header holds; `migrate` reads `__Host-refresh_token` when its pair is complete and `refresh_token` otherwise, so a half `__Host-` pair does not hide the old one. The caller refuses a count above 1 of the picked pair and checks the signature over `<name>=<token>`.
 
@@ -1347,7 +1395,7 @@ export type TRefreshCookieMode = 'off' | 'migrate' | 'host'
 export function refreshCookieMode(): TRefreshCookieMode
 ```
 
-The two names of the refresh cookie, and the reader of the switch `REFRESH_COOKIE_HOST_PREFIX`. Every site that names the cookie takes the name from here: `setLoginCookies`, `clearRefreshCookies`, `verifySignedRefreshToken` (through `readCookiePair`), and, as a type, `ICookies` and `TCookieRefreshToken` (which stay type-only files, with no runtime code). `refreshCookieMode()` answers `'off'` for an unset, empty or `false` variable, `'migrate'` for `migrate` and `'host'` for `true`; any other value, compared exactly (`TRUE`, ` true`), throws a plain `Error` that names the variable. It reads `process.env` at each call and keeps nothing: a module-level constant would be frozen by the module cache and read before the importers ran `loadEnv()`. The module imports nothing, `loadEnv` included, so it adds nothing to the runtime reach of any subpath in `peer-reach.json`. It is called when `authenticatedAuthorizationHandler(keys)` and `authenticatedLogoutHandler(keys)` are created (a bad value stops the app at start), and at each use, before anything is written or swallowed: in `verifySignedRefreshToken`, before the `try` of the `logout` mutation (its `catch` ignores errors), and before the first Redis write of `issueLoginSession` and of `refresh`.
+The two names of the refresh cookie, and the reader of the switch `REFRESH_COOKIE_HOST_PREFIX`. Every site that names the cookie takes the name from here: `setLoginCookies`, `clearRefreshCookies`, `verifySignedRefreshToken` (through `readCookiePair`), and, as a type, `ICookies` and `TCookieRefreshToken` (which stay type-only files, with no runtime code). `refreshCookieMode()` answers `'off'` for an unset, empty or `false` variable, `'migrate'` for `migrate` and `'host'` for `true`; any other value, compared exactly (`TRUE`, ` true`), throws a plain `Error` that names the variable and does not carry the value (`REFRESH_COOKIE_HOST_PREFIX must be unset, empty, 'false', 'migrate' or 'true'`). It reads `process.env` at each call and keeps nothing: a module-level constant would be frozen by the module cache and read before the importers ran `loadEnv()`. The module imports nothing, `loadEnv` included, so it adds nothing to the runtime reach of any subpath in `peer-reach.json`. It is called when `authenticatedAuthorizationHandler(keys)` and `authenticatedLogoutHandler(keys)` are created (a bad value stops the app at start), and at each use, before anything is written or swallowed: in `verifySignedRefreshToken`, before the `try` of the `logout` mutation (its `catch` ignores errors), and before the first Redis write of `issueLoginSession` and of `refresh`.
 
 ## `lib/clearRefreshCookies`
 

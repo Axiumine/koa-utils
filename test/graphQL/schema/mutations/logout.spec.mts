@@ -14,7 +14,9 @@ import { createClient } from 'redis'
 
 import { fakeRedisMulti, type IFakeMulti } from '../../../helpers/fakeRedisMulti.mjs'
 import { type IFakeRedisOptions, startFakeRedisServer } from '../../../helpers/fakeRedisServer.mjs'
+import { expectRedisKeyUnset, unsetRedisKey, useRedisKey } from '../../../helpers/redisKeyEnv.mjs'
 import { setRefreshCookieMode } from '../../../helpers/refreshCookieEnv.mjs'
+import { probeSentry } from '../../../helpers/sentryProbe.mjs'
 import { type ISentryProbe, startSentryProbe } from '../../../helpers/sentryProbeS2.mjs'
 
 // ---------------------------------------------------------------------------
@@ -43,6 +45,7 @@ const deleted = (delStub: sinon.SinonStub) => delStub.getCalls().map((c) => c.ar
 // ---------------------------------------------------------------------------
 
 describe('logout — resolve', () => {
+	useRedisKey()
 	let delStub: sinon.SinonStub
 	let multi: IFakeMulti
 
@@ -160,6 +163,7 @@ describe('logout — resolve', () => {
 // ---------------------------------------------------------------------------
 
 describe('logout — MULTI refused as a whole', () => {
+	useRedisKey()
 	let delStub: sinon.SinonStub
 	let probe: ISentryProbe
 
@@ -228,6 +232,7 @@ describe('logout — MULTI refused as a whole', () => {
 // ---------------------------------------------------------------------------
 
 describe('logout — cookie first', () => {
+	useRedisKey()
 	afterEach(() => {
 		sinon.restore()
 	})
@@ -264,6 +269,7 @@ describe('logout — cookie first', () => {
 // ---------------------------------------------------------------------------
 
 describe('logout — REFRESH_COOKIE_HOST_PREFIX', () => {
+	useRedisKey()
 	afterEach(() => {
 		sinon.restore()
 	})
@@ -321,6 +327,7 @@ describe('logout — REFRESH_COOKIE_HOST_PREFIX', () => {
 // ---------------------------------------------------------------------------
 
 describe('logout — access token paired with the refresh session', () => {
+	useRedisKey()
 	let delStub: sinon.SinonStub
 
 	beforeEach(() => {
@@ -400,6 +407,7 @@ describe('logout — access token paired with the refresh session', () => {
 // ---------------------------------------------------------------------------
 
 describe('logout — through a real node-redis client', () => {
+	useRedisKey()
 	afterEach(() => {
 		sinon.restore()
 	})
@@ -460,5 +468,65 @@ describe('logout — through a real node-redis client', () => {
 		const dels = all.filter((c) => c[0] === 'DEL')
 		expect(dels.every((c) => c[1]?.endsWith('refresh:rrr'))).to.equal(true)
 		expect(all.some((c) => c[1]?.endsWith(`access:${PAIRED}`))).to.equal(false)
+	})
+})
+
+// ---------------------------------------------------------------------------
+
+describe('logout — REDIS_KEY unset', () => {
+	useRedisKey()
+	let delStub: sinon.SinonStub
+	let multi: IFakeMulti
+
+	beforeEach(() => {
+		multi = fakeRedisMulti()
+		delStub = sinon.stub(redisClient, 'del').resolves(1)
+	})
+
+	afterEach(() => {
+		sinon.restore()
+	})
+
+	it('SECURITY: rejects with the plain error that names the var, never answers true with the session alive', async () => {
+		// key built inside the try → catch swallow it → answer true, cookie cleared, refresh hash untouched. Read before try → error reach the app.
+		unsetRedisKey()
+		const ctx = makeCtx('myRefreshToken', 'accessTok')
+
+		let answer: unknown
+		let caught: unknown
+		const events = await probeSentry(async () => {
+			try {
+				answer = await logout.resolve(null, {}, ctx)
+			} catch (e) {
+				caught = e
+			}
+		})
+
+		expect(answer, 'no answer true').to.equal(undefined)
+		expectRedisKeyUnset(caught)
+		expect(multi.stub.called, 'refresh hash untouched').to.equal(false)
+		expect(delStub.called, 'no key deleted').to.equal(false)
+		expect(ctx.cookies.set.called, 'cookie left alone: the call failed, nothing half done').to.equal(false)
+		expect(events, 'a deployment mistake is no Redis failure').to.deep.equal([])
+	})
+
+	it('empty REDIS_KEY is a real value: the keys carry no prefix', async () => {
+		process.env['REDIS_KEY'] = ''
+
+		const result = await logout.resolve(null, {}, makeCtx('refresh:myRefreshToken', 'access:accessTok'))
+
+		expect(result).to.equal(true)
+		expect(multi.execs[0]?.[1]?.args[0]).to.equal('refresh:myRefreshToken')
+		expect(deleted(delStub)).to.deep.equal(['access:accessTok'])
+	})
+
+	it('the key of the access token that the refresh hash names carries the prefix too', async () => {
+		multi.stub.restore()
+		fakeRedisMulti(() => [PAIRED, 1])
+		process.env['REDIS_KEY'] = 'pfx:'
+
+		await logout.resolve(null, {}, makeCtx('refresh:myRefreshToken'))
+
+		expect(deleted(delStub)).to.deep.equal([`pfx:access:${PAIRED}`])
 	})
 })

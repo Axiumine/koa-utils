@@ -14,7 +14,10 @@ loadEnv()
  *
  * @param userId the user `_id`, an ObjectId or 24 hexadecimal digits (any case)
  * @throws TypeError for any other `userId`, before Redis is called
- * @throws the node-redis error when Redis rejects the command; the call is idempotent, so retry it
+ * @throws Error naming `REDIS_KEY` when it is unset, before Redis is called
+ * @throws the node-redis error when Redis rejects the command, or when it waits in the client queue longer than
+ * `REDIS_COMMAND_TIMEOUT`; the call is idempotent, so retry it. A `SETEX` already written to a server that then stops
+ * answering is not bounded by the package: the call stays pending (wrap it in your own deadline if that matters)
  */
 export async function revokeUserSessions(userId: string | { toHexString(): string }): Promise<void> {
 	await redisClient.setEx(userStampKey(userId), STAMP_TTL_SECONDS, newStamp('r'))
