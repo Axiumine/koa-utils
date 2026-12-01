@@ -19,7 +19,7 @@ const BYTES_PER_VALUE = 256
 // What nothing can raise: the sum above grows with the size of the file, and a hostile file chooses its size, so padding it
 // with random bytes would raise the sum up to gigabytes. The ceiling bounds the memory of the module only, not what else a
 // thread holds (the file, copied into the worker and out of the module; a string read out of the module). Measured
-// (`docs/code/files.md`), one thread took at most 1.1 GiB of the memory of the process, 50 MB of it the process itself, with
+// (`docs/code/files.md`), one thread took at most 1.03 GiB of the memory of the process, 50 MB of it the process itself, with
 // a plain file of 105.5 MB, which passes; a hostile file took at most 0.85 GB, refused or not. A file that the limits of
 // objects and values let in, and that still needs more than the ceiling, is refused for its memory, whatever it holds: a plain
 // file of one page and one stream passes at 105.5 MB and is refused at 106.0 MB. The ceiling is applied at the first growth

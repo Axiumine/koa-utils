@@ -15,7 +15,7 @@ import { IStoreFile, UPLOAD_TEMP_DIRECTORY_URL } from './fileConst.mjs'
 
 // Simulating __dirname using process.cwd()
 // const __dirname = process.cwd()
-const MAX_FILE_SIZE = 5 * 1024 * 1024 // 5MB size limit
+const MAX_FILE_SIZE = 5 * 1024 * 1024 // 5 MiB size limit
 
 /* eslint-disable sonarjs/no-redundant-optional -- under exactOptionalPropertyTypes `?: T` rejects an explicit `undefined`, so `| undefined` is what lets a caller pass `{ dir: maybeDir }` */
 export interface IStoreUploadOptions {

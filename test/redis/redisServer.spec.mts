@@ -387,8 +387,8 @@ describe('redis real server', function () {
 			expect(await clients.admin.hGetAll(accessKey(accessToken))).to.deep.equal({ id: hexOf(userId), stamp })
 			expect(await clients.admin.hGetAll(refreshKey(refreshToken))).to.deep.equal({ id: hexOf(userId), access: accessToken, stamp })
 			expect(await clients.admin.type(accessKey(accessToken))).to.equal('hash')
-			// access life = 30 to 90 minutes (accessTokenExpiry)
-			await expectTtl(accessKey(accessToken), 5400, 1790)
+			// access life = 1800 to 5459 s (accessTokenExpiry), max 5459 not 5400: 5400 failed ~1.6% of runs
+			await expectTtl(accessKey(accessToken), 5459, 1790)
 			await expectTtl(refreshKey(refreshToken), REFRESH_TOKEN_EXPIRY)
 			await expectTtl(userStampKey(userId), STAMP_TTL_SECONDS)
 			expect(ctx.cookies.set.calledOnce).to.equal(true)

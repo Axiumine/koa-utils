@@ -63,7 +63,7 @@ flowchart LR
 
 **Password reset.** `resetPwd` mints a random token, mails it and stores only its digest (`tokenDigest`) in `account.resetHash`; `updatePassword` accepts it only within its window and only if the digest of the submitted token matches. It never reads or writes the email-verification hash. A committed reset ends every session of the account: the last step of the transaction writes a new mark for the user (a failure aborts the reset), and a second write follows the commit, before the confirmation mail (a failure goes to Sentry only).
 
-**Upload.** The stream is capped (5 MB by default), written to a temp file, checked by extension and by magic number, scanned by ClamAV and, for images, re-encoded with sharp without metadata. `uploadTempImage` and `uploadTempPdf` reject a file that fails a step, one the scan could not check included, and delete it. A PDF is re-encoded only when asked (`uploadTempPdf(pdf, { reEncode })`): MuPDF writes it again, in a worker thread, without its scripts and actions (addresses of the web and mail stay by default, see `linkSchemes`), and a file that would cost too much is refused ([security.md](security.md) L13).
+**Upload.** The stream is capped (5 MiB by default), written to a temp file, checked by extension and by magic number, scanned by ClamAV and, for images, re-encoded with sharp without metadata. `uploadTempImage` and `uploadTempPdf` reject a file that fails a step, one the scan could not check included, and delete it. A PDF is re-encoded only when asked (`uploadTempPdf(pdf, { reEncode })`): MuPDF writes it again, in a worker thread, without its scripts and actions (addresses of the web and mail stay by default, see `linkSchemes`), and a file that would cost too much is refused ([security.md](security.md) L13).
 
 **Direct upload to object storage.** The server signs a `PUT` URL with the content type and length (`presignPutUrl`), the browser uploads to the bucket, and a worker of the consumer downloads the object under a size limit (`getObjectToFile`), checks it and stores the result under another key (`putObject`).
 
@@ -74,7 +74,7 @@ A session is two Redis hashes plus the user's mark. `<P>` is `REDIS_KEY`, read a
 |Key|Type|Value|TTL|
 |---|---|---|---|
 |`<P>stamp:<id>`|string|the mark: `s` (a seed) or `r` (a revoke mark) plus 32 random hex digits|7862400 s (91 days)|
-|`<P>access:<uuid>`|hash|`id`, `stamp`, and any field you add|30 to 90 minutes|
+|`<P>access:<uuid>`|hash|`id`, `stamp`, and any field you add|1800 to 5459 seconds|
 |`<P>refresh:<uuid>`|hash|`id`, `access`, `stamp`|90 days|
 
 A session is valid only while its `stamp` equals the mark of its user (`isStampCurrent`). `revokeUserSessions` writes a new random mark in one `SETEX`, which ends every session issued before it, with no index, no scan and no key deleted: the dead hashes expire by their own TTL. A session with no `stamp` field (made before this existed, or by your own code) is valid until the first revoke of its user. A lost mark fails closed for a stamped session. No Redis transaction holds two of these keys, so the design works on a Redis Cluster. The cost is one `GET` per authenticated request, not cached on purpose. The Redis commands each role needs are in [lib-utilities.md](code/lib-utilities.md#redis-commands-and-acl); the limits are in [security.md](security.md).

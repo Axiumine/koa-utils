@@ -95,7 +95,7 @@ environment) securely, here is a bullet list of best practices:
   (`uploadTempImage` always writes, `uploadTempPdf` writes only with `reEncode`, and a PDF stored without it is only read
   and would work with fewer bits, but the mode is refused all the same): any other value is a `TypeError`. A file or link already at the path of the WebP refuses `uploadTempImage` when a
   `tempMode` is set. A mode that `clamd` cannot read makes it refuse **every** upload when it reads
-  the file by path, as it does through a unix socket: `0o600` always, `0o640` when its user is not in the file's group.
+  the file by path, as it does through a unix socket: `0o600` when `clamd` runs as another user than your service, `0o640` when its user is not in the file's group.
   `scanVirus` then ends as `VirusScanError` (`SCAN_FAILED`) for each upload. A `clamd` reached over TCP gets the bytes
   over the connection and does not need to read the file. Try one upload after you set it.
 
@@ -147,7 +147,7 @@ it and returns the uploaded bytes unless `reEncode` is given.
   ask for more memory than a budget that grows with the file (128 MiB, 32 bytes for each byte, 1 KiB for each allowed
   object and 256 bytes for each allowed value: 300 MiB for 31 KB) and is never more than 512 MiB, whatever the file is
   padded with, or needs more than 256 MB of the heap of its thread (a very dense file, millions of values under 5 MiB,
-  is refused for that). Measured (Node 26.13.1), one thread takes up to 1.1 GiB and four at once up to 3.6 GiB, refused
+  is refused for that). Measured (Node 26.13.1), one thread takes up to 1.03 GiB and four at once up to 3.6 GiB, refused
   files included (another series found 4.05 GB for four): budget 4.5 GiB for four, and put a memory limit around the
   process. A file is refused for its memory, whatever it holds, from about 106 MB when it has a few objects, and from some
   60 to 80 MB when it has tens of thousands (10 000 pages of one image: 72.4 MB passes, 78.4 MB is refused; the ceiling is
@@ -176,7 +176,7 @@ and `extras` and unknown extensions carry data nobody checked.
   chunk then at most one BIN chunk, and a size limit (`checkGlbContainer`).
 - **Bound the nesting of the JSON**: arrays and objects nested deeper than 64 levels are refused (`JSON_INVALID`),
   measured on the text before it is parsed. The Khronos validator recurses on nested arrays and overflows its stack,
-  outside any `try`, a few thousand levels down: a chunk of a few kilobytes would end the host process. A number outside
+  outside any `try`, a few thousand levels down: a chunk of 40 kilobytes nested 20 000 deep would end the host process. A number outside
   the range of a double (`1e400`) is refused too, as `JSON_INVALID`: it parses as `Infinity`, which the validator cannot
   read and which ends the process the same way. This covers the whole JSON, `extras` included.
 - **Refuse a size that is not an integer**: every `count`, `byteOffset`, `byteLength` and `byteStride`, and the node,
@@ -213,8 +213,8 @@ and `extras` and unknown extensions carry data nobody checked.
   replaces the stored file. The peers of the sanitiser load in the worker thread at each call: a missing one is an
   `ERR_MODULE_NOT_FOUND` error at the first call, not at import, and the file is deleted then.
 - **Bound the output and the load**: the file that comes in is bounded by `maxBytes` and the sanitised one by
-  `maxOutputBytes` (twice `maxBytes` by default): a small file can give a result many times its size (27 KB gave
-  750 KB in the audit), and over the limit it is refused as `LIMIT_EXCEEDED`. The sanitiser runs in a worker thread with
+  `maxOutputBytes` (twice `maxBytes` by default): a small file can give a result many times its size (a test file of
+  27 KB gave 750 KB), and over the limit it is refused as `LIMIT_EXCEEDED`. The sanitiser runs in a worker thread with
   256 MB of heap and a `timeout` (30 000 ms by default), at most four threads at once, and at most `maxWaiting` (100)
   calls waiting. A file that needs more heap is refused as `OUT_OF_MEMORY` and one that takes longer than `timeout` as
   `TIMEOUT`. **The heap limit of the thread is not a guarantee, and on Node 24 it missed two shapes that 11.0.0
@@ -240,7 +240,7 @@ and `extras` and unknown extensions carry data nobody checked.
   holds its place for up to that long. Pass a lower `timeout` for a source you do not trust, and rate limit your
   uploads: a full line throws the busy error for everybody behind it.
 - **Still scan it**: the sanitiser looks at structure, not at signatures. Run `scanVirus` on the stored file.
-- **Raise the upload cap on purpose**: `storeUploadAsTemp` stops at 5 MB unless you pass a bigger `maxFileSize`.
+- **Raise the upload cap on purpose**: `storeUploadAsTemp` stops at 5 MiB unless you pass a bigger `maxFileSize`.
 
 The pieces are `validateGlbExtension`, `validateMimeTypeGlb`, `checkGlbContainer`, `sanitiseGlb` and `sanitiseGlbFile`, with
 the limits in `GLB_POLICY_DEFAULTS` and the reason codes in `GLB_REJECT_CODES`. Reference: `docs/code/files.md`.

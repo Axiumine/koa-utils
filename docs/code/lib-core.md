@@ -37,9 +37,9 @@ Generates a new refresh token using the same UUID v4 generator as `generateAcces
 export function accessTokenExpiry(): number
 ```
 
-Computes a jittered time-to-live for the access token, in **seconds**. `Math.random()` gives `[0,1)`, scaled by `61` and shifted by `30` minutes, then converted to seconds and floored — i.e. `Math.floor(((Math.random() * 61) + 30) * 60)`, which yields an integer number of seconds uniformly distributed across roughly 30–90 minutes (≈1800–5460 s). The jitter is recomputed on every call (not memoized) and is intended to make token expiry timing non-uniform across sessions. **Do not replace this jitter with a constant value** — it is intentional.
+Computes a jittered time-to-live for the access token, in **seconds**. `Math.random()` gives `[0,1)`, scaled by `61` and shifted by `30` minutes, then converted to seconds and floored — i.e. `Math.floor(((Math.random() * 61) + 30) * 60)`, which yields an integer number of seconds uniformly distributed from 1800 to 5459 (30 minutes to 90 minutes 59 seconds). The jitter is recomputed on every call (not memoized) and is intended to make token expiry timing non-uniform across sessions. **Do not replace this jitter with a constant value** — it is intentional.
 
-**Returns:** `number` — access-token TTL in seconds, ~1800 to ~5460.
+**Returns:** `number` — access-token TTL in seconds, 1800 to 5459.
 
 ## `REFRESH_TOKEN_EXPIRY`
 
@@ -226,7 +226,7 @@ Validates an email's length and characters before further processing. Throws (vi
 export function checkPwdLen(password: string): void
 ```
 
-Validates a password's length before hashing/comparing. Throws if shorter than `MIN_PWD_LENGTH` (10) or longer than `MAX_PWD_LENGTH` (72 — the OWASP-documented bcrypt input limit). Call this at the start of every resolver that accepts a password.
+Validates a password's length before hashing/comparing. Throws if shorter than `MIN_PWD_LENGTH` (10) or longer than `MAX_PWD_LENGTH` (72 — the OWASP-documented bcrypt input limit). The length is `password.length`, that is UTF-16 code units, not characters and not bytes: a character outside the Basic Multilingual Plane, such as an emoji, counts as 2, and bcrypt reads at most 72 bytes (L12 of [security.md](../security.md)). Call this at the start of every resolver that accepts a password.
 
 **Parameters:**
 
@@ -307,7 +307,7 @@ Maximum accepted email length in characters, enforced by `checkEmailLen`.
 export const MIN_PWD_LENGTH = 10
 ```
 
-Minimum accepted password length in characters, enforced by `checkPwdLen`.
+Minimum accepted password length in UTF-16 code units (`String.length`), enforced by `checkPwdLen`.
 
 **Returns:** `number` — `10`.
 
@@ -320,7 +320,7 @@ Minimum accepted password length in characters, enforced by `checkPwdLen`.
 export const MAX_PWD_LENGTH = 72
 ```
 
-Maximum accepted password length in characters, enforced by `checkPwdLen`. Set to 72 per the [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#input-limits-of-bcrypt) input limit for bcrypt.
+Maximum accepted password length in UTF-16 code units (`String.length`, not bytes), enforced by `checkPwdLen`. Set to 72 per the [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#input-limits-of-bcrypt) input limit for bcrypt.
 
 **Returns:** `number` — `72`.
 

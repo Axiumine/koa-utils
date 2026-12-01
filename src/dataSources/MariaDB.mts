@@ -67,7 +67,7 @@ export const sequelize = new Sequelize(
 
 // One constant line, no driver text: the driver message can carry the host and the user name
 const STATEMENT_TIMEOUT_HINT =
-	'[MariaDB] MARIADB_TIMEOUT is set and the server refused SET max_statement_time. It needs MariaDB 10.1.2 or later: unset MARIADB_TIMEOUT for this server.'
+	'[MariaDB] MARIADB_TIMEOUT is set and the server refused SET max_statement_time. The server may not have this variable (MySQL 8.4 has none): unset MARIADB_TIMEOUT for this server.'
 
 // The database name is checked when connecting and not at import, so a module that is only imported (for its types, or
 // beside another database) still loads without MARIADB_DBNAME. The error goes through the catch of MariaDBConnect like a

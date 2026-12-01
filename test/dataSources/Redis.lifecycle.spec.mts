@@ -3,7 +3,7 @@
  *
  * Stubs of Redis.spec.mts never open a socket → the shutdown method of the installed client (`close` / `destroy` on node-redis
  * 5 and 6, `quit` / `disconnect` on 4.x) never run for real there. Here real client talks to the fake server, so the same file
- * run against another major of the npm client package `redis` (12.2, copy of the tree) show whether connect + shutdown work.
+ * run against another major of the npm client package `redis` (copy of the tree) show whether connect + shutdown work.
  */
 import net from 'node:net'
 

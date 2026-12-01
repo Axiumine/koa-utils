@@ -39,7 +39,7 @@ export interface IReEncodePdfOptions {
 }
 /* eslint-enable sonarjs/no-redundant-optional -- end of the exactOptionalPropertyTypes block above */
 
-// A thread running MuPDF takes tens of megabytes for an ordinary file and up to 1.1 GiB for the largest that passes or for a
+// A thread running MuPDF takes tens of megabytes for an ordinary file and up to 1.03 GiB for the largest that passes or for a
 // hostile one, 3.6 GiB for four at once (measured, refused files included: `docs/code/files.md`): further calls wait for
 // their turn
 const inTurn = createLimiter(Math.min(4, availableParallelism()), 'Too many PDF files are waiting to be re-encoded')
@@ -53,7 +53,7 @@ const THREAD_LIMITS = { maxOldGenerationSizeMb: 256 }
  * pages are not turned into images. The new file holds no earlier version, no unused object and no encryption.
  *
  * Each call runs in a worker thread of its own, so the event loop is not blocked and the memory MuPDF takes is released
- * with the thread. A thread costs some tens of milliseconds and megabytes for an ordinary file, and up to 1.1 GiB for a large
+ * with the thread. A thread costs some tens of milliseconds and megabytes for an ordinary file, and up to 1.03 GiB for a large
  * or a hostile one, refused or not (3.6 GiB for four at once, measured: `docs/code/files.md`, which says to budget 4.5 GiB):
  * at most four run at once in a process (one per core on a smaller machine), further calls wait, `maxWaiting` of them at
  * most. A thread that takes longer than `timeout` is ended, and nothing else bounds the time: a small file can use all of

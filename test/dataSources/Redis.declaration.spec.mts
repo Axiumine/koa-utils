@@ -4,7 +4,7 @@
  * Inference gave the 5 type arguments of node-redis 6 (`<{}, {}, {}, 3, {}>`). A 4.x consumer with `skipLibCheck: false` got
  * TS2707 (4.x types take 3), and a 5.x consumer was told RESP 3 while its client speaks RESP 2. Bare `RedisClusterType |
  * RedisClientType` → generics follow the defaults of the major the consumer installed, and on 6.x they are the same as before.
- * Proved in throwaway consumer projects on 4.7.1, 5.12.4, 6.3.1, 6.4.0 (12.2b); this pin keeps the text from drifting back.
+ * Proved in throwaway consumer projects on 4.7.1, 5.12.4, 6.3.1, 6.4.0; this pin keeps the text from drifting back.
  */
 import { readFileSync } from 'node:fs'
 import path from 'node:path'

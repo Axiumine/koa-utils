@@ -54,7 +54,7 @@ const ENV_KEYS = [
 
 // Exact text, no driver text: driver message can carry host + user name.
 const STATEMENT_TIMEOUT_HINT =
-	'[MariaDB] MARIADB_TIMEOUT is set and the server refused SET max_statement_time. It needs MariaDB 10.1.2 or later: unset MARIADB_TIMEOUT for this server.'
+	'[MariaDB] MARIADB_TIMEOUT is set and the server refused SET max_statement_time. The server may not have this variable (MySQL 8.4 has none): unset MARIADB_TIMEOUT for this server.'
 const CONNECT_FAILED = { message: '[MariaDB] FAIL: Unable to connect to the database', shutdown: true }
 const CONNECT_LINE = '[MariaDB] Try connect to database... '
 
@@ -631,11 +631,11 @@ describe('MariaDB', () => {
 			expect(server.queries.filter(isSequelizeTimeZone)).to.have.length(server.connections())
 		})
 
-		// server without the system variable: MySQL, MariaDB before 10.1.2 → ERR 1193 "Unknown system variable"
+		// server without the system variable: MySQL 8.4 → ERR 1193 "Unknown system variable"
 		const REFUSE_SET = { on: /^SET max_statement_time/, message: "Unknown system variable 'max_statement_time'" }
 
 		it('a server that refuses the SET fails the connect: ConnectionError, retried, no unhandled rejection', async () => {
-			// MySQL, MariaDB before 10.1.2 → "Unknown system variable". Driver queryTimeout: SET never awaited → connect OK,
+			// MySQL 8.4 → "Unknown system variable". Driver queryTimeout: SET never awaited → connect OK,
 			// failure surface as unhandled ER_INITIAL_TIMEOUT_ERROR rejection → default Node end the process.
 			const { mod, server } = await boot({ MARIADB_TIMEOUT: '1500', MARIADB_RETRY: '2' }, { fail: REFUSE_SET })
 			const watch = watchUnhandledRejections()

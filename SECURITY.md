@@ -69,7 +69,7 @@ The package ships no runtime `dependencies`; every library it uses is a peer dep
 
 ## Verifying a release
 
-Release tags from `v5.0.0` on are SSH-signed, and the npm tarball of a release can be rebuilt from its tag. Releases published through the GitHub Actions release workflow also carry a build attestation. The steps are in [docs/verify-release.md](docs/verify-release.md).
+Release tags from `v5.0.0` to `v11.0.0` are SSH-signed annotated tags, except `v9.1.0` (a lightweight tag with no signature of a maintainer; its release carries the build attestation), and the npm tarball of a release can be rebuilt from its tag. Releases published through the GitHub Actions release workflow also carry a build attestation. The steps are in [docs/verify-release.md](docs/verify-release.md).
 
 ## Scope
 

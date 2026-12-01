@@ -123,7 +123,7 @@ Documentation is hand-written and is part of the change, not a follow-up. When y
 | A file added, removed or moved under `src/` | `REPO.md` |
 | Public API, install steps, `engines`, usage examples | `README.md` |
 | A user-visible change | Describe it in the pull request; a maintainer writes the `CHANGELOG.md` entry when the version is bumped |
-| `version` in `package.json` (maintainers) | the "Current version" line in `docs/code/README.md`, and on a major bump the supported-versions table in `SECURITY.md` |
+| `version` in `package.json` (maintainers) | the "Current version" line in `docs/code/README.md` and in `REPO.md`, and on a major bump the supported-versions table in `SECURITY.md` |
 | Trust boundaries, crypto, validation, hardening | `docs/security.md` |
 
 A documented snippet that no longer compiles against the real signature is worse than no snippet.

@@ -3,7 +3,7 @@ const INIT_SQL_FAILED = 'ER_INITIAL_SQL_ERROR'
 
 /**
  * `true` when a connect error says the server refused the `SET max_statement_time=...` statement that `MARIADB_TIMEOUT`
- * puts in `initSql`: MySQL, and MariaDB before 10.1.2, answer it with "Unknown system variable".
+ * puts in `initSql`: a server that has no such variable (MySQL 8.4.13 was run) answers it with "Unknown system variable".
  *
  * Two facts of the Sequelize `ConnectionError` are read, and both have to hold. Its `parent` is the driver's fatal
  * error, whose `code` is `ER_INITIAL_SQL_ERROR` for any failed init statement: the code alone would take a refused

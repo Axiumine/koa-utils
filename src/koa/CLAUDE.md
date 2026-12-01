@@ -15,7 +15,7 @@ Repo-wide rules in root `CLAUDE.md`. Editing this file → Rule 0 there first (c
 - Session id (`ctx.state.user.id`): guards set an `ObjectId` from `parseSessionUserId` (hash `id` not 24 hex → 498). `refresh` read it via `readRefreshState`: string or `toHexString()` text, exactly 24 hex, else 499. Lower-cased text goes into both new hashes.
 - `redData?.disabled` / `redData?.deleted` truthy for strings `'true'` **and** `'false'` — Redis store all as string. Storage code set them only when actually blocking. Keep that way.
 - `tokenOptions.secure = false` intentional — TLS terminate at Nginx, `secure` set there. Never change in source.
-- No constant replacing `accessTokenExpiry()` 30–90 min jitter.
+- No constant replacing `accessTokenExpiry()` jitter (1800–5459 s: 30 min to 90 min 59 s).
 
 ## Session mark
 
