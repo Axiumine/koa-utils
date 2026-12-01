@@ -46,7 +46,9 @@ const PEER_SCOPE: Record<string, RegExp> = {
 	// Redis data source, the 5 session mutations, Koa session guards, the 3 stamp helpers. Subpath outside never load it at import.
 	// updatePassword + createResetPwdFlow reach it lazy (call-time import of lib/Redis/revokeUserSessions) → never runtime
 	redis:
-		/^\.\/(dataSources\/Redis|graphQL\/schema\/mutations\/(login4Ever|loginAdmin|loginRememberme|logout|refresh)|koa\/middleware\/|lib\/Redis\/(ensureUserStamp|readUserStamp|revokeUserSessions))/
+		/^\.\/(dataSources\/Redis|graphQL\/schema\/mutations\/(login4Ever|loginAdmin|loginRememberme|logout|refresh)|koa\/middleware\/|lib\/Redis\/(ensureUserStamp|readUserStamp|revokeUserSessions))/,
+	// MariaDB data source only (retry filter import error classes). 2nd subpath load it at import → real finding, not regen
+	sequelize: /^\.\/dataSources\/MariaDB$/
 }
 
 // subpath → the only peers it may reach (runtime, lazy or types). [] = none. Snapshot regen cannot add one.

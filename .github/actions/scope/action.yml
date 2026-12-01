@@ -18,6 +18,10 @@ runs:
         # Allowlist, not a denylist: a new config or tooling file runs the full CI by default. Only these
         # count as documentation. Anything under .github/ other than the two template folders is code.
         DOCS_ONLY: '^(.*\.md|docs/.*|LICENSE|CODEOWNERS|\.github/(ISSUE_TEMPLATE|PULL_REQUEST_TEMPLATE)/.*)$'
+        # Documentation that a spec reads is not documentation only: test/graphQL/throw/errorCatalog.spec.mts
+        # asserts that this page quotes every status, title and description. A change to it runs the full CI.
+        # test/package/scopeSpecDocs.spec.mts fails when a spec reads a page this list does not name.
+        SPEC_DOCS: '^(docs/code/graphql-errors\.md)$'
       run: |
         set -euo pipefail
         code=true
@@ -31,8 +35,15 @@ runs:
           elif grep -Evq "$DOCS_ONLY" <<< "$changed"; then
             reason="code or config changed: full CI"
           else
-            code=false
-            reason="documentation only: slow gates skipped"
+            # Only exit status 1 (no match) skips; an error of grep (2) keeps the full CI.
+            spec_doc=0
+            grep -Eq "$SPEC_DOCS" <<< "$changed" || spec_doc=$?
+            if [ "$spec_doc" -eq 1 ]; then
+              code=false
+              reason="documentation only: slow gates skipped"
+            else
+              reason="a page that a spec reads changed: full CI"
+            fi
           fi
         fi
         echo "code=$code" >> "$GITHUB_OUTPUT"

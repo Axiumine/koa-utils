@@ -19,7 +19,8 @@ import {
 	GraphQLInt,
 	GraphQLNonNull,
 	GraphQLObjectType,
-	GraphQLString
+	GraphQLString,
+	printType
 } from 'graphql'
 
 import { GraphQLInputLogin } from '../../../../dist/graphQL/schema/GraphQLInput/GraphQLInputLogin.mjs'
@@ -115,6 +116,46 @@ describe('graphQL/schema/types/*', () => {
 	it('UpdateResultType: modifiedCount:Int!', () => {
 		expect(UpdateResultType.name).to.equal('UpdateResultType')
 		assertField(UpdateResultType, 'modifiedCount', new GraphQLNonNull(GraphQLInt))
+	})
+
+	// static mutant guard (A-60): `fields` thunk picked at module load + getFields cache → mutant active only on fresh load.
+	// Query string bust ESM cache → module re-evaluated per check. Exact SDL pin kill field, type, name mutants.
+	describe('freshly loaded, each type prints exactly its schema', () => {
+		const PRINTED: Record<string, string> = {
+			DeleteType: 'type DeleteType {\n  acknowledged: Boolean\n  deletedCount: Int\n}',
+			DoneType: 'type DoneType {\n  done: Boolean!\n  message: String!\n  _id: ID\n}',
+			FindOneAndUpdateType: 'type FindOneAndUpdateType {\n  lastErrorObject: FindOneAndUpdateDetailType!\n}',
+			LoginAppType: 'type LoginAppType {\n  accessToken: String!\n  onboardingStep: String!\n  onboardingDone: Boolean!\n}',
+			LoginType: 'type LoginType {\n  accessToken: String!\n}',
+			MidNameType: 'type MidNameType {\n  _id: ID!\n  name: String!\n}',
+			OnlyIdType: 'type OnlyIdType {\n  _id: ID!\n}',
+			RefreshType: 'type RefreshType {\n  status: Boolean!\n  accessToken: String!\n}',
+			RetStatusMexType: 'type RetStatusMexType {\n  status: String!\n  mex: String\n}',
+			RetStatusType: 'type RetStatusType {\n  status: String!\n}',
+			SaveType: 'type SaveType {\n  _id: ID\n}',
+			SidNameType: 'type SidNameType {\n  id: Int!\n  name: String!\n}',
+			SidNomeType: 'type SidNomeType {\n  id: Int!\n  nome: String!\n}',
+			UpdateResultType: 'type UpdateResultType {\n  modifiedCount: Int!\n}'
+		}
+		let fresh = 0
+		const freshType = async (name: string): Promise<GraphQLObjectType> => {
+			const mod = (await import(`../../../../dist/graphQL/schema/types/${name}.mjs?fresh=${++fresh}`)) as Record<string, unknown>
+			return mod[name] as GraphQLObjectType
+		}
+
+		for (const [name, printed] of Object.entries(PRINTED)) {
+			it(`${name}`, async () => {
+				expect(printType(await freshType(name))).to.equal(printed)
+			})
+		}
+
+		it('FindOneAndUpdateDetailType (nested, not exported): updatedExisting:Boolean!', async () => {
+			const outer = await freshType('FindOneAndUpdateType')
+			const field = outer.getFields()['lastErrorObject']
+			expect(field).to.exist
+			const nested = (field!.type as GraphQLNonNull<GraphQLObjectType>).ofType
+			expect(printType(nested)).to.equal('type FindOneAndUpdateDetailType {\n  updatedExisting: Boolean!\n}')
+		})
 	})
 
 	it('GraphQLInputLogin: email:String!, password:String! (input type)', () => {

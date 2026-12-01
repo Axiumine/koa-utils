@@ -84,6 +84,12 @@ jobs:
       - name: Isolate the Yarn cache to this job
         run: echo "YARN_GLOBAL_FOLDER=$RUNNER_TEMP/yarn-global" >> "$GITHUB_ENV"
 
+      # Allow-list of lockfile sources (registry, root workspace, Yarn built-in patch): the script the
+      # pre-commit hook runs on the index. Before the install, because an entry that runs code does so
+      # while installing.
+      - name: Check lockfile sources
+        run: bash scripts/check-lockfile-sources.sh yarn.lock
+
       - name: Install dependencies
         run: yarn install --immutable
 
