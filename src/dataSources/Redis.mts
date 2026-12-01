@@ -8,11 +8,14 @@ import { loadEnv } from '@private/lib/loadEnv.mjs'
 import { redisKeyPrefix } from '@private/lib/redisKeyPrefix.mjs'
 import * as Sentry from '@private/lib/sentry.mjs'
 import { withDeadline } from '@private/lib/withDeadline.mjs'
-import { createClient, createCluster } from 'redis'
+import { createClient, createCluster, type RedisClientType, type RedisClusterType } from 'redis'
 
 loadEnv()
 
-export const redisClient =
+// The bare client types, so that the generics follow the defaults of the installed major (RESP 3 on 6.x, RESP 2 on 5.x). Left
+// to inference, the emitted `.d.mts` named the 5 type arguments of 6.x (`<{}, {}, {}, 3, {}>`), which 4.x (3 parameters) cannot
+// read, and which told a 5.x consumer a RESP version the client does not speak by default.
+export const redisClient: RedisClusterType | RedisClientType =
 	process.env['REDIS_IS_CLUSTER'] === '1'
 		? /* c8 ignore start -- cluster branch: requires REDIS_IS_CLUSTER=1 + 3 redis nodes, not in unit env */
 			createCluster({

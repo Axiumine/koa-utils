@@ -8,6 +8,7 @@
  */
 import { refresh } from '../../../../dist/graphQL/schema/mutations/refresh.mjs'
 import { redisClient } from '@dataSources/Redis.mjs'
+import { closeRedisClient } from '@private/dataSources/redisShutdown.mjs'
 import { REFRESH_TOKEN_EXPIRY } from '@lib/tokens.mjs'
 import type { IContextRefresh } from '@context/IContextRefresh.mjs'
 import { expect } from 'chai'
@@ -632,7 +633,7 @@ describe('refresh — through a real node-redis client', () => {
 			expect(refreshHset?.slice(2)).to.have.members(['id', id.toString(), 'access', result.accessToken, 'stamp', STAMP])
 			expect(server.commands.some((c) => c[0] === 'DEL' && c[1]?.endsWith('refresh:oldToken'))).to.equal(true)
 		} finally {
-			await real.close()
+			await closeRedisClient(real) // 4.x client no close() → shared shutdown shim
 			await server.close()
 		}
 	})

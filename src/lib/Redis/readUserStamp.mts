@@ -13,8 +13,9 @@ loadEnv()
  * @throws TypeError for any other `userId`, before Redis is called
  * @throws Error naming `REDIS_KEY` when it is unset, before Redis is called
  * @throws the node-redis error when Redis rejects the command, or when it waits in the client queue longer than
- * `REDIS_COMMAND_TIMEOUT`. A `GET` already written to a server that then stops answering is not bounded by the package: the
- * call stays pending (wrap it in your own deadline if that matters)
+ * `REDIS_COMMAND_TIMEOUT` (the npm client package `redis` 5.6.0 and later; on earlier clients the option is not applied, see
+ * L27 of `docs/security.md`). A `GET` already written to a server that then stops answering is not bounded by the package:
+ * the call stays pending (wrap it in your own deadline if that matters)
  */
 export async function readUserStamp(userId: string | { toHexString(): string }): Promise<string | null> {
 	return redisClient.get(userStampKey(userId))

@@ -5,6 +5,7 @@
  */
 import { redisClient } from '@dataSources/Redis.mjs'
 import { revokeUserSessions } from '@lib/Redis/revokeUserSessions.mjs'
+import { closeRedisClient } from '@private/dataSources/redisShutdown.mjs'
 import { expect } from 'chai'
 import { Types } from 'mongoose'
 import path from 'node:path'
@@ -138,7 +139,7 @@ describe('lib/Redis/revokeUserSessions', () => {
 			expect(server.commands.find((c) => c[0]?.toUpperCase() === 'HELLO')).to.deep.equal(['HELLO', '3'])
 			expect(server.strings.get(`app:stamp:${HEX}`)).to.match(/^r[0-9a-f]{32}$/)
 		} finally {
-			await real.close()
+			await closeRedisClient(real) // 4.x client no close() → shared shutdown shim
 			await server.close()
 		}
 	})
@@ -159,7 +160,7 @@ describe('lib/Redis/revokeUserSessions', () => {
 			expect(sent[0]?.[3]).to.match(/^r[0-9a-f]{32}$/)
 			expect(server.strings.get(`app:stamp:${HEX}`)).to.equal(sent[0]?.[3])
 		} finally {
-			await real.close()
+			await closeRedisClient(real) // 4.x client no close() → shared shutdown shim
 			await server.close()
 		}
 	})

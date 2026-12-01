@@ -5,6 +5,7 @@
  */
 import { redisClient } from '@dataSources/Redis.mjs'
 import { readUserStamp } from '@lib/Redis/readUserStamp.mjs'
+import { closeRedisClient } from '@private/dataSources/redisShutdown.mjs'
 import { expect } from 'chai'
 import { Types } from 'mongoose'
 import path from 'node:path'
@@ -113,7 +114,7 @@ describe('lib/Redis/readUserStamp', () => {
 			server.strings.delete(`app:stamp:${HEX}`)
 			expect(await readUserStamp(HEX)).to.equal(null)
 		} finally {
-			await real.close()
+			await closeRedisClient(real) // 4.x client no close() → shared shutdown shim
 			await server.close()
 		}
 	})
@@ -131,7 +132,7 @@ describe('lib/Redis/readUserStamp', () => {
 			server.strings.delete(`app:stamp:${HEX}`)
 			expect(await readUserStamp(HEX)).to.equal(null)
 		} finally {
-			await real.close()
+			await closeRedisClient(real) // 4.x client no close() → shared shutdown shim
 			await server.close()
 		}
 	})

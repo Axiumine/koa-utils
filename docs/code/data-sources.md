@@ -192,7 +192,7 @@ Ends the shared `pgPool` (`pgPool.end()`), closing all pooled connections. Call 
 
 **Signature:**
 ```ts
-export const redisClient: RedisClientType | RedisClusterType
+export const redisClient: RedisClusterType | RedisClientType
 ```
 
 The shared Redis handle, chosen at module load time based on `REDIS_IS_CLUSTER`:
@@ -211,7 +211,7 @@ Before 12.0.0 the package set no bound on any wait for Redis: `connect()` waited
 | `REDIS_COMMAND_TIMEOUT` | the client option at module load, the chain deadline at each call | node-redis' `commandOptions.timeout`: the milliseconds a command may wait in the client's queue **before it is written** to the socket. It does not bound the wait for the reply to a command already sent. It is also the whole-wait deadline of the package's three `multi().exec()` chains, which do cover the reply. Unset: `5000`. `0`: no timeout. Same digit rule: a run of digits above `9007199254740991` is read as unset (`5000`), and a value from `2147483648` up to `9007199254740991` is cut to `2147483647`. |
 | `REDIS_OFFLINE_QUEUE` | at module load | Exactly `false` turns the offline queue off (`disableOfflineQueue: true`): a plain command sent while the socket is down fails at once with `ClientOfflineError` instead of waiting for the reconnect. The package's three `multi().exec()` chains are not gated by the option on @redis/client 6.3.x and earlier (read in 6.3.1 and 5.12.4): they wait in the queue and end at the next socket error or at the `REDIS_COMMAND_TIMEOUT` deadline; from 6.4.0 (read in its source) they fail at once too. Any other value, unset included, leaves node-redis' queue on. |
 
-`REDIS_COMMAND_TIMEOUT` is passed as `commandOptions: { timeout }` (to the cluster itself, not to `defaults`). It is node-redis' own option and it bounds one thing: how long a command waits in the client's queue before it is written, during a reconnect or behind other commands. node-redis removes the timer at the moment of the write (`commands-queue.js` of @redis/client 6.3.1 and 6.4.0, and 5.12.4, whose comment reads "The timeout covers only the wait to be sent"; probed on 6.3.1: a `get` sent to a server that answered the handshake and then went silent was still pending after 3 s with the option at 300 ms). The option exists from node-redis 5.6.0 (6.0.0 added the 5000 ms default); 4.x and 5.5.5 and earlier ignore it (not run here). The consequence is that **a plain command already sent to a server that stops answering is not bounded by the package**: the `HGETALL` and `GET` of the guards, `readUserStamp`, and the plain `del` that `logout` falls back to. Only `socket.socketTimeout` would bound them, and the package never sets it: it also closes a connection that is merely idle.
+`REDIS_COMMAND_TIMEOUT` is passed as `commandOptions: { timeout }` (to the cluster itself, not to `defaults`). It is node-redis' own option and it bounds one thing: how long a command waits in the client's queue before it is written, during a reconnect or behind other commands. node-redis removes the timer at the moment of the write (`commands-queue.js` of @redis/client 6.3.1 and 6.4.0, and 5.12.4, whose comment reads "The timeout covers only the wait to be sent"; probed on 6.3.1: a `get` sent to a server that answered the handshake and then went silent was still pending after 3 s with the option at 300 ms). The option is applied from the npm client package `redis` 5.6.0 (6.0.0 added the 5000 ms default). On 4.x and on 5.x before 5.6.0 it does nothing (advice, not a floor on the peer range): an `HGETALL` queued with no socket and a timeout of 300 ms stayed pending past 1500 ms on 4.7.1, 5.0.0, 5.1.1, 5.5.5 and 5.5.6, and was rejected after 300 ms on 5.6.0, 5.12.4 and 6.4.0. On those older clients `REDIS_OFFLINE_QUEUE=false` is the setting that ends the wait while the socket is down: the same command failed at once with `ClientOfflineError` on every one of the eight versions (see L27 of `docs/security.md`). The consequence is that **a plain command already sent to a server that stops answering is not bounded by the package**: the `HGETALL` and `GET` of the guards, `readUserStamp`, and the plain `del` that `logout` falls back to. Only `socket.socketTimeout` would bound them, and the package never sets it: it also closes a connection that is merely idle.
 
 The three `multi().exec()` chains of the package (the write of a session hash and its TTL in `storeRedisSessionKey`, used by every login and by `refresh`; the delete of the refresh session in `logout`, `deleteRefreshSession`; and `ensureUserStamp`) are the exception, and they are bounded as a whole, reply included. node-redis 6.3.x and earlier put no timeout on a chain. From 6.4.0 the client applies its timeout to the chain too, but again only until the first command of the batch is written (the read side is the opt-in `commandOptions.rejectInFlight`, which the package does not set). So the chains run under the same number as a deadline of their own through `withDeadline`, which does cover the reply; where the client's timeout also exists, both fire at about the same time. The deadline cuts the wait, not the command: the command may still run on the server after the caller was told that Redis did not answer (`Redis did not answer in <n> ms`). The package never sets `commandsQueueMaxLength`, `socket.socketTimeout` or a capped reconnect strategy: they change what node-redis does with an outage that the application should see, or end a connection that a slow `MULTI` is still using.
 
@@ -251,13 +251,18 @@ configuration for the connections it then opens to the discovered nodes — sett
 leave every real cluster connection on plaintext. Both are set together for that reason; do not drop
 `defaults.socket` on the assumption that the scheme covers it.
 
-The signature above is the readable form. The export carries no type annotation, so the emitted
-`dist/dataSources/Redis.d.mts` publishes whatever `createCluster()` / `createClient()` infer — currently
-`RedisClusterType<{}, {}, {}, 3, {}> | RedisClientType<{}, {}, {}, 3, {}>`, where the `3` is `redis@6`'s RESP protocol
-default (`redis@5` defaulted to RESP 2). Nothing in this package or in any known consumer annotates a variable against
-that type — the handle is imported and its methods are called — so the generic is invisible in practice. It is still
-published surface: a consumer that writes `const c: RedisClientType<..., 2, ...> = redisClient` would fail to compile,
-and the parameter moves on its own whenever the `redis` major moves, without any source change here.
+The signature above is the form the emitted `dist/dataSources/Redis.d.mts` publishes since 12.0.0: the export is annotated with the
+bare `RedisClusterType | RedisClientType` of the `redis` package, with no type argument. The generics therefore follow the
+defaults of the major the consumer installed, and they are not frozen to the 6.x arguments. Before, the declaration was
+inferred and named five arguments, `RedisClusterType<{}, {}, {}, 3, {}> | RedisClientType<{}, {}, {}, 3, {}>`. The npm client
+package `redis` 4.x, whose types take three, could not read that (TS2707 under `skipLibCheck: false`), and a 5.x consumer was
+told RESP 3 while that client speaks RESP 2 by default. Checked in throwaway consumer projects (strict, `skipLibCheck: false`)
+against the built declaration: on 4.7.1 and 5.12.4 it compiles; on 6.3.1 and 6.4.0 it compiles and `redisClient`, the replies of
+`hGetAll` and `get`, and the reply of a `multi().exec()` chain are the same types as with the inferred declaration (compared with
+an identity check, not by eye). What changes is for a consumer on 5.x: `redisClient` is now the bare 5.x type, with that
+client's own defaults (RESP 2 and its default modules), so a variable of the old `<..., 3, ...>` form written against it no longer
+compiles. `test/dataSources/Redis.declaration.spec.mts` pins the emitted text, so the declaration cannot drift back to a major's
+arguments without a failing spec.
 
 **Notes:** All Redis key conventions elsewhere in this package assume `redisClient` is connected (e.g. keys prefixed with `${REDIS_KEY}`, which must be set (see above), refresh tokens under `${REDIS_KEY}refresh:<uuid>`, access tokens under `${REDIS_KEY}access:<uuid>`, and the per-user session mark under `${REDIS_KEY}stamp:<id>`, see [Lib — Utility Classes](./lib-utilities.md#session-revocation-the-per-user-mark)).
 
@@ -282,7 +287,7 @@ The listener logs `'Redis Client Error'` followed by the cause for every error, 
 - What propagates unchanged, because it is not the timeout of this function (which has a fixed message that begins with `[Redis]`): a second call on an open client (`Socket already opened`); a client that was closed meanwhile (node-redis' `ClientClosedError`); on a cluster, a failed discovery of the root nodes, which rejects at once with `All the root nodes are unavailable` (the discovery connections do not retry; read in 6.3.1, no cluster was run here) and `Cluster already open` for a second call.
 - A refused `REDIS_URL` (`REDIS_TLS=true` with the URL unset, unparsable, or with a scheme other than `rediss://`) is not a rejection of this function at all: it throws when `dataSources/Redis` is imported (see the TLS section).
 
-**Notes:** `REDIS_CONNECT_TIMEOUT=0` restores the wait for ever: with it the cases that end as the shutdown object never end, `RedisConnect` stays pending, as before 12.0.0, and the only trace is the error lines. The timeout does not cover a later outage: after a first connection node-redis reconnects by itself, and the commands that wait in the client queue for the socket are bounded by `REDIS_COMMAND_TIMEOUT` (or fail at once with `REDIS_OFFLINE_QUEUE=false`); a command already sent is not (see above).
+**Notes:** `REDIS_CONNECT_TIMEOUT=0` restores the wait for ever: with it the cases that end as the shutdown object never end, `RedisConnect` stays pending, as before 12.0.0, and the only trace is the error lines. The timeout does not cover a later outage: after a first connection node-redis reconnects by itself, and the commands that wait in the client queue for the socket are bounded by `REDIS_COMMAND_TIMEOUT` (the npm client package `redis` 5.6.0 and later; on earlier clients the option is not applied, see L27 of `docs/security.md`) or fail at once with `REDIS_OFFLINE_QUEUE=false` (every version measured); a command already sent is not bounded (see above).
 
 ## `RedisDisconnect`
 

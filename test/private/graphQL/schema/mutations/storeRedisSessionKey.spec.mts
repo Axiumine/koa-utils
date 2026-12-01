@@ -6,6 +6,7 @@
  */
 import { storeRedisSessionKey } from '@private/graphQL/schema/mutations/storeRedisSessionKey.mjs'
 import { redisClient } from '@dataSources/Redis.mjs'
+import { closeRedisClient } from '@private/dataSources/redisShutdown.mjs'
 import { expect } from 'chai'
 import { createClient } from 'redis'
 import sinon from 'sinon'
@@ -77,7 +78,7 @@ describe('storeRedisSessionKey', () => {
 			expect(server.commands[start + 1]).to.deep.equal(['HSET', 'pfx:access:abc', 'id', '1'])
 			expect(server.commands[start + 2]).to.deep.equal(['EXPIRE', 'pfx:access:abc', '1800'])
 		} finally {
-			await real.close()
+			await closeRedisClient(real) // 4.x client no close() → shared shutdown shim
 			await server.close()
 		}
 	})

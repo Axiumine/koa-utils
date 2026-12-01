@@ -6,6 +6,7 @@
  */
 import { redisClient } from '@dataSources/Redis.mjs'
 import { ensureUserStamp } from '@lib/Redis/ensureUserStamp.mjs'
+import { closeRedisClient } from '@private/dataSources/redisShutdown.mjs'
 import { expect } from 'chai'
 import { Types } from 'mongoose'
 import path from 'node:path'
@@ -171,7 +172,7 @@ describe('lib/Redis/ensureUserStamp', () => {
 			try {
 				await body(server)
 			} finally {
-				await real.close()
+				await closeRedisClient(real) // 4.x client no close() → shared shutdown shim
 				await server.close()
 			}
 		}

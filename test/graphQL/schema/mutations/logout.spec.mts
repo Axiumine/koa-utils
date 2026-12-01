@@ -7,6 +7,7 @@
  */
 import { logout } from '../../../../dist/graphQL/schema/mutations/logout.mjs'
 import { redisClient } from '@dataSources/Redis.mjs'
+import { closeRedisClient } from '@private/dataSources/redisShutdown.mjs'
 import type { IContextLogout } from '@context/IContextLogout.mjs'
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -423,9 +424,9 @@ describe('logout — through a real node-redis client', () => {
 		sinon.stub(redisClient, 'del').callsFake(((key: string) => real.del(key)) as never)
 		try {
 			await logout.resolve(null, {}, ctx)
-			return server.commands
+			return [...server.commands] // copy → 4.x close sends QUIT after this, live list would grow
 		} finally {
-			await real.close()
+			await closeRedisClient(real) // 4.x client no close() → shared shutdown shim
 			await server.close()
 		}
 	}
