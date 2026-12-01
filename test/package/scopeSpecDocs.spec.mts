@@ -3,7 +3,8 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 
 // A-59 guard. Doc page read by spec ≠ docs-only: scope action SPEC_DOCS must name it, else docs-only PR skip spec pinning it.
-// Finder = heuristic (readFile/readFileSync call, string literals up to 1st `*.md`) → 2nd `it` pin it still find known reader.
+// Finder = heuristic: 1-line readFile/readFileSync call, string literals up to 1st `*.md`, specs under test/ + scripts/.
+// Blind to path in var, template literal, multi-line call → new doc-reading spec add page by hand. 2nd `it` pin finder still work.
 const ROOT = process.cwd()
 const ACTION = readFileSync(resolve(ROOT, '.github', 'actions', 'scope', 'action.yml'), 'utf8')
 const SELF = ['test', 'package', 'scopeSpecDocs.spec.mts'].join('/')
@@ -38,7 +39,8 @@ const docPathOf = (args: string): string | undefined => {
 // doc path → specs reading it
 const docsReadBySpecs = (): Map<string, string[]> => {
 	const found = new Map<string, string[]>()
-	for (const file of listSources(resolve(ROOT, 'test'))) {
+	const scriptSpecs = listSources(resolve(ROOT, 'scripts')).filter((file) => file.endsWith('.spec.mts'))
+	for (const file of [...listSources(resolve(ROOT, 'test')), ...scriptSpecs]) {
 		const rel = relative(ROOT, file).split(sep).join('/')
 		if (rel === SELF) continue
 		for (const call of readFileSync(file, 'utf8').matchAll(READ_CALL)) {

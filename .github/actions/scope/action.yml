@@ -20,7 +20,9 @@ runs:
         DOCS_ONLY: '^(.*\.md|docs/.*|LICENSE|CODEOWNERS|\.github/(ISSUE_TEMPLATE|PULL_REQUEST_TEMPLATE)/.*)$'
         # Documentation that a spec reads is not documentation only: test/graphQL/throw/errorCatalog.spec.mts
         # asserts that this page quotes every status, title and description. A change to it runs the full CI.
-        # test/package/scopeSpecDocs.spec.mts fails when a spec reads a page this list does not name.
+        # test/package/scopeSpecDocs.spec.mts fails when a spec under test/ or scripts/ reads a page this list does
+        # not name through a one-line readFile/readFileSync call with a literal `*.md` path. It does not see a path
+        # built in a variable, a template literal or a multi-line call: a new spec that reads a doc adds it by hand.
         SPEC_DOCS: '^(docs/code/graphql-errors\.md)$'
       run: |
         set -euo pipefail
@@ -31,18 +33,20 @@ runs:
           changed="$(git diff --no-renames --name-only HEAD^1 HEAD)"
           if [ -z "$changed" ]; then
             reason="empty diff: full CI"
-          # No pipe into grep -q: an early exit would SIGPIPE the writer and pipefail would flip the result.
-          elif grep -Evq "$DOCS_ONLY" <<< "$changed"; then
-            reason="code or config changed: full CI"
           else
-            # Only exit status 1 (no match) skips; an error of grep (2) keeps the full CI.
+            # No pipe into grep -q: an early exit would SIGPIPE the writer and pipefail would flip the result.
+            # Only exit status 1 (no match) of each grep leads towards a skip; an error (2) keeps the full CI.
+            non_doc=0
+            grep -Evq "$DOCS_ONLY" <<< "$changed" || non_doc=$?
             spec_doc=0
             grep -Eq "$SPEC_DOCS" <<< "$changed" || spec_doc=$?
-            if [ "$spec_doc" -eq 1 ]; then
+            if [ "$non_doc" -ne 1 ]; then
+              reason="code or config changed (or the check failed): full CI"
+            elif [ "$spec_doc" -ne 1 ]; then
+              reason="a page that a spec reads changed (or the check failed): full CI"
+            else
               code=false
               reason="documentation only: slow gates skipped"
-            else
-              reason="a page that a spec reads changed: full CI"
             fi
           fi
         fi

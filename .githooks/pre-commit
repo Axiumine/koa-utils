@@ -39,7 +39,8 @@ STAGED="$(git diff --cached --no-renames --name-only --diff-filter=ACMRD)"
 #   - a Yarn 1 lockfile comes back (it records absolute tarball URLs, one host per package);
 #   - a package resolves from anything but the registry: an allow-list, not a deny-list, kept in
 #     scripts/check-lockfile-sources.sh (registry, the root workspace, a Yarn built-in patch over a registry
-#     package). Every CI job that installs runs the same script on the working tree before `yarn install`;
+#     package). The installing jobs of ci.yml, qodana.yml and mutation.yml run the same script on the working
+#     tree before `yarn install` (release.yml, the owner's file, does not);
 #   - a tracked .yarnrc.yml names another registry, or carries credentials.
 # A mirror is opt-in through the YARN_NPM_REGISTRY_SERVER environment variable, tokens live in ~/.yarnrc.yml.
 #
@@ -95,7 +96,12 @@ if [ -z "$STAGED" ]; then
 	exit 0
 fi
 
-if ! printf '%s\n' "$STAGED" | grep -Eq "$RELEVANT_PATHS"; then
+# Here-string, not a pipe: `grep -q` exits on the first match and a pipe into it would hand
+# `printf` a SIGPIPE that pipefail turns into a false "no match" on a long staged list. Only
+# exit status 1 (no match) skips the gates; an error of grep runs them (same rule as pre-push).
+RELEVANT_RC=0
+grep -Eq "$RELEVANT_PATHS" <<< "$STAGED" || RELEVANT_RC=$?
+if [ "$RELEVANT_RC" -eq 1 ]; then
 	echo "pre-commit: no code/test/build-config changes staged — static, coverage and Qodana gates skipped."
 	exit 0
 fi
