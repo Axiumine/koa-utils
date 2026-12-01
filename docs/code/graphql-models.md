@@ -1,6 +1,6 @@
 # GraphQL — Mongoose Models
 
-This section documents the package's Mongoose models: the `Schema`/`model()` pairs (plus their typing interfaces) that define what gets persisted to MongoDB. `UserBase` is the core user document (collection `user`) backing signup/login/account state. The four `log/*` models are write-mostly logging collections used for observability: `DevStatsGraphQLCalls` batches per-resolver hit counters, `LogGlobalError` records uncaught error stack traces, `LogStatsGraphql` records per-call timing/status, and `LogThrow` records deliberately-thrown GraphQL errors with a severity level. All five files live under `src/graphQL/models/MongoDB/` and are each their own `package.json` export subpath — there is no barrel.
+This section documents the package's Mongoose models: the `Schema`/`model()` pairs (plus their typing interfaces) that define what gets persisted to MongoDB. `UserBase` is the core user document (collection `user`) backing signup/login/account state. The six `log/*` models are write-mostly logging collections used for observability: `DevStatsGraphQLCalls` batches per-resolver hit counters, `LogGlobalError` records uncaught error stack traces, `LogStatsGraphql` records per-call timing/status, and `LogThrow` records deliberately-thrown GraphQL errors with a severity level. The last two exist twice: `LogStatsGraphql` and `LogThrow` keep the user `u` as a **Number**, and `LogStatsGraphqlObjectId` and `LogThrowObjectId` (12.0.0) keep it as an **ObjectId**, the type of every user id this package produces; each pair has its own model names and its own collections, so pick one by the import path. All seven files live under `src/graphQL/models/MongoDB/` and are each their own `package.json` export subpath — there is no barrel.
 
 ## `IInfoUserForLogin`
 
@@ -123,6 +123,27 @@ The full document shape stored in the `user` collection: credentials/login times
 `account.disabled` is `type: Boolean`, matching the interface. It was declared `type: String` through 5.0.3 (while `account.deleted` right next to it was already `Boolean`), and that inverted the flag rather than merely mistyping it. Mongoose casts on write and on hydrated reads, so a stored boolean `false` came back as the string `'false'` — truthy — and every consumer tests the flag with a bare `if (account.disabled)`. `infoUserForLogin` reads with `.exec()`, not `.lean()`, so `_finalizeLoginCheck` saw `'false'` and answered a `403` plus an "account disabled" email to a user explicitly marked **not** disabled. Writing `false` back through Mongoose stored the string too, so the flag could not be cleared through this model at all. Only an absent field behaved. The library never writes `disabled` itself, which is why the defect stayed latent: operators only ever wrote `true`.
 
 Fixing the schema does not fix the stored data. Hydrated reads now cast a legacy `'false'` back to `false`, but `.lean()` readers (`userData4VerifyEmail`, `emailChangeHashVerify`) bypass casting entirely and still see the raw string. Run `scripts/migrate-account-disabled-to-boolean.mjs` once per database as part of the upgrade — the code reads these flags raw and deliberately does not coerce.
+
+**Getting the script.** It lives in the repository and is **not in the npm package** (the tarball holds `dist/`, `LICENSE`, `README.md` and `package.json`), so it is not under `node_modules`. Fetch the copy that belongs to 12.0.0 from the repository named in `package.json`, `https://github.com/Axiumine/koa-utils`:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/Axiumine/koa-utils/v12.0.0/scripts/migrate-account-disabled-to-boolean.mjs
+```
+
+or clone the tag and run the file from the clone (a signed tag, see [`docs/verify-release.md`](../verify-release.md)):
+
+```sh
+git clone --depth 1 --branch v12.0.0 https://github.com/Axiumine/koa-utils.git
+```
+
+Use the copy at tag `v12.0.0` or later. Only that copy has the compare-and-set fix: every write carries the value the script read, so a flag that changed while the script ran is left alone, listed by `_id`, and the exit code is 2 (run it again). Every earlier tag holds an older copy that writes the value it derived from its read, so a flag an operator or the running app set in between is overwritten and a disabled account can come back enabled. The script imports `mongodb`, and Node looks for that package starting at the folder where the script file is saved, not at the folder you run `node` from. So save the file inside your project folder, where `mongodb` resolves once `mongoose` is installed (run the `curl` command there), or in a folder that has its own `node_modules/mongodb`; a clone needs `yarn install` or `npm install` first. It is a dry run unless you pass `--apply`:
+
+```sh
+MONGO_URI='mongodb://host:27017/dbname' node migrate-account-disabled-to-boolean.mjs
+MONGO_URI='mongodb://host:27017/dbname' node migrate-account-disabled-to-boolean.mjs --apply
+```
+
+Take a backup first. The options (`--db=<name>`, `--collections=user,userAdmin`) and the value mapping are in the header comment of the script.
 
 ## `UserBase`
 
@@ -376,7 +397,7 @@ A per-call GraphQL stats logging model — one document per resolved operation, 
 
 **Returns:** `Model<IStatsGraphqlSchema>` — the compiled Mongoose model.
 
-**Notes:** **`u` is a `Number`, not an ObjectId.** The user ids this package produces and reads are ObjectIds (`UserBase._id`, `ctx.state.user.id`, the `owner` of the deprecated `logGraphql`), and a Mongoose `Number` path cannot hold one: `new LogStatsGraphql({ u: userId, ... })` with such an id fails validation with `Cast to Number failed for value "new ObjectId(...)" (type ObjectId) at path "u"`. A hex string of the id fails the same cast. Store a numeric id of your own in `u`, or keep your own model with the field shaped as you need. The path stays a `Number` so that existing collections keep validating. The package itself writes neither this model nor `LogThrow` (`logThrow` and `logGraphql` are no-ops).
+**Notes:** **`u` is a `Number`, not an ObjectId.** The user ids this package produces and reads are ObjectIds (`UserBase._id`, `ctx.state.user.id`, the `owner` of the deprecated `logGraphql`), and a Mongoose `Number` path cannot hold one: `new LogStatsGraphql({ u: userId, ... })` with such an id fails validation with `Cast to Number failed for value "new ObjectId(...)" (type ObjectId) at path "u"`. A hex string of the id fails the same cast. Store a numeric id of your own in `u`, or use [`LogStatsGraphqlObjectId`](#logstatsgraphqlobjectid) (12.0.0), the same model with `u` as an ObjectId in its own collection. The path stays a `Number` so that existing collections keep validating. The package itself writes neither this model nor `LogThrow` (`logThrow` and `logGraphql` are no-ops).
 
 The backing interface `IStatsGraphqlSchema` (shown implicitly in the Fields table above) is exported alongside the model. It was module-private until a consumer re-exporting `LogStatsGraphql` — `export const models = { LogStatsGraphql }` — failed declaration emit with `TS4023: … has or is using name 'IStatsGraphqlSchema' … but cannot be named`, because the model's type mentions an interface the consumer's `.d.ts` had no way to reference.
 
@@ -439,6 +460,119 @@ A thrown-error logging model — records deliberate `throwGraphQLError`-style er
 
 **Returns:** `Model<ILogThrowGraphqlSchema>` — the compiled Mongoose model.
 
-**Notes:** **`u` is a `Number`, not an ObjectId.** The user ids this package produces and reads are ObjectIds (`UserBase._id`, `ctx.state.user.id`, the `owner` of the deprecated `logGraphql`), and a Mongoose `Number` path cannot hold one: `new LogThrow({ u: userId, ... })` with such an id fails validation with `Cast to Number failed for value "new ObjectId(...)" (type ObjectId) at path "u"`. A hex string of the id fails the same cast. Store a numeric id of your own in `u`, or keep your own model with the field shaped as you need. The path stays a `Number` so that existing collections keep validating. The package itself writes neither this model nor `LogStatsGraphql` (`logThrow` and `logGraphql` are no-ops).
+**Notes:** **`u` is a `Number`, not an ObjectId.** The user ids this package produces and reads are ObjectIds (`UserBase._id`, `ctx.state.user.id`, the `owner` of the deprecated `logGraphql`), and a Mongoose `Number` path cannot hold one: `new LogThrow({ u: userId, ... })` with such an id fails validation with `Cast to Number failed for value "new ObjectId(...)" (type ObjectId) at path "u"`. A hex string of the id fails the same cast. Store a numeric id of your own in `u`, or use [`LogThrowObjectId`](#logthrowobjectid) (12.0.0), the same model with `u` as an ObjectId in its own collection. The path stays a `Number` so that existing collections keep validating. The package itself writes neither this model nor `LogStatsGraphql` (`logThrow` and `logGraphql` are no-ops).
 
-`__v` here has no `required` key set at all (unlike the other four models, which all explicitly set `required: false` on `__v`) — functionally equivalent (optional), but a minor inconsistency worth noting if refactoring these schemas for consistency.
+`__v` here has no `required` key set at all (unlike the other models, which all explicitly set `required: false` on `__v`) — functionally equivalent (optional), but a minor inconsistency worth noting if refactoring these schemas for consistency.
+
+## `ILogThrowObjectIdSchema`
+
+**Import:** `import { ILogThrowObjectIdSchema } from '@axiumine/koa-utils/graphQL/models/MongoDB/log/LogThrowObjectId'`
+
+**Signature:**
+```ts
+export interface ILogThrowObjectIdSchema {
+	_id: Types.ObjectId
+	u: Types.ObjectId // user: the ObjectId user id of this package (`UserBase._id`, `ctx.state.user.id`)
+	m: string // message
+	el: number // error level
+	i: Date // inserted
+	__v?: number
+}
+```
+
+The document shape for the `logThrowObjectId` collection: the same as `ILogThrowGraphqlSchema` except that `u` is a `Types.ObjectId`. It is exported so that a consumer re-exporting `LogThrowObjectId` can name the type (see the `TS4023` note under `LogStatsGraphql`).
+
+**Fields:**
+
+| Name | Type | Description |
+|---|---|---|
+| _id | `Types.ObjectId` | Document id. |
+| u | `Types.ObjectId` | User. The schema path is `type: Schema.Types.ObjectId, required: true`. |
+| m | `string` | Error message. |
+| el | `number` | Error level (severity). |
+| i | `Date` | Insertion timestamp; defaults to `new Date()` at creation time. |
+| __v | `number` (optional) | Mongoose version key. |
+
+## `LogThrowObjectId`
+
+**Import:** `import { LogThrowObjectId } from '@axiumine/koa-utils/graphQL/models/MongoDB/log/LogThrowObjectId'`
+
+**Signature:**
+```ts
+const LogThrowObjectIdSchema = new Schema<ILogThrowObjectIdSchema>(
+	{
+		u: { type: Schema.Types.ObjectId, required: true },
+		m: { type: String, required: true },
+		el: { type: Number, required: true },
+		i: {
+			type: Date,
+			required: false,
+			default: () => new Date() // Ensure a new Date is generated for each document.
+		},
+		__v: { type: Number, required: false }
+	},
+	{
+		collection: 'logThrowObjectId'
+	}
+)
+
+const LogThrowObjectId = model<ILogThrowObjectIdSchema>('LogThrowObjectId', LogThrowObjectIdSchema)
+```
+
+Added in 12.0.0. A thrown-error logging model for the ObjectId user ids of this package: the same fields as [`LogThrow`](#logthrow), with `u` an ObjectId. Backed by collection **`logThrowObjectId`**. Write to it yourself: the package writes neither this model nor `LogThrow` (`logThrow` is a no-op).
+
+**Returns:** `Model<ILogThrowObjectIdSchema>` — the compiled Mongoose model.
+
+**Notes:** `new LogThrowObjectId({ u: userId, m, el })` validates with an ObjectId or with the 24-character hex string of one (Mongoose casts it), and a query `LogThrowObjectId.find({ u: userId })` casts a hex string the same way. A number is refused with `Cast to ObjectId failed`. It has its **own model name and its own collection** on purpose, and `LogThrow` is unchanged: the two never share a collection, because a model of one type reads a document of the other with `u` `undefined`, and two models of one name make Mongoose throw `OverwriteModelError`. Existing `logThrow` data stays where it is and keeps being read by `LogThrow`; nothing is migrated. There is no index and no TTL on the collection; add your own. Which of the two models to import is your choice and the package has no code path that depends on it.
+
+## `IStatsGraphqlObjectIdSchema`
+
+**Import:** `import { IStatsGraphqlObjectIdSchema } from '@axiumine/koa-utils/graphQL/models/MongoDB/log/LogStatsGraphqlObjectId'`
+
+**Signature:**
+```ts
+export interface IStatsGraphqlObjectIdSchema {
+	_id: Types.ObjectId
+	u: Types.ObjectId // user: the ObjectId user id of this package (`UserBase._id`, `ctx.state.user.id`)
+	n: string // query name
+	i: Date // inserted
+	s: number // status
+	m: number // msTot
+	__v?: number
+}
+```
+
+The document shape for the `logStatsGraphqlObjectId` collection: the same as `IStatsGraphqlSchema` except that `u` is a `Types.ObjectId`. Exported so that a consumer re-exporting `LogStatsGraphqlObjectId` can name the type.
+
+## `LogStatsGraphqlObjectId`
+
+**Import:** `import { LogStatsGraphqlObjectId } from '@axiumine/koa-utils/graphQL/models/MongoDB/log/LogStatsGraphqlObjectId'`
+
+**Signature:**
+```ts
+const StatsGraphqlObjectIdSchema = new Schema<IStatsGraphqlObjectIdSchema>(
+	{
+		u: { type: Schema.Types.ObjectId, required: true },
+		n: { type: String, required: true },
+		s: { type: Number, required: true },
+		m: { type: Number, required: true },
+		i: {
+			type: Date,
+			required: false,
+			default: () => new Date() // Ensure a new Date is generated for each document.
+		},
+		__v: { type: Number, required: false }
+	},
+	{
+		collection: 'logStatsGraphqlObjectId'
+	}
+)
+
+const LogStatsGraphqlObjectId = model<IStatsGraphqlObjectIdSchema>('LogStatsGraphqlObjectId', StatsGraphqlObjectIdSchema)
+```
+
+Added in 12.0.0. A per-call GraphQL stats logging model for the ObjectId user ids of this package: the same fields as [`LogStatsGraphql`](#logstatsgraphql) (`u`, `n` the operation name, `s` the status, `m` the elapsed milliseconds, `i` the insertion date), with `u` an ObjectId. Backed by collection **`logStatsGraphqlObjectId`**. Write to it yourself: the package writes neither this model nor `LogStatsGraphql` (`logGraphql` is a no-op).
+
+**Returns:** `Model<IStatsGraphqlObjectIdSchema>` — the compiled Mongoose model.
+
+**Notes:** Same as `LogThrowObjectId`: `u` takes an ObjectId or its 24-character hex string and refuses a number, the model has its own name and its own collection, `LogStatsGraphql` and the `logStatsGraphql` data are untouched and nothing is migrated, and there is no index or TTL.

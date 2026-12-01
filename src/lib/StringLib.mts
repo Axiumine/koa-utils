@@ -63,9 +63,9 @@ export class StringLib {
 	 *
 	 * NOT an XSS defence: do not put the result in an HTML body or in an attribute. Only a complete `<...>` span is
 	 * removed. A `<` with no `>` after it, every `"` and `'`, and every entity stay as they are, so
-	 * `"><img src=x onerror=alert(1) x=` comes back unchanged and still breaks out of an attribute or a tag. Encode
-	 * the text for the place it goes to (HTML text, attribute, URL) with an encoder of your own: the one this package
-	 * uses for its mails is internal and not exported.
+	 * `"><img src=x onerror=alert(1) x=` comes back unchanged and still breaks out of an attribute or a tag. To put
+	 * text in HTML, encode it with `escapeHtml` (`@axiumine/koa-utils/lib/escapeHtml`, the encoder of this package's own
+	 * mails): it is for HTML text and for a quoted attribute value, not for a URL and not for the inside of a script.
 	 */
 	cleanHtml(str: string): string {
 		return stripTags(str)
@@ -73,7 +73,8 @@ export class StringLib {
 
 	/**
 	 * Same as {@link StringLib.cleanHtml}, and `undefined` passes through. The same warning holds: NOT an XSS defence,
-	 * the output is not safe in an HTML body or in an attribute.
+	 * the output is not safe in an HTML body or in an attribute. Use `escapeHtml` (`@axiumine/koa-utils/lib/escapeHtml`)
+	 * for that.
 	 */
 	cleanHtmlUndefined(str: string | undefined): string | undefined {
 		return typeof str === 'undefined' ? str : stripTags(str)
@@ -174,7 +175,9 @@ export class StringLib {
 	 *
 	 * NOT safe for untrusted input: neither `link` nor `linkText` is escaped, and the URL scheme is not checked. A `'`
 	 * in `link` ends the attribute and can add one (`x' onmouseover='alert(1)`), a `javascript:` URL is kept, and
-	 * markup in `linkText` stays markup. Pass only values you built yourself, or encode them first.
+	 * markup in `linkText` stays markup. Pass only values you built yourself, or encode them first: `escapeHtml`
+	 * (`@axiumine/koa-utils/lib/escapeHtml`) for both arguments, after you have checked that `link` is an `http:` or
+	 * `https:` URL, because the encoder keeps a `javascript:` scheme.
 	 */
 	makeLink(link: string, linkText: string = ''): string {
 		return `<a target='_blank' href='${link}'>${linkText === '' ? link : linkText}</a>`

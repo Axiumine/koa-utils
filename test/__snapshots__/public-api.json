@@ -126,8 +126,14 @@
 	"./graphQL/models/MongoDB/log/LogStatsGraphql": [
 		"LogStatsGraphql"
 	],
+	"./graphQL/models/MongoDB/log/LogStatsGraphqlObjectId": [
+		"LogStatsGraphqlObjectId"
+	],
 	"./graphQL/models/MongoDB/log/LogThrow": [
 		"LogThrow"
+	],
+	"./graphQL/models/MongoDB/log/LogThrowObjectId": [
+		"LogThrowObjectId"
 	],
 	"./graphQL/schema/GraphQLInput/GraphQLInputLogin": [
 		"GraphQLInputLogin"
@@ -727,6 +733,9 @@
 	],
 	"./lib/encryptPassword": [
 		"encryptPassword"
+	],
+	"./lib/escapeHtml": [
+		"escapeHtml"
 	],
 	"./lib/hash": [
 		"compareHashAsync"

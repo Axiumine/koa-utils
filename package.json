@@ -371,9 +371,17 @@
 			"import": "./dist/graphQL/models/MongoDB/log/LogStatsGraphql.mjs",
 			"types": "./dist/graphQL/models/MongoDB/log/LogStatsGraphql.d.mts"
 		},
+		"./graphQL/models/MongoDB/log/LogStatsGraphqlObjectId": {
+			"import": "./dist/graphQL/models/MongoDB/log/LogStatsGraphqlObjectId.mjs",
+			"types": "./dist/graphQL/models/MongoDB/log/LogStatsGraphqlObjectId.d.mts"
+		},
 		"./graphQL/models/MongoDB/log/LogThrow": {
 			"import": "./dist/graphQL/models/MongoDB/log/LogThrow.mjs",
 			"types": "./dist/graphQL/models/MongoDB/log/LogThrow.d.mts"
+		},
+		"./graphQL/models/MongoDB/log/LogThrowObjectId": {
+			"import": "./dist/graphQL/models/MongoDB/log/LogThrowObjectId.mjs",
+			"types": "./dist/graphQL/models/MongoDB/log/LogThrowObjectId.d.mts"
 		},
 		"./graphQL/models/MongoDB/UserBase": {
 			"import": "./dist/graphQL/models/MongoDB/UserBase.mjs",
@@ -1254,6 +1262,10 @@
 		"./lib/encryptPassword": {
 			"import": "./dist/lib/encryptPassword.mjs",
 			"types": "./dist/lib/encryptPassword.d.mts"
+		},
+		"./lib/escapeHtml": {
+			"import": "./dist/lib/escapeHtml.mjs",
+			"types": "./dist/lib/escapeHtml.d.mts"
 		},
 		"./lib/hash": {
 			"import": "./dist/lib/hash.mjs",

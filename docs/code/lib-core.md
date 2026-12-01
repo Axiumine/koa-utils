@@ -1,6 +1,6 @@
 # Lib — Auth, Tokens, Crypto, Validation
 
-Core, dependency-light building blocks used across the auth flow (`signUp` → `login*` → `refresh` → `logout`) and by any resolver that touches user input. This covers opaque token generation with jittered access-token TTL, the Koa cookie option presets and the `setLoginCookies` helper, bcrypt password hashing, the email-verification hash, length validators for email/password, shared numeric constants, the `tryCatchRethrow` error normalizer used at the edge of every mutation, an enum-membership guard, a `sleepMs` delay helper, and a small onboarding-data projector. Most of these are single-purpose functions meant to be composed inside resolvers rather than used standalone.
+Core, dependency-light building blocks used across the auth flow (`signUp` → `login*` → `refresh` → `logout`) and by any resolver that touches user input. This covers opaque token generation with jittered access-token TTL, the Koa cookie option presets and the `setLoginCookies` helper, bcrypt password hashing, the email-verification hash, length validators for email/password, shared numeric constants, the `escapeHtml` encoder for HTML text and quoted attribute values, the `tryCatchRethrow` error normalizer used at the edge of every mutation, an enum-membership guard, a `sleepMs` delay helper, and a small onboarding-data projector. Most of these are single-purpose functions meant to be composed inside resolvers rather than used standalone.
 
 ## `generateAccessToken`
 
@@ -389,6 +389,47 @@ A numeric enum compiles to an object that also maps each number back to its memb
 **Returns:** `void`.
 
 **Throws:** `throwErrorWrongUserInput('Wrong enum value')` (400-class GraphQL error) — when `value` is not one of the enum's values (`Object.values(enumObj)` without the reverse-mapping entries of a numeric enum).
+
+## `escapeHtml`
+
+**Import:** `import { escapeHtml } from '@axiumine/koa-utils/lib/escapeHtml'`
+
+**Signature:**
+```ts
+export function escapeHtml(value: string | number): string
+```
+
+Encodes a value so that it is inert in HTML text and inside a **quoted** attribute value. It is the encoder the package applies to every value it puts in the HTML part of its own mails (`SocketLabsLib`, see [Email](./email.md)); this export hands the same function to your code. Use it instead of `StringLib.cleanHtml` (which only strips complete `<...>` spans and is not an XSS defence, see [Lib — Utility Classes](./lib-utilities.md#stringlib)) and around the two arguments of `StringLib.makeLink`.
+
+| Character | Becomes |
+|---|---|
+| `&` | `&amp;` |
+| `<` | `&lt;` |
+| `>` | `&gt;` |
+| `"` | `&quot;` |
+| `'` | `&#39;` |
+
+Every other character, non-ASCII included, is left as it is, so the output is meant for a page or a mail sent as UTF-8. `&` is encoded first, so an entity that is already in the input is encoded too: `escapeHtml('&lt;')` is `&amp;lt;`, and shows as typed (the four characters `&lt;`). A number gives its `String()` text (`1e21` gives `1e+21`). Any other value is converted with `String(value)` first, as the string concatenation it replaced did (a JavaScript caller passing an `Error` gets its `Error: ...` text, encoded), so the TypeScript type is the contract and a value whose `toString` throws makes the call throw.
+
+```ts
+import { escapeHtml } from '@axiumine/koa-utils/lib/escapeHtml'
+
+const html = `<p title="${escapeHtml(title)}">Hello ${escapeHtml(name)}</p>`
+```
+
+**What it is not for.** The contract is HTML text and a quoted attribute value, in both quote styles, and nothing more:
+
+- **A URL.** A `javascript:` or `data:` scheme passes through unchanged. Allow only `http:` and `https:` (parse the value, do not test a string prefix), and only then encode the whole URL as an attribute value: `<a href="${escapeHtml(url)}">`.
+- **An unquoted attribute value.** The encoder leaves spaces alone, so `<input value=${escapeHtml(x)}>` can still gain an attribute. Always quote.
+- **The inside of `<script>`, `<style>` or an inline event handler (`onclick="..."`).** Those contexts need their own encoding (a JSON string for a script, for example); HTML entities are decoded before a handler runs.
+
+**Parameters:**
+
+| Name | Type | Description |
+|---|---|---|
+| value | `string \| number` | The text (or number) to encode |
+
+**Returns:** `string` — the encoded text.
 
 ## `sleepMs`
 

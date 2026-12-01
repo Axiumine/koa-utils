@@ -268,6 +268,7 @@ import { generateAccessToken, generateRefreshToken, accessTokenExpiry, REFRESH_T
 import { setLoginCookies } from '@axiumine/koa-utils/lib/setLoginCookies'
 import { DateLib } from '@axiumine/koa-utils/lib/DateLib'
 import { StringLib } from '@axiumine/koa-utils/lib/StringLib'
+import { escapeHtml } from '@axiumine/koa-utils/lib/escapeHtml' // HTML text and quoted attribute values; not for URLs or scripts
 ```
 
 ## Auth flow

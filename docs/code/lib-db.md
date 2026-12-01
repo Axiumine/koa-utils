@@ -71,7 +71,7 @@ const logGraphql: (owner: Types.ObjectId, nome: string, status: number, msTot: n
 
 **Returns:** `void` — nothing is built and nothing is persisted. No collection is touched.
 
-**Notes:** The module no longer imports the `LogStatsGraphql` model, so importing this subpath no longer loads `mongoose` at runtime (its `.d.mts` still names `Types.ObjectId`). To record a call, write the document yourself through the `LogStatsGraphql` model (collection `logStatsGraphql`; see `docs/code/graphql-models.md`). The function is still referenced, commented out, from `src/koa/logRequestToDb.mts`.
+**Notes:** The module no longer imports the `LogStatsGraphql` model, so importing this subpath no longer loads `mongoose` at runtime (its `.d.mts` still names `Types.ObjectId`). To record a call, write the document yourself through the `LogStatsGraphqlObjectId` model (collection `logStatsGraphqlObjectId`, `u` is an ObjectId, as the `owner` above) or, for a numeric user id, through `LogStatsGraphql` (collection `logStatsGraphql`); see `docs/code/graphql-models.md`. The function is still referenced, commented out, from `src/koa/logRequestToDb.mts`.
 
 ## `logThrow`
 
@@ -93,7 +93,7 @@ const logThrow: (log: string, errLevel: number) => void
 
 **Returns:** `void` — nothing is built and nothing is persisted. No collection is touched.
 
-**Notes:** The module no longer imports the `LogThrow` model or `mongoose`, so importing this subpath loads neither. To record an error, write the document yourself through the `LogThrow` model (collection `logThrow`; see `docs/code/graphql-models.md`). Source comments keep the original, never implemented intent: send an email on log, with a flood-guard against the last sent email (possibly via a TTL-indexed collection or an admin-configurable kill switch).
+**Notes:** The module no longer imports the `LogThrow` model or `mongoose`, so importing this subpath loads neither. To record an error, write the document yourself through the `LogThrowObjectId` model (collection `logThrowObjectId`, `u` is an ObjectId) or, for a numeric user id, through `LogThrow` (collection `logThrow`); see `docs/code/graphql-models.md`. Source comments keep the original, never implemented intent: send an email on log, with a flood-guard against the last sent email (possibly via a TTL-indexed collection or an admin-configurable kill switch).
 
 ## `ILoginSetPaths`
 

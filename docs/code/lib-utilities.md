@@ -1,6 +1,6 @@
 # Lib — Utility Classes
 
-This section documents the small, dependency-free helper classes in `src/lib/`: `ArrayLib`, `DateLib`, `NumLib` and `StringLib`, plus the standalone functions in `src/lib/Redis/`: `buildPrefixedRedisKey`, and the three session-revocation helpers `revokeUserSessions`, `ensureUserStamp` and `readUserStamp`. They provide array diffing, legacy date parsing/formatting, comma-decimal number parsing, tag-stripping/random-value/link helpers used throughout the resolvers and middleware, Redis key prefixing, and the per-user mark that ends every session of a user at once. **Import note:** despite the shared naming convention, only `DateLib` and `NumLib` expose `static` methods callable directly on the class; `ArrayLib` and `StringLib` declare plain instance methods, so consumers must `new` them first (e.g. `new StringLib().makeLink(...)`); `buildPrefixedRedisKey` is a plain function, not a class member. `RedisBoolean` and its `toRedisBooleanValue` / `fromRedisBooleanValue` codec are documented in [Lib — DB Error Mapping & Redis Booleans](./lib-datasource-errors.md), not here.
+This section documents the small, dependency-free helper classes in `src/lib/`: `ArrayLib`, `DateLib`, `NumLib` and `StringLib`, plus the standalone functions in `src/lib/Redis/`: `buildPrefixedRedisKey`, and the three session-revocation helpers `revokeUserSessions`, `ensureUserStamp` and `readUserStamp`. They provide array diffing, legacy date parsing/formatting, strict decimal number parsing (`.` or `,`), tag-stripping/random-value/link helpers used throughout the resolvers and middleware, Redis key prefixing, and the per-user mark that ends every session of a user at once. **Import note:** despite the shared naming convention, only `DateLib` and `NumLib` expose `static` methods callable directly on the class; `ArrayLib` and `StringLib` declare plain instance methods, so consumers must `new` them first (e.g. `new StringLib().makeLink(...)`); `buildPrefixedRedisKey` is a plain function, not a class member. `RedisBoolean` and its `toRedisBooleanValue` / `fromRedisBooleanValue` codec are documented in [Lib — DB Error Mapping & Redis Booleans](./lib-datasource-errors.md), not here.
 
 ## `ArrayLib`
 
@@ -113,7 +113,7 @@ export class NumLib {
 }
 ```
 
-Single-purpose numeric helper for parsing a number typed with a comma as the decimal separator. It is **not** a locale-aware parser: it handles that one case and nothing else (see the warning below). Its member is `static`.
+Single-purpose numeric helper for parsing a number typed with `.` or `,` as the decimal separator. It is strict since 12.0.0 (see below) and it is **not** a locale-aware parser: it does not read thousands separators. Its member is `static`.
 
 ### `NumLib.parseFloatFixed(val)`
 
@@ -122,32 +122,32 @@ Single-purpose numeric helper for parsing a number typed with a comma as the dec
 static parseFloatFixed(val: string): number
 ```
 
-Replaces every comma (`,`) in the input with a period (`.`) — since native `parseFloat` only recognizes `.` as the decimal separator — then parses the result with `parseFloat`. It handles a single comma used as the decimal separator (e.g. `"3,14"` → `3.14`).
-
-**Warning — it does not validate the format.** Every comma becomes a dot and `parseFloat` stops at the first character it cannot read, so input that is not a plain number usually gives a wrong number, not `NaN`, and can even give `Infinity`:
+Returns the number if the **whole** input is one plain number, and `NaN` otherwise. A plain number is an optional sign (`+` or `-`), one or more ASCII digits, and optionally one `.` or `,` followed by one or more digits, with blanks allowed at either end. The pattern is `/^\s*[+-]?\d+(?:[.,]\d+)?\s*$/`. The comma is turned into a dot, then the text is read with `parseFloat`, so `"3,14"` and `"3.14"` are both `3.14`. A number beyond the range of a double (larger than about `1.8e308`, written out in digits) also gives `NaN`, so the result is either `NaN` or a finite number: `Number.isNaN(result)` is a complete validity check.
 
 | Input | Result | Why |
 |---|---|---|
-| `'3,14'` | `3.14` | the supported case |
-| `'1.234,56'` | `1.234` | thousands separator: becomes `1.234.56`, `parseFloat` stops at the second dot |
-| `'1,234.56'` | `1.234` | same, with the separators the other way round |
-| `'1,2,3'` | `1.2` | every comma becomes a dot, parsing stops at the second one |
-| `'12abc'` | `12` | trailing characters are ignored |
-| `'1e3'` | `1000` | exponent notation is read |
-| `'1,5e2'` | `150` | the comma becomes a dot, then the exponent is read |
-| `'1e400'` | `Infinity` | exponent past the range of a double |
-| `'Infinity'`, `'-Infinity'` | `Infinity`, `-Infinity` | `parseFloat` reads the word |
-| `'0x10'` | `0` | `parseFloat` reads the `0`, then stops at `x` (hex is not read) |
+| `'3,14'`, `'3.14'` | `3.14` | one decimal separator, digits on both sides |
+| `'-42'`, `'+7'`, `' 12 '` | `-42`, `7`, `12` | a sign and blanks at either end are accepted |
+| `'1.234'`, `'1,234'` | `1.234` | a lone separator is a decimal, even before three digits (see below) |
+| `'1.234,56'` | `NaN` | thousands separator (11.x gave `1.234`, a 1000-fold error) |
+| `'1,234.56'`, `'1 234,56'`, `'1’234,56'` | `NaN` | grouping in any other style |
+| `'1,2,3'`, `'1.2.3'` | `NaN` | more than one separator |
+| `'12abc'`, `'50%'`, `'3,5 kg'` | `NaN` | trailing text (11.x gave `12`, `50`, `3.5`) |
+| `'1e3'`, `'1,5e2'`, `'1e400'` | `NaN` | no exponent |
+| `'Infinity'`, `'-Infinity'`, `'0x10'` | `NaN` | no words, no hex |
+| `'.5'`, `'1.'`, `''` | `NaN` | digits are needed on both sides of a separator, and at least one digit |
 
-A `1.234,56` typed by a user in an amount field is read as `1.234`, a 1000-fold error that nothing reports. `NaN` is not the only non-number result either: `Number.isNaN(result)` is not a validity check, because `Infinity` passes it. Do not feed a price or a quantity through it without checking the format first (for example with your own pattern such as `/^\s*[+-]?\d+(?:[.,]\d+)?\s*$/`, then calling it).
+A lone separator before exactly three digits stays a decimal: `'1.234'` is `1.234`, not `1234`. A German `1.234` means 1234, and nothing in the text tells the two apart, so only a locale can decide. If your input can be grouped, parse it by the locale of the user (or refuse a grouped input) before you call this method.
+
+**Breaking in 12.0.0.** Through 11.0.0 every comma became a dot and `parseFloat` read what it could, so `'1.234,56'` gave `1.234` and `'12abc'` gave `12`. Those inputs now give `NaN`. A caller that fed it text with a unit or a percent sign (`'12px'`, `'50%'`, `'3,5 kg'`) must cut the unit off first. A caller that stores the result in a Mongoose `Number` path sees a cast error where it used to store a wrong number. A value that is not a string still throws a `TypeError`, as before.
 
 **Parameters:**
 
 | Name | Type | Description |
 |---|---|---|
-| val | string | Numeric string, potentially using `,` as the decimal separator. No thousands separators, no trailing text: see the warning above. |
+| val | string | The text of one number, with `.` or `,` as the decimal separator. No thousands separator, no exponent, no unit. |
 
-**Returns:** `number` — the parsed floating-point value, or `NaN` if the (comma-normalized) string does not *start* with a number (`'abc'`, `''`). A string that starts with a number but continues with other characters is not `NaN`: the number is returned and the rest is dropped. `'1e400'` and `'Infinity'` give `Infinity`, which is a number as far as `Number.isNaN` is concerned: check `Number.isFinite(result)` as well, or validate the format first.
+**Returns:** `number` — the parsed value, or `NaN` when the whole input is not one plain number or the number is beyond the range of a double.
 
 ## `StringLib`
 
@@ -170,7 +170,7 @@ export class StringLib {
 
 Tag stripping, random-value generation, date formatting and link-building helpers. All members are **instance** methods (no `static`); instantiate with `new StringLib()` before calling.
 
-**Warning — `cleanHtml`, `cleanHtmlUndefined` and `makeLink` are not an XSS defence.** `cleanHtml` removes only complete `<...>` spans, and `makeLink` escapes nothing. Do not put the output of either in an HTML body or in an attribute, and do not build a link from a value a user controls. Encode every untrusted value for the place it goes to (HTML text, attribute, URL) with an encoder of your own: `escapeHtml`, the one this package uses for its mails (through `SocketLabsLib`), is internal and not exported. The package's own mails are not affected: they escape first, then build the link.
+**Warning — `cleanHtml`, `cleanHtmlUndefined` and `makeLink` are not an XSS defence.** `cleanHtml` removes only complete `<...>` spans, and `makeLink` escapes nothing. Do not put the output of either in an HTML body or in an attribute, and do not build a link from a value a user controls. To put an untrusted value in HTML, encode it with [`escapeHtml`](./lib-core.md#escapehtml) (`@axiumine/koa-utils/lib/escapeHtml`), the encoder the package uses for its own mails: it is correct for HTML text and for a quoted attribute value, and not for a URL (a `javascript:` scheme survives it) or for the inside of a script. The package's own mails are not affected: they escape first, then build the link.
 
 ### `cleanHtml(str)`
 
@@ -183,7 +183,7 @@ Strips every HTML tag from the string. A tag starts at a `<`, holds at least one
 
 Runs in linear time (a single left-to-right scan with `indexOf`). Through 7.1.0 it was `str.replace(/(<([^>]+)>)/gi, '')`, which is quadratic on input with many `<` and no `>` (ReDoS, CWE-1333: 80,000 characters took about 1.9 s). The output is byte-identical to that regex for every string input; a differential spec in `test/lib/StringLib.cleanHtml.spec.mts` keeps the old regex as an oracle.
 
-**Not safe in HTML.** Only a complete `<...>` span is removed. A `<` with no `>` after it, every `"` and `'`, and every entity stay. `cleanHtml('"><img src=x onerror=alert(1) x=')` returns its input unchanged, and `` `<input value="${cleanHtml(x)}">` `` with that input is `<input value=""><img src=x onerror=alert(1) x=">`. `cleanHtml('" onmouseover="alert(1)')` keeps the quotes and the attribute injection. The behaviour is deliberate (the output is pinned as byte-identical to the old regex): use it to drop markup from plain text, never to make text safe for HTML.
+**Not safe in HTML.** Only a complete `<...>` span is removed. A `<` with no `>` after it, every `"` and `'`, and every entity stay. `cleanHtml('"><img src=x onerror=alert(1) x=')` returns its input unchanged, and `` `<input value="${cleanHtml(x)}">` `` with that input is `<input value=""><img src=x onerror=alert(1) x=">`. `cleanHtml('" onmouseover="alert(1)')` keeps the quotes and the attribute injection. The behaviour is deliberate (the output is pinned as byte-identical to the old regex): use it to drop markup from plain text, never to make text safe for HTML. For that, use [`escapeHtml`](./lib-core.md#escapehtml).
 
 A value that is not a string throws a `TypeError` (`cleanHtml expects a string`), as the regex form did: an array or a Buffer has no `replace`, and letting it through the scanner would return it unstripped. A `String` object is accepted and gives a primitive string.
 
@@ -318,7 +318,7 @@ makeLink(link: string, linkText: string = ''): string
 
 Builds an HTML anchor tag opening in a new tab: `<a target='_blank' href='${link}'>${linkText === '' ? link : linkText}</a>`. If `linkText` is omitted (or an empty string), the link URL itself is used as the visible text.
 
-**Not safe for untrusted input.** Neither argument is escaped and the URL scheme is not checked. `makeLink("x' onmouseover='alert(1)")` gives `<a target='_blank' href='x' onmouseover='alert(1)'>…</a>`, `makeLink('javascript:alert(1)', 'click')` keeps the `javascript:` URL, and markup in `linkText` stays markup. Pass only values you built yourself, or encode them first (and allow only `http:` / `https:` URLs). The mails of this package call it only through a helper that escapes both values first.
+**Not safe for untrusted input.** Neither argument is escaped and the URL scheme is not checked. `makeLink("x' onmouseover='alert(1)")` gives `<a target='_blank' href='x' onmouseover='alert(1)'>…</a>`, `makeLink('javascript:alert(1)', 'click')` keeps the `javascript:` URL, and markup in `linkText` stays markup. Pass only values you built yourself, or encode them first: check that `link` is an `http:` or `https:` URL, then pass both arguments through [`escapeHtml`](./lib-core.md#escapehtml) (`new StringLib().makeLink(escapeHtml(url), escapeHtml(text))`; the encoder keeps a `javascript:` scheme, so the scheme check cannot be skipped). The mails of this package call it only through a helper that escapes both values first.
 
 **Parameters:**
 
@@ -528,4 +528,4 @@ for await (const account of Account.find({ $or: [{ 'account.disabled': true }, {
 }
 ```
 
-Run it from a process that called `RedisConnect()` and uses the same `REDIS_KEY`. Once you clear the flag the sweep no longer selects the account, and its next login gets a session stamped with the mark that is then current. The filter matches a stored boolean `true` only. A database that still holds the string `'true'` in `account.disabled` or `account.deleted` (the schema was `type: String` through 5.0.3) is skipped by the sweep, so run `scripts/migrate-account-disabled-to-boolean.mjs` once first.
+Run it from a process that called `RedisConnect()` and uses the same `REDIS_KEY`. Once you clear the flag the sweep no longer selects the account, and its next login gets a session stamped with the mark that is then current. The filter matches a stored boolean `true` only. A database that still holds the string `'true'` in `account.disabled` or `account.deleted` (the schema was `type: String` through 5.0.3) is skipped by the sweep, so run `scripts/migrate-account-disabled-to-boolean.mjs` once first. The script is not in the npm package: get the copy at tag `v12.0.0` or later (only that copy has the compare-and-set write) from `https://raw.githubusercontent.com/Axiumine/koa-utils/v12.0.0/scripts/migrate-account-disabled-to-boolean.mjs`, or with `git clone --depth 1 --branch v12.0.0 https://github.com/Axiumine/koa-utils.git`; details in [graphql-models.md](./graphql-models.md).
