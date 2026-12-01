@@ -5,7 +5,7 @@ Repo-wide rules in root `CLAUDE.md`. Editing this file → Rule 0 there first (c
 ## Shapes
 
 - **New error** → wrap `throwGraphQLError(status, title, desc)` in new `src/graphQL/throw/throwXxxError.mts`. Never raw `GraphQLError` from business code.
-- **New mutation** → export obj with `description`, `type`, `args`, `resolve`. DB work in `mongoose.startSession()` + `session.withTransaction(...)`, `endSession()` in `finally`. Catch with `tryCatchRethrow(e as GraphQLError | Error)`.
+- **New mutation** → export obj with `description`, `type`, `args`, `resolve`. DB work in `mongoose.startSession()` + `session.withTransaction(...)`, `endSession()` in `finally`. Catch with `catch (e: unknown) { tryCatchRethrow(e) }`. Param `unknown` → no cast, no `GraphQLError` import for it.
 - **Login mutations (`login4Ever`, `loginAdmin`, `loginRememberme`) never call Sentry direct.** Catch = `tryCatchRethrow` only → it report once an error that is not `GraphQLError` / dup key / `[Validator]`. Wrong password / unknown address / disabled = expected `GraphQLError` 401/403 → answered, never reported (1 event per wrong login = anyone burn consumer Sentry quota; no limiter). Pinned in `loginMutations.mutation.spec.mts`.
 - **Mongo errors in mutation: no branching.** `tryCatchRethrow` → `throwIfMongoErr` map `DuplicateKeyError` → 409, `[Validator]`-prefixed msg → 400.
 - Resolver take email/pwd → `email.toLowerCase().trim()`, then `checkEmailLen(uEmail)` / `checkPwdLen(password)`. First thing.

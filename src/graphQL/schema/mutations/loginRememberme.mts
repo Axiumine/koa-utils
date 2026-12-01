@@ -7,7 +7,7 @@ import { ensureLoginStamp } from '@private/graphQL/schema/mutations/ensureLoginS
 import { issueLoginSession } from '@private/graphQL/schema/mutations/issueLoginSession.mjs'
 import { updateLoginStatsRememberme } from '@private/graphQL/schema/mutations/updateLoginStatsRememberme.mjs'
 import { LoginType } from '@stypes/LoginType.mjs'
-import { GraphQLBoolean, GraphQLError, GraphQLNonNull, GraphQLString } from 'graphql'
+import { GraphQLBoolean, GraphQLNonNull, GraphQLString } from 'graphql'
 import mongoose, { Types } from 'mongoose'
 
 /** Arguments accepted by the `loginRememberme` mutation. Exported so a consumer re-exporting the bound mutation can name its type. */
@@ -58,7 +58,7 @@ export const loginRememberme = {
 			}
 		} catch (e: unknown) {
 			// A failed login is an expected GraphQLError and is answered, not reported. `tryCatchRethrow` reports any other error, once.
-			tryCatchRethrow(e as GraphQLError | Error)
+			tryCatchRethrow(e)
 		} finally {
 			await session.endSession()
 		}

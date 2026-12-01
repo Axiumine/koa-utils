@@ -5,9 +5,9 @@ import { GraphQLError } from 'graphql'
 
 import { throwIfMongoErr } from './MongoDB/throwIfMongoErr.mjs'
 
-// Typed `GraphQLError | Error`: callers write `tryCatchRethrow(e as GraphQLError | Error)`. A `catch` can still hand over
-// undefined, null or a string. `throwIfMongoErr` reads `e` defensively and the else branch reports it and answers 500.
-export function tryCatchRethrow(e: GraphQLError | Error) {
+// Typed `unknown`: a `catch` can hand over any value (undefined, null, a string), so callers pass `e` as it is, with no
+// cast. `throwIfMongoErr` reads `e` defensively and the else branch reports it and answers 500.
+export function tryCatchRethrow(e: unknown) {
 	throwIfMongoErr(e)
 
 	// else throw here

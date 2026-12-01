@@ -7,7 +7,7 @@ import { ensureLoginStamp } from '@private/graphQL/schema/mutations/ensureLoginS
 import { issueLoginSession } from '@private/graphQL/schema/mutations/issueLoginSession.mjs'
 import { updateAdminLoginStats } from '@private/graphQL/schema/mutations/updateAdminLoginStats.mjs'
 import { LoginType } from '@stypes/LoginType.mjs'
-import { GraphQLBoolean, GraphQLError, GraphQLNonNull, GraphQLString } from 'graphql'
+import { GraphQLBoolean, GraphQLNonNull, GraphQLString } from 'graphql'
 import mongoose, { Types } from 'mongoose'
 
 /** Arguments accepted by the `loginAdmin` mutation. Exported so a consumer re-exporting the bound mutation can name its type. */
@@ -61,7 +61,7 @@ export const loginAdmin = {
 			}
 		} catch (e: unknown) {
 			// A failed login is an expected GraphQLError and is answered, not reported. `tryCatchRethrow` reports any other error, once.
-			tryCatchRethrow(e as GraphQLError | Error)
+			tryCatchRethrow(e)
 		} finally {
 			await session.endSession()
 		}

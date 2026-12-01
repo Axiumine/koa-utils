@@ -1,6 +1,5 @@
 import { DEFAULT_RESET_PWD_PATHS, IResetPwdPaths, TAccessModel } from '@lib/access/accessPaths.mjs'
 import { tokenDigest } from '@lib/access/tokenDigest.mjs'
-import { IMongoDBError } from '@lib/MongoDB/IMongoDBError.mjs'
 import { throwMongoDBErrors } from '@lib/MongoDB/throwMongoErrors.mjs'
 import { UserBase } from '@models/MongoDB/UserBase.mjs'
 import { ClientSession, Types } from 'mongoose'
@@ -27,7 +26,7 @@ export const createSaveResetReq = (model: TAccessModel, paths: IResetPwdPaths) =
 				{ session, runValidators: true }
 			)
 		} catch (e) {
-			throw throwMongoDBErrors(e as IMongoDBError)
+			throw throwMongoDBErrors(e)
 		}
 	}
 

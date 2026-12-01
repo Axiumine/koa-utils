@@ -7,7 +7,7 @@ import { ensureLoginStamp } from '@private/graphQL/schema/mutations/ensureLoginS
 import { issueLoginSession } from '@private/graphQL/schema/mutations/issueLoginSession.mjs'
 import { updateLoginStats4ever } from '@private/graphQL/schema/mutations/updateLoginStats4ever.mjs'
 import { LoginType } from '@stypes/LoginType.mjs'
-import { GraphQLError, GraphQLNonNull, GraphQLString } from 'graphql'
+import { GraphQLNonNull, GraphQLString } from 'graphql'
 import mongoose, { Types } from 'mongoose'
 
 /** Arguments accepted by the `login4Ever` mutation. Exported so a consumer re-exporting the bound mutation can name its type. */
@@ -56,7 +56,7 @@ export const login4Ever = {
 			}
 		} catch (e: unknown) {
 			// A failed login is an expected GraphQLError and is answered, not reported. `tryCatchRethrow` reports any other error, once.
-			tryCatchRethrow(e as GraphQLError | Error)
+			tryCatchRethrow(e)
 		} finally {
 			await session.endSession()
 		}

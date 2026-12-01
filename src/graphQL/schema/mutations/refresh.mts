@@ -12,7 +12,7 @@ import { refreshCookieMode } from '@private/lib/refreshCookieMode.mjs'
 import * as Sentry from '@private/lib/sentry.mjs'
 import { RefreshType } from '@stypes/RefreshType.mjs'
 import { throwRefreshTokenExpiredOrDeleted } from '@throw/throwRefreshTokenExpiredOrDeleted.mjs'
-import { GraphQLError, GraphQLNonNull } from 'graphql'
+import { GraphQLNonNull } from 'graphql'
 
 loadEnv()
 
@@ -116,7 +116,7 @@ export const refresh = {
 			await discardNewSession(keyAccess, keyRefresh)
 			// Stryker disable next-line StringLiteral: tryCatchRethrow right below always throws (throwIfMongoErr throws or returns, then both branches throw), so this reset is never read by the return
 			accessToken = ''
-			tryCatchRethrow(e as GraphQLError | Error)
+			tryCatchRethrow(e)
 		}
 
 		if (!status) {

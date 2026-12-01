@@ -11,7 +11,7 @@ import { checkEmailSyntax } from '@private/lib/checkEmailSyntax.mjs'
 import * as Sentry from '@private/lib/sentry.mjs'
 import { throwConflictError } from '@throw/throwConflictError.mjs'
 import { throwInternalError } from '@throw/throwInternalError.mjs'
-import { GraphQLBoolean, GraphQLError, GraphQLNonNull, GraphQLString } from 'graphql'
+import { GraphQLBoolean, GraphQLNonNull, GraphQLString } from 'graphql'
 import mongoose from 'mongoose'
 
 /** Arguments accepted by the `signUp` mutation. Exported so a consumer re-exporting the bound mutation can name its type. */
@@ -123,7 +123,7 @@ export const signUp = {
 				attempt.outcome = { kind: 'created', hash: await registerNewUser(uEmail, password, session) }
 			})
 		} catch (e: unknown) {
-			tryCatchRethrow(e as GraphQLError | Error)
+			tryCatchRethrow(e)
 		} finally {
 			await session.endSession()
 		}

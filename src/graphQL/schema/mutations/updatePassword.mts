@@ -10,7 +10,7 @@ import updatePasswordDb, { TUpdatePasswordDb } from '@private/lib/access/db/upda
 import { defaultRevokeSessions } from '@private/lib/access/defaultRevokeSessions.mjs'
 import { revokeAfterCommit } from '@private/lib/access/revokeSessionsStep.mjs'
 import * as Sentry from '@private/lib/sentry.mjs'
-import { GraphQLBoolean, GraphQLError, GraphQLNonNull, GraphQLString } from 'graphql'
+import { GraphQLBoolean, GraphQLNonNull, GraphQLString } from 'graphql'
 import mongoose, { Types } from 'mongoose'
 
 /** Arguments accepted by the `updatePassword` mutation. Exported so a consumer re-exporting the bound mutation can name its type. */
@@ -81,7 +81,7 @@ export const createUpdatePasswordMutation = (deps: IUpdatePasswordDeps) => {
 					confirmTo = await applyPasswordReset(resetDeps, session, { uEmail, hash, password })
 				})
 			} catch (e: unknown) {
-				tryCatchRethrow(e as GraphQLError | Error)
+				tryCatchRethrow(e)
 			} finally {
 				await session.endSession()
 			}

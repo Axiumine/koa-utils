@@ -15,7 +15,7 @@ describe('tryCatchRethrow', () => {
 				tryCatchRethrow({
 					errorResponse: { code: 11000 },
 					message: 'dup'
-				} as never),
+				}),
 			409,
 			'Conflict'
 		)
@@ -23,7 +23,7 @@ describe('tryCatchRethrow', () => {
 
 	it('forwards [Validator] message to 400', () => {
 		expectGraphQLError(
-			() => tryCatchRethrow({ message: '[Validator] bad field' } as never),
+			() => tryCatchRethrow({ message: '[Validator] bad field' }),
 			400,
 			'Bad Request',
 			'bad field'
@@ -76,7 +76,7 @@ describe('tryCatchRethrow', () => {
 	})
 
 	// SECURITY: catch can get any value. Raw TypeError out of the catch block = Sentry skipped + TypeError text to the client.
-	// Param typed narrow (callers cast) → `as never` feeds the non-Error value a cast hides at runtime.
+	// Param `unknown` → non-Error value passed direct, no cast. Narrow param again → `yarn typecheck:tests` fail here.
 	describe('SECURITY: a caught value that is not an Error answers the generic 500 and is reported once', () => {
 		const cases: [string, unknown][] = [
 			['undefined', undefined],
@@ -91,7 +91,7 @@ describe('tryCatchRethrow', () => {
 				const capture = startSentryCapture()
 				try {
 					expectGraphQLError(
-						() => tryCatchRethrow(value as never),
+						() => tryCatchRethrow(value),
 						500,
 						'Internal Server Error',
 						'Error reported to Dev Team.'
@@ -104,7 +104,7 @@ describe('tryCatchRethrow', () => {
 		}
 
 		it('a string that looks like a validator message is not a Validator error: still 500', () => {
-			expectGraphQLError(() => tryCatchRethrow('[Validator] bad' as never), 500, 'Internal Server Error')
+			expectGraphQLError(() => tryCatchRethrow('[Validator] bad'), 500, 'Internal Server Error')
 		})
 	})
 })

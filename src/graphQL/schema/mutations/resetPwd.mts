@@ -9,7 +9,7 @@ import { getResetPwd, TGetResetPwd } from '@private/lib/access/db/getResetPwd.mj
 import { saveResetReq, TSaveResetReq } from '@private/lib/access/db/saveResetReq.mjs'
 import { parseStoredDate } from '@private/lib/access/parseStoredDate.mjs'
 import * as Sentry from '@private/lib/sentry.mjs'
-import { GraphQLBoolean, GraphQLError, GraphQLNonNull, GraphQLString } from 'graphql'
+import { GraphQLBoolean, GraphQLNonNull, GraphQLString } from 'graphql'
 import mongoose from 'mongoose'
 
 /** Arguments accepted by the `resetPwd` mutation. Exported so a consumer re-exporting the bound mutation can name its type. */
@@ -109,7 +109,7 @@ export const createResetPwdMutation = (deps: IResetPwdDeps) => ({
 				} // calculateHash
 			})
 		} catch (e: unknown) {
-			tryCatchRethrow(e as GraphQLError | Error)
+			tryCatchRethrow(e)
 		} finally {
 			await session.endSession()
 		}
