@@ -1,3 +1,4 @@
+import { createOmitSecretPaths } from '@private/lib/access/omitSecretPaths.mjs'
 import { model, Schema, Types } from 'mongoose'
 
 export interface IInfoUserForLogin {
@@ -63,12 +64,18 @@ export interface IUserBaseSchema {
 }
 
 // Read before returning a `UserBase` document, or a query result, to a client:
-// - Nothing is hidden. `login.password` (bcrypt hash), `account.email.hash` (activation token) and `account.resetHash`
-//   (live reset token) have no `select: false`, and the schema has no `toJSON` / `toObject` transform. An unprojected
-//   `find()` / `findOne()` / `lean()`, and `JSON.stringify` of a document, carry all three. Project them out.
+// - Three paths are secrets: `login.password` (bcrypt hash), `account.email.hash` (activation / email-change token digest)
+//   and `account.resetHash` (reset token digest). Each has `select: false`, so a query without a projection, `.lean()` too,
+//   does not return them; a query that needs one names it (`.select('+login.password')`, or an inclusive projection that
+//   lists it). The `toJSON` transform deletes the same paths, so `JSON.stringify(doc)` and `ctx.body = doc` leave them out.
+//   `toObject` is unchanged. Neither covers a parent select (`select('login')`), `aggregate`, `populate` into another
+//   model, the raw driver, or `doc.get(...)`: project what you return.
 // - No index is declared, and none is unique. Two parallel `signUp` calls for one address can both succeed, and every
 //   lookup by `login.email` scans the collection. The consumer creates the unique index.
 // Both points, with the projection and the `createIndex` call: docs/code/graphql-models.md.
+/** The paths `select: false` and the `toJSON` transform keep out: the password hash and the two token slots. */
+const USER_BASE_SECRET_PATHS = ['login.password', 'account.email.hash', 'account.resetHash'] as const
+
 const UserBaseSchema: Schema<IUserBaseSchema> = new Schema(
 	{
 		login: {
@@ -80,7 +87,8 @@ const UserBaseSchema: Schema<IUserBaseSchema> = new Schema(
 				},
 				password: {
 					type: String,
-					required: true
+					required: true,
+					select: false
 				},
 				firstLogin: {
 					type: Date,
@@ -113,7 +121,8 @@ const UserBaseSchema: Schema<IUserBaseSchema> = new Schema(
 						},
 						hash: {
 							type: String,
-							required: false
+							required: false,
+							select: false
 						},
 						newEmailTmp: {
 							type: String,
@@ -152,7 +161,8 @@ const UserBaseSchema: Schema<IUserBaseSchema> = new Schema(
 				},
 				resetHash: {
 					type: String,
-					required: false
+					required: false,
+					select: false
 				},
 				// Boolean, matching IUserBaseSchema. It was String, and that inverted the flag: a
 				// hydrated read (infoUserForLogin uses .exec(), not .lean()) cast a stored `false`
@@ -189,7 +199,8 @@ const UserBaseSchema: Schema<IUserBaseSchema> = new Schema(
 		}
 	},
 	{
-		collection: 'user'
+		collection: 'user',
+		toJSON: { transform: createOmitSecretPaths(USER_BASE_SECRET_PATHS) }
 	}
 )
 

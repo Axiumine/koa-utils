@@ -192,7 +192,7 @@ Verifies a clear-text password against a bcrypt hash (`@node-rs/bcrypt.compare`)
 export function emailHash(): string
 ```
 
-Generates a random verification-hash string of length `EMAIL_HASH_LEN` (50) using `StringLib.randomString`. Used by `signUp` (and email-change flows) to produce the `account.email.hash` value embedded in the verify-email link, later matched by `routerVerifyEmail`.
+Generates a random verification-hash string of length `EMAIL_HASH_LEN` (50) using `StringLib.randomString`. Used by `signUp` (and email-change flows) to produce the token embedded in the verify-email link, later matched by `routerVerifyEmail`. The token is mailed as it is, and the row stores only its `tokenDigest` in `account.email.hash` (see [`tokenDigest`](./lib-access.md#tokendigest)); the reset flow mints its token the same way and stores the digest in `account.resetHash`.
 
 **Returns:** `string` — a random string of length 50.
 

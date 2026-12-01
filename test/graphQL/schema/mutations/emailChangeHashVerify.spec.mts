@@ -14,6 +14,8 @@
  * - hash mismatch + requestTimes defined → incReqTimes + mail wrongHash(requestTimes + 1) → return false
  * - strike > 5 → no wrongHash mail (builder throw past 5)
  * - stored hash '' → never match, even for sent ''
+ * - stored = digest (new rows) or raw 50 chars (rows before upgrade) → right token matches; other shape → never matches
+ * - SECURITY: stored digest submitted as the hash → no match, strike (digest never accepted through raw compare)
  * - several rows share newEmailTmp → row whose stored hash match is the one confirmed; none match → first struck
  * - read has NO sort (index walk costs more than scan), cap 100 examined (101 read), rows put in _id order in memory
  * - at cap → as before; past cap → Sentry (fixed text), a miss strikes nobody
@@ -27,6 +29,7 @@ import {
 	emailChangeHashVerify
 } from '../../../../dist/graphQL/schema/mutations/emailChangeHashVerify.mjs'
 import { DEFAULT_VERIFY_EMAIL_PATHS } from '@lib/access/accessPaths.mjs'
+import { tokenDigest } from '@lib/access/tokenDigest.mjs'
 import { UserBase } from '@models/MongoDB/UserBase.mjs'
 import { SocketLabsLib } from '@email/SocketLabsLib.mjs'
 import { expect } from 'chai'
@@ -38,6 +41,7 @@ import { probeDigestInputs } from '../../../helpers/digestInputProbe.mjs'
 import { fakeVerifyEmailMailer } from '../../../helpers/fakeVerifyEmailMailer.mjs'
 import { flushDetached } from '../../../helpers/flushDetached.mjs'
 import { probeSentry } from '../../../helpers/sentryProbe.mjs'
+import { STORED_A, STORED_B, TOKEN_A, TOKEN_B } from '../../../helpers/tokenFixtures.mjs'
 import { expectOneDigestCompare, releaseTimingSafeEqual, stubTimingSafeEqual } from '../../../helpers/timingSafeEqualProbe.mjs'
 
 // ---------------------------------------------------------------------------
@@ -100,8 +104,11 @@ function makeFindOneChain(value: unknown) {
 	return makeFindChain(value === null ? [] : [value])
 }
 
+// `hash` = raw token owner hold → row store its digest (shape package write). `stored` = exact stored value:
+// legacy raw token, planted digest, empty or odd shape.
 function fakeUser(overrides: {
 	hash?: string
+	stored?: string
 	dateLastReq?: Date
 	requestTimes?: number
 	deleted?: boolean
@@ -111,7 +118,7 @@ function fakeUser(overrides: {
 		_id: new Types.ObjectId(),
 		account: {
 			email: {
-				hash: overrides.hash ?? 'correctHash',
+				hash: overrides.stored ?? tokenDigest(overrides.hash ?? 'correctHash'),
 				dateLastReq: overrides.dateLastReq ?? new Date(),
 				requestTimes: overrides.requestTimes ?? 1
 			},
@@ -265,7 +272,8 @@ describe('emailChangeHashVerify — resolve', () => {
 	it('near-miss hash (prefix, longer, empty) → strike path like any wrong hash, never confirms', async () => {
 		// Compare via safeEqualSecret (constant time): exact equality only.
 		// Own address per iteration: default mailer debounce per address + template, process-wide.
-		for (const [i, sent] of ['differentHas', 'differentHash!', ''].entries()) {
+		// last: stored digest itself, off DB copy
+		for (const [i, sent] of ['differentHas', 'differentHash!', '', tokenDigest('differentHash')].entries()) {
 			wrongHashStub.resetHistory()
 			findStub.returns(makeFindOneChain(fakeUser({ hash: 'differentHash', requestTimes: 2 })))
 
@@ -291,12 +299,113 @@ describe('emailChangeHashVerify — resolve', () => {
 	})
 
 	// -------------------------------------------------------------------------
+	// stored shapes: digest (new rows), raw 50 chars (pre-upgrade rows), other
+	// -------------------------------------------------------------------------
+
+	describe('SECURITY: what the row stores', () => {
+		it('a row that holds the digest of the token confirms that token, and the stored value is a 43-char digest', async () => {
+			const user = fakeUser({ hash: TOKEN_A })
+			findStub.returns(makeFindOneChain(user))
+			countDocumentsStub.returns(makeCountQuery(0))
+
+			const result = await emailChangeHashVerify.resolve(null, { email: 'digest-row@test.com', hash: TOKEN_A })
+
+			expect(user.account.email.hash).to.equal(STORED_A)
+			expect(result).to.equal(true)
+		})
+
+		it('a row from before the upgrade (raw 50-char token) still confirms the same token, and not another', async () => {
+			findStub.returns(makeFindOneChain(fakeUser({ stored: TOKEN_A, requestTimes: 2 })))
+			countDocumentsStub.returns(makeCountQuery(0))
+			expect(await emailChangeHashVerify.resolve(null, { email: 'legacy-row@test.com', hash: TOKEN_A })).to.equal(true)
+
+			findStub.returns(makeFindOneChain(fakeUser({ stored: TOKEN_A, requestTimes: 2 })))
+			expect(await emailChangeHashVerify.resolve(null, { email: 'legacy-row-2@test.com', hash: TOKEN_B })).to.equal(false)
+			await flushDetached()
+			expect(wrongHashStub.calledOnce).to.equal(true)
+		})
+
+		// digest read off DB copy, submitted as token → raw compare would confirm change
+		it('the stored digest submitted as the hash is a wrong hash: strike, never confirmed', async () => {
+			findStub.returns(makeFindOneChain(fakeUser({ stored: STORED_A, requestTimes: 2 })))
+
+			const result = await emailChangeHashVerify.resolve(null, { email: 'planted-digest@test.com', hash: STORED_A })
+			await flushDetached()
+
+			expect(result).to.equal(false)
+			expect(wrongHashStub.calledOnce).to.equal(true)
+			expect(countDocumentsStub.called).to.equal(false)
+		})
+
+		it('the stored digest is a wrong hash among several rows too: nobody confirmed, the first row struck', async () => {
+			const { first, second } = { first: withId(fakeUser({ stored: STORED_A }), 1), second: withId(fakeUser({ stored: STORED_B }), 2) }
+			const incReqTimes = sinon.stub().resolves()
+			const confirmNewEmail = sinon.stub().resolves()
+			const mutation = createEmailChangeHashVerifyMutation({
+				model: UserBase as never,
+				paths: DEFAULT_VERIFY_EMAIL_PATHS,
+				confirmNewEmail: confirmNewEmail as never,
+				incReqTimes: incReqTimes as never,
+				mailer: fakeVerifyEmailMailer()
+			})
+			findStub.returns(makeFindChain([first, second]))
+
+			expect(await mutation.resolve(null, { email: 'y@x.com', hash: STORED_B })).to.equal(false)
+			expect(confirmNewEmail.called).to.equal(false)
+			expect(incReqTimes.calledOnceWithExactly(first._id)).to.equal(true)
+		})
+
+		for (const [label, stored] of [
+			['49 characters of the token alphabet', TOKEN_A.slice(0, 49)],
+			['51 characters of the token alphabet', TOKEN_A + 'a'],
+			['42 characters of base64url', STORED_A.slice(0, 42)],
+			['44 characters of base64url', STORED_A + 'A'],
+			['the literal "undefined"', 'undefined']
+		] as const) {
+			it(`a stored value of another shape (${label}) never matches, even the same text sent`, async () => {
+				const timing = stubTimingSafeEqual(true)
+				findStub.returns(makeFindOneChain(fakeUser({ stored, requestTimes: 2 })))
+
+				const result = await emailChangeHashVerify.resolve(null, { email: 'odd-shape@test.com', hash: stored })
+				await flushDetached()
+
+				expect(result).to.equal(false)
+				expect(timing.callCount).to.equal(0)
+				expect(countDocumentsStub.called).to.equal(false)
+			})
+		}
+	})
+
+	// -------------------------------------------------------------------------
 	// constant-time compare
 	// -------------------------------------------------------------------------
 
 	// Revert of the compare in loadVerifyContext to `hash === <stored>` keep every spec above green: same verdict
 	// per input, and eslint security/detect-possible-timing-attacks miss a member expression. Forced verdict
-	// split them → compare MUST go through safeEqualSecret → timingSafeEqual.
+	// split them → compare MUST go through matchesStoredToken → timingSafeEqual. Legacy raw row: same pair.
+	it('constant-time compare (legacy raw row): forced "equal" verdict confirms the change on a different hash', async () => {
+		const probe = stubTimingSafeEqual(true)
+		findStub.returns(makeFindOneChain(fakeUser({ stored: TOKEN_A })))
+		countDocumentsStub.returns(makeCountQuery(0))
+
+		const result = await emailChangeHashVerify.resolve(null, { email: 'legacy-forced-eq@test.com', hash: TOKEN_B })
+
+		expect(result).to.equal(true)
+		expectOneDigestCompare(probe)
+	})
+
+	it('constant-time compare (legacy raw row): forced "different" verdict strikes the identical token', async () => {
+		const probe = stubTimingSafeEqual(false)
+		findStub.returns(makeFindOneChain(fakeUser({ stored: TOKEN_A, requestTimes: 2 })))
+
+		const result = await emailChangeHashVerify.resolve(null, { email: 'legacy-forced-ne@test.com', hash: TOKEN_A })
+		await flushDetached()
+
+		expect(result).to.equal(false)
+		expectOneDigestCompare(probe)
+		expect(wrongHashStub.calledOnce).to.equal(true)
+	})
+
 	it('constant-time compare: forced "equal" verdict confirms the change on a different hash, via 2 digests', async () => {
 		const probe = stubTimingSafeEqual(true)
 		findStub.returns(makeFindOneChain(fakeUser({ hash: 'correctHash' })))
@@ -331,7 +440,7 @@ describe('emailChangeHashVerify — resolve', () => {
 	// → anyone confirm the email change by sending ''. Empty stored hash = no secret = mismatch.
 	describe('SECURITY: stored hash is empty', () => {
 		it('sent "" does not confirm the change: strike + wrongHash, never confirmNewEmail', async () => {
-			findStub.returns(makeFindOneChain(fakeUser({ hash: '', requestTimes: 2 })))
+			findStub.returns(makeFindOneChain(fakeUser({ stored: '', requestTimes: 2 })))
 			countDocumentsStub.returns(makeCountQuery(0))
 
 			const result = await emailChangeHashVerify.resolve(null, { email: 'empty-stored@test.com', hash: '' })
@@ -346,7 +455,7 @@ describe('emailChangeHashVerify — resolve', () => {
 
 		it('a forced "equal" verdict cannot rescue it: the empty stored hash is refused before the compare', async () => {
 			const probe = stubTimingSafeEqual(true)
-			findStub.returns(makeFindOneChain(fakeUser({ hash: '', requestTimes: 2 })))
+			findStub.returns(makeFindOneChain(fakeUser({ stored: '', requestTimes: 2 })))
 
 			const result = await emailChangeHashVerify.resolve(null, { email: 'empty-forced@test.com', hash: 'anything' })
 
@@ -697,8 +806,8 @@ describe('emailChangeHashVerify — resolve', () => {
 
 				expect(result).to.equal(false)
 				expect(fed.filter((v) => v === submitted)).to.have.length(1)
-				// 1 submitted + 1 per examined row (cap 100) → no digest of anything else
-				expect(fed).to.have.length(1 + Math.min(total, 100))
+				// 1 submitted + 1 digest text (43 chars) + 1 per examined row (cap 100) → nothing else hashed
+				expect(fed).to.have.length(2 + Math.min(total, 100))
 			})
 		}
 

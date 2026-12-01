@@ -6,6 +6,7 @@
  * return the generated hash string
  */
 import { setEmailHash } from '@private/lib/access/db/setEmailHash.mjs'
+import { tokenDigest } from '@lib/access/tokenDigest.mjs'
 import { UserBase } from '@models/MongoDB/UserBase.mjs'
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -47,6 +48,10 @@ describe('setEmailHash', () => {
 
 		expect(result).to.be.a('string').and.not.equal('')
 		const [, update] = updateOneStub.firstCall.args
-		expect(update.$set['account.email.hash']).to.equal(result)
+		// SECURITY: returned = raw token for mail (50 chars), row hold only digest
+		expect(result).to.match(/^[0-9a-v]{50}$/)
+		expect(update.$set['account.email.hash']).to.equal(tokenDigest(result))
+		expect(update.$set['account.email.hash']).to.not.equal(result)
+		expect(update.$set['account.email.hash']).to.have.lengthOf(43)
 	})
 })

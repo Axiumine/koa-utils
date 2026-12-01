@@ -27,11 +27,13 @@ import { updatePassword } from '../../../../dist/graphQL/schema/mutations/update
 import { UserBase } from '@models/MongoDB/UserBase.mjs'
 import { redisClient } from '@dataSources/Redis.mjs'
 import { SocketLabsLib } from '@email/SocketLabsLib.mjs'
+import { tokenDigest } from '@lib/access/tokenDigest.mjs'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import mongoose, { Types } from 'mongoose'
 
 import { expectGraphQLErrorAsync } from '../../../helpers/assertGraphQLError.mjs'
+import { STORED_A, TOKEN_A, TOKEN_B } from '../../../helpers/tokenFixtures.mjs'
 
 // ---------------------------------------------------------------------------
 
@@ -86,7 +88,7 @@ function rawDbDoc(overrides: Partial<{
 		personalData: { name: 'Test User' },
 		account: {
 			resetDateReq: overrides.resetDateReq ?? new Date(),
-			resetHash: overrides.hash ?? 'correctHash'
+			resetHash: overrides.hash ?? STORED_A
 		}
 	}
 }
@@ -131,7 +133,7 @@ describe('updatePassword — resolve', () => {
 			personalData: { name: 'Test User' },
 			account: {
 				// resetDateReq deliberately omitted → undefined → getResetPwd sets resetHash = null
-				resetHash: 'correctHash'
+				resetHash: STORED_A
 			}
 		}
 		findOneStub.returns(makeSelectSessionLeanQuery(docWithNoResetDate))
@@ -155,7 +157,7 @@ describe('updatePassword — resolve', () => {
 			personalData: { name: 'Test User' },
 			account: {
 				// no resetDateReq: this account never asked for a password reset
-				resetHash: 'correctHash'
+				resetHash: STORED_A
 			}
 		}
 
@@ -208,13 +210,13 @@ describe('updatePassword — resolve', () => {
 		const docWithNullDate = {
 			_id: new Types.ObjectId(),
 			personalData: { name: 'Test User' },
-			account: { resetDateReq: null, resetHash: 'correctHash' }
+			account: { resetDateReq: null, resetHash: STORED_A }
 		}
 		findOneStub.returns(makeSelectSessionLeanQuery(docWithNullDate))
 		updateOneStub = sinon.stub(UserBase, 'updateOne')
 
 		await expectGraphQLErrorAsync(
-			() => updatePassword.resolve(null, { email: 'u@test.com', hash: 'correctHash', password: 'newpassword1' }),
+			() => updatePassword.resolve(null, { email: 'u@test.com', hash: TOKEN_A, password: 'newpassword1' }),
 			403,
 			'Forbidden'
 		)
@@ -225,7 +227,8 @@ describe('updatePassword — resolve', () => {
 	it('SECURITY: near-miss hashes (prefix, longer, empty) are all 403, only the exact hash passes', async () => {
 		// Compare is constant time via digests: length must not matter, equality must stay exact.
 		updateOneStub = sinon.stub(UserBase, 'updateOne')
-		for (const sent of ['correctHas', 'correctHash!', '', 'CORRECTHASH']) {
+		// last two: stored digest off DB copy, its own digest. digest never match as raw token.
+		for (const sent of [TOKEN_A.slice(0, 49), TOKEN_A + 'a', '', TOKEN_A.toUpperCase(), STORED_A, tokenDigest(STORED_A)]) {
 			findOneStub.returns(makeSelectSessionLeanQuery(rawDbDoc()))
 
 			await expectGraphQLErrorAsync(
@@ -277,7 +280,7 @@ describe('updatePassword — resolve', () => {
 			() =>
 				updatePassword.resolve(null, {
 					email: 'u@test.com',
-					hash: 'wrongHash',
+					hash: TOKEN_B,
 					password: 'newpassword1'
 				}),
 			403,
@@ -293,7 +296,7 @@ describe('updatePassword — resolve', () => {
 			() =>
 				updatePassword.resolve(null, {
 					email: 'u@test.com',
-					hash: 'correctHash',
+					hash: TOKEN_A,
 					password: 'newpassword1'
 				}),
 			403,
@@ -310,7 +313,7 @@ describe('updatePassword — resolve', () => {
 			() =>
 				updatePassword.resolve(null, {
 					email: 'u@test.com',
-					hash: 'correctHash',
+					hash: TOKEN_A,
 					password: 'newpassword1'
 				}),
 			500,
@@ -328,7 +331,7 @@ describe('updatePassword — resolve', () => {
 
 		const result = await updatePassword.resolve(null, {
 			email: 'user@test.com',
-			hash: 'correctHash',
+			hash: TOKEN_A,
 			password: 'newpassword1'
 		})
 
@@ -347,7 +350,7 @@ describe('updatePassword — resolve', () => {
 		findOneStub.returns(makeSelectSessionLeanQuery(doc))
 		updateOneStub = sinon.stub(UserBase, 'updateOne').returns(makeSessionExecChain() as never)
 
-		await updatePassword.resolve(null, { email: 'user@test.com', hash: 'correctHash', password: 'newpassword1' })
+		await updatePassword.resolve(null, { email: 'user@test.com', hash: TOKEN_A, password: 'newpassword1' })
 
 		expect(setExStub.callCount).to.equal(2)
 		for (const call of setExStub.getCalls()) {
@@ -360,7 +363,7 @@ describe('updatePassword — resolve', () => {
 		findOneStub.returns(makeSelectSessionLeanQuery(rawDbDoc()))
 
 		await expectGraphQLErrorAsync(
-			() => updatePassword.resolve(null, { email: 'u@test.com', hash: 'wrongHash', password: 'newpassword1' }),
+			() => updatePassword.resolve(null, { email: 'u@test.com', hash: TOKEN_B, password: 'newpassword1' }),
 			403,
 			'Forbidden'
 		)
@@ -379,7 +382,7 @@ describe('updatePassword — resolve', () => {
 
 		const result = await updatePassword.resolve(null, {
 			email: 'user@test.com',
-			hash: 'correctHash',
+			hash: TOKEN_A,
 			password: 'newpassword1'
 		})
 
@@ -401,7 +404,7 @@ describe('updatePassword — resolve', () => {
 
 		const result = await updatePassword.resolve(null, {
 			email: 'user@test.com',
-			hash: 'correctHash',
+			hash: TOKEN_A,
 			password: 'newpassword1'
 		})
 

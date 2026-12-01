@@ -10,6 +10,7 @@
 import { createVerifyEmailFlow } from '../../../dist/lib/access/createVerifyEmailFlow.mjs'
 import type { TAccessModel } from '@lib/access/accessPaths.mjs'
 import { ALWAYS_MAIL } from '@lib/access/createMailThrottle.mjs'
+import { tokenDigest } from '@lib/access/tokenDigest.mjs'
 import { SocketLabsLib } from '@email/SocketLabsLib.mjs'
 import { expect } from 'chai'
 import { Types } from 'mongoose'
@@ -17,12 +18,14 @@ import sinon from 'sinon'
 
 import { fakeVerifyEmailMailer } from '../../helpers/fakeVerifyEmailMailer.mjs'
 import { flushDetached } from '../../helpers/flushDetached.mjs'
+import { STORED_A, TOKEN_A } from '../../helpers/tokenFixtures.mjs'
 
 /** What mongo would receive: JSON drops the `trusted()` marker symbol mongoose puts on operator objects. */
 const plain = (value: unknown): unknown => JSON.parse(JSON.stringify(value))
 
 const EMAIL = 'user@example.com'
-const HASH = 'the-stored-verify-hash'
+// HASH = raw token from mailed link. STORED_A = row value (digest).
+const HASH = TOKEN_A
 
 /** Layout with no field in common with UserBase + 1 container path to clear. */
 const PATHS = {
@@ -90,7 +93,7 @@ function makeDoc(overrides: Record<string, unknown> = {}) {
 	return {
 		_id: new Types.ObjectId(),
 		verified: false,
-		verification: { hash: HASH, dateLastReq: new Date(), requestTimes: 1, pending: EMAIL },
+		verification: { hash: STORED_A, dateLastReq: new Date(), requestTimes: 1, pending: EMAIL },
 		flags: { deleted: false, disabled: false },
 		...overrides
 	}
@@ -188,7 +191,7 @@ describe('createVerifyEmailFlow', () => {
 		})
 
 		it('the fifth strike deletes from the caller collection, keyed by the custom email path', async () => {
-			const model = makeModel(makeDoc({ verification: { hash: HASH, dateLastReq: new Date(), requestTimes: 5 } }))
+			const model = makeModel(makeDoc({ verification: { hash: STORED_A, dateLastReq: new Date(), requestTimes: 5 } }))
 			const flow = createVerifyEmailFlow({ model, paths: PATHS })
 			const { ctx } = makeCtx()
 
@@ -209,7 +212,7 @@ describe('createVerifyEmailFlow', () => {
 
 		it('a link older than 3 days deletes the pending account', async () => {
 			const old = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000)
-			const model = makeModel(makeDoc({ verification: { hash: HASH, dateLastReq: old, requestTimes: 1 } }))
+			const model = makeModel(makeDoc({ verification: { hash: STORED_A, dateLastReq: old, requestTimes: 1 } }))
 			const flow = createVerifyEmailFlow({ model, paths: PATHS })
 			const { ctx } = makeCtx()
 
@@ -284,7 +287,7 @@ describe('createVerifyEmailFlow', () => {
 		// Both abandonment guards hard-coded deleteOne. For a row other collections hang off
 		// that is data loss, no cascade to undo it — and the returned flow member could not
 		// change it: the guards had already closed over the internal writer.
-		const staleDoc = () => makeDoc({ verification: { hash: HASH, dateLastReq: new Date(), requestTimes: 5 } })
+		const staleDoc = () => makeDoc({ verification: { hash: STORED_A, dateLastReq: new Date(), requestTimes: 5 } })
 
 		it("defaults to 'delete', unchanged from before the option existed", async () => {
 			const model = makeModel(staleDoc())
@@ -443,7 +446,9 @@ describe('createVerifyEmailFlow', () => {
 			expect(hash).to.be.a('string')
 			const [filter, update, opts] = model.updateOne.firstCall.args
 			expect(filter).to.deep.equal({ _id: uId })
-			expect(update.$set['verification.hash']).to.equal(hash)
+			// SECURITY: row hold digest of returned (mailed) token, never token itself
+			expect(update.$set['verification.hash']).to.equal(tokenDigest(hash))
+			expect(update.$set['verification.hash']).to.not.equal(hash)
 			expect(update.$set['verification.requestTimes']).to.equal(1)
 			expect(update.$set['verification.dateLastReq']).to.be.instanceOf(Date)
 			expect(opts.runValidators).to.equal(true)

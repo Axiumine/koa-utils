@@ -1,8 +1,13 @@
 import { DEFAULT_VERIFY_EMAIL_PATHS, IVerifyEmailPaths, TAccessModel } from '@lib/access/accessPaths.mjs'
+import { tokenDigest } from '@lib/access/tokenDigest.mjs'
 import { emailHash } from '@lib/emailHash.mjs'
 import { UserBase } from '@models/MongoDB/UserBase.mjs'
 import { ClientSession, Types } from 'mongoose'
 
+/**
+ * Issue a new inbox-proof token for an account and return it raw, for the mail.
+ * The row stores `tokenDigest(token)` at `paths.hash`; the raw token exists only in the return value.
+ */
 export const createSetEmailHash = (model: TAccessModel, paths: IVerifyEmailPaths) =>
 	async function setEmailHash(session: ClientSession, userId: Types.ObjectId) {
 		const hash = emailHash()
@@ -16,7 +21,7 @@ export const createSetEmailHash = (model: TAccessModel, paths: IVerifyEmailPaths
 			{ _id: userId },
 			{
 				$set: {
-					[paths.hash]: hash,
+					[paths.hash]: tokenDigest(hash),
 					[paths.requestTimes]: 1, // ok
 					[paths.dateLastReq]: dtNow
 				}

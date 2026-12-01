@@ -4,8 +4,8 @@ import mongoose from 'mongoose'
 
 import { EMAIL_CHECK_LINK } from './Constants.mjs'
 import { incReqTimes, TIncReqTimes } from './db/incReqTimes.mjs'
+import { matchesStoredToken, prepareToken } from './matchesStoredToken.mjs'
 import { notify } from './notify.mjs'
-import { safeEqualSecret } from './safeEqualSecret.mjs'
 
 interface IHandleIfHashBadArgs {
 	uId: mongoose.Types.ObjectId
@@ -18,8 +18,10 @@ interface IHandleIfHashBadArgs {
 /**
  * The hash in the activation url is wrong.
  *
- * The hash is compared in constant time through `safeEqualSecret`; an unset or empty `dbHash` never matches,
- * so a stored `''` is no secret a caller can supply by sending `''`.
+ * The hash is compared in constant time through `matchesStoredToken`. `dbHash` is what is stored: the digest of the
+ * token (`tokenDigest`), or a raw 50-character token from before the upgrade. The submitted hash is never compared with
+ * a stored digest as it stands, so submitting the stored digest itself fails. An unset, empty or oddly shaped `dbHash`
+ * never matches, so a stored `''` is no secret a caller can supply by sending `''`.
  *
  * The strike counter is bumped through an injected writer so the guard can serve a model other than
  * `UserBase`: the counter path itself lives in the verify-email `paths` map the writer was built with.
@@ -31,7 +33,7 @@ interface IHandleIfHashBadArgs {
  */
 export const createHandleIfHashBad = (incReqTimesFn: TIncReqTimes, mailer: IVerifyEmailMailer) =>
 	async function handleIfHashBad({ uId, uEmail, hash, requestTimes = 0, dbHash }: IHandleIfHashBadArgs) {
-		if (dbHash === '' || !safeEqualSecret(hash, dbHash)) {
+		if (!matchesStoredToken(prepareToken(hash), dbHash)) {
 			// hash failed
 			await incReqTimesFn(uId)
 

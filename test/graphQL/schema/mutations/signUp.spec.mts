@@ -9,6 +9,7 @@
 import { signUp } from '../../../../dist/graphQL/schema/mutations/signUp.mjs'
 import { UserBase } from '@models/MongoDB/UserBase.mjs'
 import { SocketLabsLib } from '@email/SocketLabsLib.mjs'
+import { tokenDigest } from '@lib/access/tokenDigest.mjs'
 import { defaultVerifyEmailMailer } from '@lib/access/verifyEmailMailer.mjs'
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -163,7 +164,12 @@ describe('signUp — resolve (deep stubs)', () => {
 			expect(createStub.callCount).to.equal(2)
 			expect(storedHash(0)).to.not.equal(storedHash(1))
 			expect(sendEmailVerifyStub.calledOnce).to.equal(true)
-			expect(sendEmailVerifyStub.firstCall.args).to.deep.equal(['retry@a10.test', storedHash(1)])
+			// SECURITY: row hold digest, mail carry raw token of committed attempt
+			const [to, mailed] = sendEmailVerifyStub.firstCall.args as [string, string]
+			expect(to).to.equal('retry@a10.test')
+			expect(mailed).to.match(/^[0-9a-v]{50}$/)
+			expect(tokenDigest(mailed)).to.equal(storedHash(1))
+			expect(mailed).to.not.equal(storedHash(1))
 		})
 
 		it('is not sent when the transaction fails', async () => {

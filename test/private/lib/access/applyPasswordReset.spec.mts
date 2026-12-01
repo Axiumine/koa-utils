@@ -17,11 +17,13 @@ import sinon from 'sinon'
 import { ClientSession, Types } from 'mongoose'
 
 import { expectGraphQLErrorAsync } from '../../../helpers/assertGraphQLError.mjs'
+import { STORED_A, STORED_B, TOKEN_A } from '../../../helpers/tokenFixtures.mjs'
 
 // ---------------------------------------------------------------------------
 
 const session = { id: 'fake-session' } as unknown as ClientSession
-const INPUT = { uEmail: 'u@test.com', hash: 'goodHash', password: 'newpassword1' }
+// INPUT.hash = raw token from mail, record.resetHash = row value (digest)
+const INPUT = { uEmail: 'u@test.com', hash: TOKEN_A, password: 'newpassword1' }
 
 function build(record: unknown, writeResult: unknown = { modifiedCount: 1 }) {
 	const getResetPwd = sinon.stub().resolves(record)
@@ -37,7 +39,7 @@ function build(record: unknown, writeResult: unknown = { modifiedCount: 1 }) {
 	return { deps, getResetPwd, updatePasswordDb, removeResetReq, revokeSessions }
 }
 
-const goodRecord = () => ({ _id: new Types.ObjectId(), resetDateReq: new Date(), resetHash: 'goodHash', name: 'Ann' })
+const goodRecord = () => ({ _id: new Types.ObjectId(), resetDateReq: new Date(), resetHash: STORED_A, name: 'Ann' })
 
 describe('applyPasswordReset', () => {
 	it('reads the record with session + email, writes, clears, returns the holder name', async () => {
@@ -45,7 +47,7 @@ describe('applyPasswordReset', () => {
 		const { deps, getResetPwd, updatePasswordDb, removeResetReq } = build({
 			_id,
 			resetDateReq: new Date(),
-			resetHash: 'goodHash',
+			resetHash: STORED_A,
 			name: 'Ann'
 		})
 
@@ -61,7 +63,7 @@ describe('applyPasswordReset', () => {
 		const { deps, updatePasswordDb, removeResetReq, revokeSessions } = build({
 			_id: new Types.ObjectId(),
 			resetDateReq: new Date(),
-			resetHash: 'otherHash',
+			resetHash: STORED_B,
 			name: 'Ann'
 		})
 
@@ -83,7 +85,7 @@ describe('applyPasswordReset', () => {
 
 	it('writer resolves falsy → 500, cleanup skipped, nothing revoked', async () => {
 		const { deps, removeResetReq, revokeSessions } = build(
-			{ _id: new Types.ObjectId(), resetDateReq: new Date(), resetHash: 'goodHash', name: 'Ann' },
+			{ _id: new Types.ObjectId(), resetDateReq: new Date(), resetHash: STORED_A, name: 'Ann' },
 			null
 		)
 

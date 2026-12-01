@@ -187,7 +187,7 @@ async function registerNewUser(uEmail: string, password: string, session: Client
 
 Creates a brand-new `UserBase` document (collection `user`) inside the given Mongo session/transaction. Generates a fresh `_id` (`new Types.ObjectId()`), captures `nowDt = new Date()`, generates an email-verification hash via `emailHash()`, and hashes the plaintext `password` via `encryptPassword` (bcrypt, `SALT_ROUNDS = 14`). It then builds the new user document with:
 - `login.email = uEmail`, `login.password = <bcrypt hash>`
-- `account.email.valid = false`, `account.email.dateLastReq = nowDt`, `account.email.requestTimes = 1`, `account.email.hash = hashConfirmEmail`
+- `account.email.valid = false`, `account.email.dateLastReq = nowDt`, `account.email.requestTimes = 1`, `account.email.hash = tokenDigest(hashConfirmEmail)` (the digest of the activation token, never the token itself; see [`tokenDigest`](./lib-access.md#tokendigest))
 - `account.registrationDate = nowDt`
 
 and inserts it via `UserBase.create(newUsers, { session })`.
@@ -200,7 +200,7 @@ and inserts it via `UserBase.create(newUsers, { session })`.
 | password | string | The plaintext password to hash and store |
 | session | ClientSession | An active Mongoose `ClientSession`, expected to be inside a `withTransaction` block |
 
-**Returns:** `Promise<string>` — the generated `hashConfirmEmail` (from `emailHash()`), used by the caller to build the "verify your email" link/email.
+**Returns:** `Promise<string>` — the generated `hashConfirmEmail` (from `emailHash()`), the raw activation token, used by the caller to build the "verify your email" link/email. The row holds only its digest, so this return value is the one place the token exists: a caller that drops it cannot send the same link again and has to mint a new token (`setEmailHash` writes one for an existing row and returns it).
 
 **Notes:** Emits no output. Through 5.5.0 it dumped the constructed `newUsers` array — including the bcrypt hash and the activation hash — via `console.debug` before insert; that line was removed in 5.6.0. Called from `signUp` (`src/graphQL/schema/mutations/signUp.mts`) only after `userExist` has confirmed the email is free, inside the same `mongoose.startSession()` / `session.withTransaction(...)` block. Depends on `emailHash` (`@lib/emailHash.mjs`) and `encryptPassword` (`@lib/encryptPassword.mjs`) — neither is part of this file's exports.
 

@@ -11,14 +11,18 @@
  */
 import { createResetPwdFlow } from '../../../dist/lib/access/createResetPwdFlow.mjs'
 import type { TAccessModel } from '@lib/access/accessPaths.mjs'
+import { tokenDigest } from '@lib/access/tokenDigest.mjs'
 import { redisClient } from '@dataSources/Redis.mjs'
 import { SocketLabsLib } from '@email/SocketLabsLib.mjs'
 import { expect } from 'chai'
 import mongoose, { Types } from 'mongoose'
 import sinon from 'sinon'
 
+import { STORED_A, TOKEN_A } from '../../helpers/tokenFixtures.mjs'
+
 const EMAIL = 'user@example.com'
-const HASH = 'the-stored-reset-hash'
+// HASH = raw token from mail. STORED_A = row value (digest).
+const HASH = TOKEN_A
 const PASSWORD = 'aStrongPassword1!'
 
 /** Layout with no field in common with UserBase + a required-members reset subdocument. */
@@ -76,7 +80,7 @@ function makeDoc(resetDateReq?: Date) {
 	return {
 		_id: new Types.ObjectId(),
 		profile: { fullName: 'Test User' },
-		resetPwd: typeof resetDateReq === 'undefined' ? undefined : { resetDateReq, resetHash: HASH }
+		resetPwd: typeof resetDateReq === 'undefined' ? undefined : { resetDateReq, resetHash: STORED_A }
 	}
 }
 
@@ -137,6 +141,10 @@ describe('createResetPwdFlow', () => {
 			const [, update] = model.updateOne.firstCall.args
 			expect(Object.keys(update.$set)).to.deep.equal(['resetPwd.resetDateReq', 'resetPwd.resetHash'])
 			expect(update.$set['resetPwd.resetHash']).to.be.a('string')
+			// SECURITY: row hold digest of the token, mail carry the raw token, never the stored value
+			const mailed = sendEmailReset.firstCall.args[1] as string
+			expect(update.$set['resetPwd.resetHash']).to.equal(tokenDigest(mailed))
+			expect(update.$set['resetPwd.resetHash']).to.not.equal(mailed)
 
 			// name reach the email from the custom path
 			expect(sendEmailReset.calledOnce).to.equal(true)

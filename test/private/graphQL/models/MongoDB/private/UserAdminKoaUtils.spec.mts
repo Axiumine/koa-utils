@@ -6,6 +6,7 @@
  */
 import UserAdminKoaUtils from '@private/graphQL/models/MongoDB/private/UserAdminKoaUtils.mjs'
 import { expect } from 'chai'
+import { Types } from 'mongoose'
 
 describe('private/graphQL/models/MongoDB/private/UserAdminKoaUtils', () => {
 	it('maps to the "userAdmin" collection with nested login + account.email', () => {
@@ -59,6 +60,77 @@ describe('private/graphQL/models/MongoDB/private/UserAdminKoaUtils', () => {
 			expect(schemaType.options['required']).to.equal(required)
 		})
 	}
+
+	describe('secret paths: select false + toJSON', () => {
+		const SECRETS = ['login.password', 'account.email.hash']
+
+		const fullRow = () => ({
+			login: { email: 'root@b.c', password: '$2b$14$bcrypt-hash' },
+			account: { email: { valid: true, hash: 'EKaF1UNg403qvnJKWFFkQlp-Lf-zSvsJmW71lzTD-0k' }, registrationDate: new Date(0) },
+			personalData: { name: 'n', surname: 's' }
+		})
+
+		const has = (obj: unknown, path: string): boolean => {
+			let cur: unknown = obj
+			for (const key of path.split('.')) {
+				if (cur === null || typeof cur !== 'object' || !(key in cur)) return false
+				cur = (cur as Record<string, unknown>)[key]
+			}
+			return true
+		}
+
+		it('exactly login.password and account.email.hash are select false, no other path is hidden', () => {
+			const { singleNestedPaths } = UserAdminKoaUtils.schema as unknown as { singleNestedPaths: object }
+			const hidden = [...Object.keys(UserAdminKoaUtils.schema.paths), ...Object.keys(singleNestedPaths)].filter(
+				(path) => UserAdminKoaUtils.schema.path(path)?.options?.['select'] === false
+			)
+
+			expect([...new Set(hidden)].sort()).to.deep.equal([...SECRETS].sort())
+			for (const path of SECRETS) {
+				// deliberate: `selected` = runtime prop, absent from mongoose typings
+				expect((UserAdminKoaUtils.schema.path(path) as unknown as { selected?: boolean }).selected, path).to.equal(false)
+			}
+		})
+
+		it('this model has no reset slot, so there is nothing else to hide', () => {
+			expect(UserAdminKoaUtils.schema.path('account.resetHash')).to.equal(undefined)
+		})
+
+		it('toJSON drops the two secrets and keeps every other field; toObject keeps both', () => {
+			const doc = new UserAdminKoaUtils(fullRow())
+			const json = doc.toJSON() as unknown as Record<string, unknown>
+
+			for (const path of SECRETS) {
+				expect(has(json, path), `toJSON ${path}`).to.equal(false)
+				expect(has(doc.toObject(), path), `toObject ${path}`).to.equal(true)
+			}
+			expect(json['login']).to.deep.equal({ email: 'root@b.c' })
+			expect(json['account']).to.deep.equal({ email: { valid: true }, registrationDate: new Date(0) })
+			expect(json['personalData']).to.deep.equal({ name: 'n', surname: 's' })
+			expect(JSON.stringify(doc)).to.not.include('bcrypt-hash')
+		})
+
+		const PARTIAL: Array<[string, Record<string, unknown>]> = [
+			['only _id', {}],
+			['no login', { account: { email: { valid: true, hash: 'h' } } }],
+			['no account', { login: { email: 'root@b.c', password: 'p' } }],
+			['account without email', { login: { password: 'p' }, account: {} }],
+			['account.email without hash', { account: { email: { valid: true } } }],
+			['login without password', { login: { email: 'root@b.c' }, account: { email: { hash: 'h' } } }]
+		]
+
+		for (const [label, fields] of PARTIAL) {
+			it(`toJSON of a document with ${label}: no throw, no secret, no parent invented`, () => {
+				const json = UserAdminKoaUtils.hydrate({ _id: new Types.ObjectId(), ...fields }).toJSON() as unknown as Record<string, unknown>
+
+				for (const path of SECRETS) {
+					expect(has(json, path), path).to.equal(false)
+				}
+				expect('login' in json).to.equal('login' in fields)
+				expect('account' in json).to.equal('account' in fields)
+			})
+		}
+	})
 
 	it('nested objects declare _id:false → hydrated doc has no _id on login, account, account.email, personalData', () => {
 		const doc = new UserAdminKoaUtils({

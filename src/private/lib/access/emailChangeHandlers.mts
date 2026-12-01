@@ -6,9 +6,9 @@ import { Types } from 'mongoose'
 
 import type { IEmailChangeHashVerifyDeps } from '../../../graphQL/schema/mutations/emailChangeHashVerify.mjs'
 import { compareById } from './compareById.mjs'
+import { IPreparedToken, matchesStoredToken, prepareToken } from './matchesStoredToken.mjs'
 import { notify } from './notify.mjs'
 import { buildProjection, readPath } from './pathTools.mjs'
-import { digestSecret, safeEqualToDigest } from './safeEqualSecret.mjs'
 
 /**
  * Everything the `emailChangeHashVerify` branch handlers need, bundled so each stays within the max-params
@@ -41,18 +41,16 @@ const MAX_PENDING_ROWS = 100
 const POLLUTED_MESSAGE = '[emailChangeHashVerify] one pending address is held by more rows than the cap'
 
 /**
- * The submitted hash, already digested, equals the one stored on `row`, compared in constant time
- * (`safeEqualToDigest`, the same compare `safeEqualSecret` makes).
+ * The submitted hash, already prepared, matches the one stored on `row` (`matchesStoredToken`, constant time).
  *
- * A stored hash that is missing or empty never matches: `safeEqualSecret('', '')` is true and the GraphQL `hash`
- * argument accepts `''`, so a layout or migration that left `''` there would let anyone confirm the change by
- * sending `''`.
+ * The stored value is the digest of the token (`tokenDigest`) or a raw 50-character token written before the upgrade.
+ * A stored digest is never accepted through a raw comparison: submitting it as the hash is a wrong hash. A stored hash
+ * that is missing, empty or of any other shape never matches: an empty submitted `hash` equals an empty stored one and
+ * the GraphQL `hash` argument accepts `''`, so a layout or migration that left `''` there would otherwise let anyone
+ * confirm the change by sending `''`.
  */
-function hashMatchesRow(row: unknown, paths: IEmailChangeHashVerifyDeps['paths'], submitted: Buffer): boolean {
-	const stored = readPath(row, paths.hash)
-
-	// safeEqualToDigest already fails closed on a missing or non-string stored value; only '' needs its own test
-	return stored !== '' && safeEqualToDigest(submitted, stored)
+function hashMatchesRow(row: unknown, paths: IEmailChangeHashVerifyDeps['paths'], submitted: IPreparedToken): boolean {
+	return matchesStoredToken(submitted, readPath(row, paths.hash))
 }
 
 /**
@@ -90,8 +88,8 @@ function hashMatchesRow(row: unknown, paths: IEmailChangeHashVerifyDeps['paths']
  * honoured, since the hash proves its owner. Striking the first row instead would let the squatters' own rows
  * absorb the strikes of a victim whose row sits past the cap.
  *
- * The submitted hash is digested once (`digestSecret`), however many rows are compared: it is the requester's
- * to size (`hash: String!` has no length cap), so digesting it again for each row would make one anonymous
+ * The submitted hash is hashed once (`prepareToken`), however many rows are compared: it is the requester's
+ * to size (`hash: String!` has no length cap), so hashing it again for each row would make one anonymous
  * request cost up to 100 times the hashing a single row costs. Each stored value is digested per compare, and
  * those are database values, not request data.
  */
@@ -116,7 +114,7 @@ export async function loadVerifyContext(
 		Sentry.captureMessage(POLLUTED_MESSAGE, 'warning')
 	}
 
-	const submitted = digestSecret(hash)
+	const submitted = prepareToken(hash)
 	const examined = rows.toSorted(compareById).slice(0, MAX_PENDING_ROWS)
 	const matching = examined.find((row) => hashMatchesRow(row, paths, submitted))
 

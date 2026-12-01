@@ -3,8 +3,8 @@ import type { IResetPwdRecord } from '@private/lib/access/db/getResetPwd.mjs'
 import * as Sentry from '@private/lib/sentry.mjs'
 import { throwForbiddenError } from '@throw/throwForbiddenError.mjs'
 
+import { matchesStoredToken, prepareToken } from './matchesStoredToken.mjs'
 import { parseStoredDate } from './parseStoredDate.mjs'
-import { safeEqualSecret } from './safeEqualSecret.mjs'
 
 /** Minutes a reset link stays valid after the request was made. */
 const RESET_LINK_LIFETIME_MIN = 60
@@ -14,7 +14,9 @@ const RESET_LINK_LIFETIME_MIN = 60
  *
  * Every rejection throws the same `throwForbiddenError()` (403), so a caller cannot tell an unknown
  * address, an account with no reset pending, a wrong hash and an expired link apart. The hash is compared
- * in constant time through `safeEqualSecret`. Extracted from `updatePassword` with the order of the checks
+ * in constant time through `matchesStoredToken`: the stored value is the digest of the token (`tokenDigest`), or a raw
+ * 50-character token written before the upgrade, and a stored digest is never accepted through a raw comparison, so
+ * submitting the stored digest itself is a wrong hash. Extracted from `updatePassword` with the order of the checks
  * unchanged, only to keep that resolver inside its complexity budget.
  *
  * Only a record that is corrupt is reported to Sentry, and the report carries no address. An account with no
@@ -25,8 +27,8 @@ const RESET_LINK_LIFETIME_MIN = 60
  * A stored date that is not a date fails closed (403), like a missing one: comparing an Invalid Date's elapsed
  * minutes gives `NaN`, and a `NaN` is never over the limit, so the link would not expire.
  *
- * A stored hash that is empty is no secret and fails closed too, like a missing one: `safeEqualSecret('', '')`
- * is true and the `hash` argument accepts `''`. `createGetResetPwd` already maps an empty stored hash to `null`,
+ * A stored hash that is empty is no secret and fails closed too, like a missing one: an empty submitted `hash` equals
+ * an empty stored one and the `hash` argument accepts `''`. `createGetResetPwd` already maps an empty stored hash to `null`,
  * but `createUpdatePasswordMutation` takes an injectable reader and this function is the compare itself, so
  * it refuses an empty hash on its own account rather than trusting every reader to have done it.
  *
@@ -64,7 +66,7 @@ export function assertResetAllowed(resetPwd: IResetPwdRecord | null, hash: strin
 	}
 
 	// check if hash is missing or invalid
-	if (!safeEqualSecret(resetPwd.resetHash, hash)) {
+	if (!matchesStoredToken(prepareToken(hash), resetPwd.resetHash)) {
 		throw throwForbiddenError() // don't reveal whether the email is present, for privacy
 	}
 

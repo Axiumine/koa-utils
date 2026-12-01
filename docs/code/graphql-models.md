@@ -97,13 +97,13 @@ The full document shape stored in the `user` collection: credentials/login times
 |---|---|---|
 | _id | `Types.ObjectId` | Document id. |
 | login.email | `string` | Login email (required in the schema). |
-| login.password | `string` | Bcrypt password hash (required in the schema). |
+| login.password | `string` | Bcrypt password hash (required in the schema). `select: false`: a query that does not name it does not return it. |
 | login.firstLogin | `Date` (optional) | First successful login timestamp. |
 | login.lastLogin | `Date` (optional) | Most recent successful login timestamp. |
 | account.email.valid | `boolean` | Whether the email has been verified (required in the schema). |
 | account.email.dateLastReq | `Date` (optional) | Date of the last verification/change request. |
 | account.email.requestTimes | `number` (optional) | Count of verification/change requests made. |
-| account.email.hash | `string` (optional) | Verification hash sent to the user's email — signup activation and email-change **only**, never password reset. |
+| account.email.hash | `string` (optional) | Digest of the verification token sent to the user's email (`tokenDigest(token)`, 43 characters; a token from 11.0.0 or earlier is stored as the raw 50-character token until used or expired) — signup activation and email-change **only**, never password reset. `select: false`. |
 | account.email.newEmailTmp | `string` (optional) | Pending new email address awaiting confirmation. |
 | account.onboardingStep | `string` (optional) | Current onboarding step key. |
 | account.onboardingDone | `boolean` (optional) | Whether onboarding has completed. |
@@ -112,7 +112,7 @@ The full document shape stored in the `user` collection: credentials/login times
 | account.accountValidDate | `Date` (optional) | Date the account/email became valid. |
 | account.newsletter | `boolean` (optional) | Newsletter opt-in flag. |
 | account.resetDateReq | `Date` (optional) | Date of the last password-reset request. |
-| account.resetHash | `string` (optional) | Password-reset token, written by `saveResetReq` and cleared by `removeResetReq`. Separate from `account.email.hash` — see Notes. |
+| account.resetHash | `string` (optional) | Digest of the password-reset token (`tokenDigest(token)`), written by `saveResetReq` and cleared by `removeResetReq`. Separate from `account.email.hash` — see Notes. `select: false`. |
 | account.disabled | `boolean` (optional) | Administrative disable flag. Was `type: String` in the schema through 5.0.3 — see Notes, stored data needs a migration. |
 | account.deleted | `boolean` (optional) | Soft-delete flag. |
 | personalData.name | `string` (optional subdocument) | User's display/personal name, if `personalData` is present. |
@@ -159,7 +159,8 @@ const UserBaseSchema: Schema<IUserBaseSchema> = new Schema(
 		__v: { type: Number, required: false }
 	},
 	{
-		collection: 'user'
+		collection: 'user',
+		toJSON: { transform: createOmitSecretPaths(['login.password', 'account.email.hash', 'account.resetHash']) }
 	}
 )
 
@@ -172,17 +173,24 @@ The core user document model — the record created by `signUp`, authenticated b
 
 **Notes:** Collection name is explicitly `user` (not the pluralized/lowercased default Mongoose would derive from `'UserBase'`). See `IUserBaseSchema` for the `account.disabled` type change and the migration it requires.
 
-**Warning — secrets serialise by default: always project them out.** The schema hides nothing. `login.password` (the bcrypt hash), `account.email.hash` (the activation token) and `account.resetHash` (the reset token, live for 60 minutes after a request) have no `select: false`, and the schema has no `toJSON` / `toObject` transform. So an unprojected `UserBase.find()` / `findOne()`, hydrated or `.lean()`, returns all three, and `JSON.stringify(doc)` (or `ctx.body = doc`, or `res.json(doc)`) of any `UserBase` document prints them. A leaked row is directly usable: the tokens are stored in clear, and a live `account.resetHash` lets its holder reset the password. The package's own readers all project explicitly (`infoUserForLogin`, `userExist`, `getResetPwd`, `userData4VerifyEmail`) and none of them returns a row to a client; the exposure is in code that returns whole rows, such as a list, an export or an admin endpoint. Select the fields you return (allow-list), or at least exclude the three:
+**Secrets are hidden unless a query names them.** `login.password` (the bcrypt hash), `account.email.hash` (the digest of the activation or email-change token) and `account.resetHash` (the digest of the reset token, live for 60 minutes after a request) carry `select: false`, and the schema's `toJSON` transform deletes the same three paths. So:
+
+- An unprojected `UserBase.find()` / `findOne()`, hydrated or `.lean()`, no longer returns any of the three.
+- A query that needs one names it: `.select('+login.password')`, which adds it to the default fields, or an inclusive projection that lists it (`.select('login.password login.lastLogin')`). The package's own readers do the second (`infoUserForLogin`, `getResetPwd`, `userData4VerifyEmail` and the email-change lookup).
+- `JSON.stringify(doc)`, `ctx.body = doc` and `res.json(doc)` leave the three paths out even when the document was loaded with them, and a document loaded with only some of `login`, `account` and `account.email` serialises without error.
+- `toObject()` is unchanged: a copy made through it keeps every field it was loaded with.
+
+This is a second line of defence, not a licence to return whole rows. It does not cover a select of the parent object (`.select('login')` returns `login.password`), `aggregate`, `populate` into another model, the raw driver (`UserBase.collection.find`), `doc.get('login.password')`, `util.inspect`, or the plain object of a `.lean()` query that selected a secret on purpose. A stored token is now a digest, so a leaked `account.email.hash` or `account.resetHash` no longer yields a working link, but a leaked `login.password` is still a bcrypt hash an attacker can try to crack offline. Select the fields you return (allow-list) whenever a row goes to a client:
 
 ```ts
 // allow-list: only what the client may see
 const rows = await UserBase.find({ 'account.newsletter': true }).select('login.email personalData.name').lean()
 
-// or exclude the secrets (every other field is still returned)
-const user = await UserBase.findOne({ _id }).select('-login.password -account.email.hash -account.resetHash').lean()
+// a reader that needs the hash names it
+const user = await UserBase.findOne({ 'login.email': email }).select('+login.password').lean()
 ```
 
-`.lean()` skips Mongoose's own transforms, so it protects nothing by itself: the projection is the control. Do not call `toObject()` / `toJSON()` on an unprojected document and send the result.
+**Breaking for code that read these paths without naming them.** A custom query that compared `login.password`, or read `account.email.hash` or `account.resetHash`, off a row it had not projected now finds the path missing. Add the `+path`. A `toJSON` that your own code called to get the hash back now omits it; call `toObject()`.
 
 **Warning — no unique index on `login.email`.** The schema declares no index at all, and so none is unique (`autoIndex: true` in `MongoDBConnect` builds only what a schema declares). Two consequences:
 - `signUp` does `userExist()` and then `registerNewUser()` in a transaction. MongoDB's snapshot isolation only stops two transactions that write the *same document*, so two parallel `signUp` calls for one address (a double click, a retry) can both find no user and both insert. Two documents then share one `login.email`, each with its own activation hash and mail, and a later lookup by email (verify-email, reset, login) returns whichever comes first, so the other link fails its hash check. The `409 Conflict` that `throwIfMongoErr` maps from `DuplicateKeyError` (code `11000`) only ever happens if a unique index exists. The email-change flow (a `countDocuments` check, then an update) has the same race.

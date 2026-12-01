@@ -6,12 +6,14 @@
  *                    Sentry.captureException + throwInternalError() (500)
  */
 import { saveResetReq } from '@private/lib/access/db/saveResetReq.mjs'
+import { tokenDigest } from '@lib/access/tokenDigest.mjs'
 import { UserBase } from '@models/MongoDB/UserBase.mjs'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { Types } from 'mongoose'
 
 import { expectGraphQLErrorAsync } from '../../../../helpers/assertGraphQLError.mjs'
+import { STORED_A, TOKEN_A } from '../../../../helpers/tokenFixtures.mjs'
 
 // ---------------------------------------------------------------------------
 
@@ -21,7 +23,7 @@ describe('saveResetReq', () => {
 	const session = {} as never
 	const _id = new Types.ObjectId()
 	const now = new Date()
-	const hash = 'somehash123'
+	const hash = TOKEN_A
 
 	afterEach(() => {
 		sinon.restore()
@@ -38,10 +40,21 @@ describe('saveResetReq', () => {
 		expect(updateOneStub.firstCall.args[1]).to.deep.equal({
 			$set: {
 				'account.resetDateReq': now,
-				'account.resetHash': hash
+				'account.resetHash': STORED_A
 			}
 		})
 		expect(updateOneStub.firstCall.args[2]).to.deep.equal({ session, runValidators: true })
+	})
+
+	it('SECURITY: the row holds the digest of the token, never the token that goes into the mail', async () => {
+		updateOneStub = sinon.stub(UserBase, 'updateOne').resolves({ acknowledged: true, modifiedCount: 1 } as never)
+
+		await saveResetReq(session, _id, now, hash)
+
+		const stored = updateOneStub.firstCall.args[1].$set['account.resetHash']
+		expect(stored).to.equal(tokenDigest(hash))
+		expect(stored).to.not.equal(hash)
+		expect(stored).to.have.lengthOf(43)
 	})
 
 	it('SECURITY: never writes account.email.hash — a reset must not kill a pending verification', async () => {

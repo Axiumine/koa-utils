@@ -64,6 +64,7 @@ src/
 │   │   ├── createVerifyEmailFlow.mts  # whole verify-email chain bound to any model/layout
 │   │   ├── isStampCurrent.mts         # pure check of a session `stamp` against the user's mark (0 peers)
 │   │   ├── resetPwdMailer.mts         # IResetPwdMailer, socketLabsResetPwdMailer, createResetPwdMailer
+│   │   ├── tokenDigest.mts            # tokenDigest(token): SHA-256, base64url, 43 chars; what the token slots store (0 peers)
 │   │   └── verifyEmailMailer.mts      # IVerifyEmailMailer, socketLabs*/throttleMailer/default*
 │   ├── MariaDB/                # IMariaDBErr, MariaDBErrType, throwSqlErrors
 │   ├── MongoDB/                # IMongoDBError, MongoDBErrType, throwIfMongoErr, throwMongoErrors, IOnboarding
@@ -94,7 +95,7 @@ src/
     ├── pdf/            # PDF re-encode internals (16 modules): option resolver, strip rules and walk, object count and value count bounds (with the two limits they share), WebAssembly memory limit, rebuild probe, script address check, annotation stripper, reader of a name or a string, rewrite, worker entry and runner
     ├── graphQL/Consts.mts, schema/{context,mutations}/  # mutations/ incl. issueLoginSession.mts, setRedisLoginSession.mts, storeRedisSessionKey.mts (login session: Redis writes + cookie), ensureLoginStamp.mts (the mark, under a deadline, inside the login transaction), readRefreshState.mts (the 499 check of `refresh`, stamp included), deleteRefreshSession.mts (logout: refresh delete + paired access read)
     └── lib/access/{db/* (incl. abandonUser.mts, abandonFilter.mts), handleIf*, assertVerifyEmailAllowed.mts, emailChangeHandlers.mts, pathTools.mts,
-                   safeEqualSecret.mts, assertResetAllowed.mts, applyPasswordReset.mts, parseSessionUserId.mts, notify.mts, parseStoredDate.mts, compareById.mts,
+                   safeEqualSecret.mts, matchesStoredToken.mts (prepareToken + the one compare of a stored token), omitSecretPaths.mts (toJSON transform of the user schemas), assertResetAllowed.mts, applyPasswordReset.mts, parseSessionUserId.mts, notify.mts, parseStoredDate.mts, compareById.mts,
                    sessionStamp.mts (key, TTL, deadline, new mark), assertAccessStamp.mts, requireRefreshStamp.mts (the check of the resource and refresh guards),
                    defaultRevokeSessions.mts, revokeSessionsStep.mts (the reset flow's revoke: default adapter, deadline, second revoke)}
         lib/importOptional.mts, loadEnv.mts, sentry.mts, createSentryClient.mts, ISentryClient.mts  # optional-peer loader, dotenv + Sentry facades
@@ -173,7 +174,7 @@ Source files use `.mts` extension and `.mjs` import specifiers (NodeNext module 
 
 ## 3. Package exports
 
-`package.json` enumerates 312 explicit subpath exports — no barrel, no root entry. Consumers import deep paths:
+`package.json` enumerates 313 explicit subpath exports — no barrel, no root entry. Consumers import deep paths:
 
 ```ts
 import { authenticatedResourceHandler } from '@axiumine/koa-utils/koa/middleware/authenticatedResourceHandler'

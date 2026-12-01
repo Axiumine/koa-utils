@@ -21,8 +21,12 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import { Types } from 'mongoose'
 
+import { STORED_A, TOKEN_A } from '../../../helpers/tokenFixtures.mjs'
+
 const EMAIL = 'user@test.com'
-const GOOD_HASH = 'the-stored-hash'
+// GOOD_HASH = raw token in mailed link. STORED_HASH = row value (digest). Chain pass both on, unchanged.
+const GOOD_HASH = TOKEN_A
+const STORED_HASH = STORED_A
 
 function makeUser(overrides: Record<string, unknown> = {}) {
 	const { emailOverrides, ...accountOverrides } = overrides as {
@@ -32,7 +36,7 @@ function makeUser(overrides: Record<string, unknown> = {}) {
 		_id: new Types.ObjectId(),
 		account: {
 			email: {
-				hash: GOOD_HASH,
+				hash: STORED_HASH,
 				valid: false,
 				dateLastReq: new Date(),
 				requestTimes: 1,
@@ -159,7 +163,7 @@ describe('assertVerifyEmailAllowed', () => {
 		expect(calls).to.deep.equal(['alreadyValid', 'tooMuch', 'hashBad', 'tooOld', 'deleted', 'disabled'])
 		expect(guards.handleIfEmailAlreadyValid.firstCall.args).to.deep.equal([EMAIL, false])
 		expect(guards.handleIfTooMuchRequestsTimes.firstCall.args).to.deep.equal([EMAIL, 1])
-		expect(guards.handleIfHashBad.firstCall.args[0]).to.deep.include({ uEmail: EMAIL, hash: GOOD_HASH, dbHash: GOOD_HASH })
+		expect(guards.handleIfHashBad.firstCall.args[0]).to.deep.include({ uEmail: EMAIL, hash: GOOD_HASH, dbHash: STORED_HASH })
 		expect(guards.handleIfAccountDeleted.firstCall.args).to.deep.equal([EMAIL, false])
 		expect(guards.handleIfAccountDisabled.firstCall.args).to.deep.equal([EMAIL, false])
 		expect(String(uId)).to.equal(String((user as unknown as { _id: Types.ObjectId })._id))

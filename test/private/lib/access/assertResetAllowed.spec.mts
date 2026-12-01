@@ -15,7 +15,9 @@
  * - resetHash null + resetDateReq defined (reset pending, hash gone = orphan) → 403 + Sentry "reset pending but no usable resetHash"
  * - resetDateReq null (explicit null stored, getResetPwd pass it through) → 403 + Sentry "resetHash set but resetDateReq missing"
  * - resetHash '' (consumer reader skip the default reader's empty check) → 403 before the compare, forced "equal" verdict no rescue
- * - hash wrong (differ, prefix, longer, empty) → 403, no Sentry
+ * - hash wrong (differ, prefix, longer, empty, stored digest itself) → 403, no Sentry
+ * - stored = digest (new rows) or raw 50 chars (rows before upgrade) → right token allowed; other shape → never matches
+ * - SECURITY: stored digest submitted as the hash → 403 (digest never accepted through raw compare)
  * - link > 60 min → 403, exactly 60 min ok
  * - stored date not a date (garbage string, NaN, boolean, Invalid Date) → 403 (fail closed, NaN never > 60)
  * - stored date as epoch ms Number → parsed, expiry enforced
@@ -23,12 +25,14 @@
  */
 import { assertResetAllowed } from '@private/lib/access/assertResetAllowed.mjs'
 import type { IResetPwdRecord } from '@private/lib/access/db/getResetPwd.mjs'
+import { tokenDigest } from '@lib/access/tokenDigest.mjs'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { Types } from 'mongoose'
 
 import { expectGraphQLErrorAsync } from '../../../helpers/assertGraphQLError.mjs'
 import { ISentryProbe, startSentryProbe } from '../../../helpers/sentryProbeS2.mjs'
+import { STORED_A, TOKEN_A, TOKEN_B } from '../../../helpers/tokenFixtures.mjs'
 import { expectOneDigestCompare, releaseTimingSafeEqual, stubTimingSafeEqual } from '../../../helpers/timingSafeEqualProbe.mjs'
 
 // ---------------------------------------------------------------------------
@@ -38,7 +42,7 @@ const NOW = new Date('2025-06-15T12:00:00.000Z')
 const minutesAgo = (min: number) => new Date(NOW.getTime() - min * 60 * 1000)
 
 function record(over: Partial<Record<keyof IResetPwdRecord, unknown>> = {}): IResetPwdRecord {
-	return { _id: new Types.ObjectId(), resetDateReq: minutesAgo(1), resetHash: 'goodHash', name: 'Ann', ...over } as IResetPwdRecord
+	return { _id: new Types.ObjectId(), resetDateReq: minutesAgo(1), resetHash: STORED_A, name: 'Ann', ...over } as IResetPwdRecord
 }
 
 /** assert fn throw sync → wrap in async so expectGraphQLErrorAsync can await it */
@@ -62,7 +66,7 @@ describe('assertResetAllowed', () => {
 	})
 
 	it('no record → 403, nothing reported', async () => {
-		await expectGraphQLErrorAsync(attempt(null, 'goodHash'), 403, 'Forbidden')
+		await expectGraphQLErrorAsync(attempt(null, TOKEN_A), 403, 'Forbidden')
 		await probe.flush()
 
 		expect(probe.texts()).to.deep.equal([])
@@ -109,13 +113,16 @@ describe('assertResetAllowed', () => {
 			expect(timing.callCount).to.equal(0)
 		})
 
-		it('a one-char stored hash is a secret like any other: matching sent value allowed', () => {
-			expect(() => assertResetAllowed(record({ resetHash: 'x' }), 'x')).to.not.throw()
+		it('a stored hash of any other shape (one char) is no token: the same text sent is refused, nothing reported', async () => {
+			await expectGraphQLErrorAsync(attempt(record({ resetHash: 'x' }), 'x'), 403, 'Forbidden')
+			await probe.flush()
+
+			expect(probe.texts()).to.deep.equal([])
 		})
 	})
 
 	it('hash set but date explicit null → 403 and the inconsistency reported, without the address', async () => {
-		await expectGraphQLErrorAsync(attempt(record({ resetDateReq: null }), 'goodHash'), 403, 'Forbidden')
+		await expectGraphQLErrorAsync(attempt(record({ resetDateReq: null }), TOKEN_A), 403, 'Forbidden')
 		await probe.flush()
 
 		expect(probe.texts()).to.deep.equal(['[updatePassword] resetHash set but resetDateReq missing'])
@@ -130,11 +137,13 @@ describe('assertResetAllowed', () => {
 	})
 
 	for (const [label, sent] of [
-		['different hash', 'otherHash'],
-		['strict prefix of the stored hash', 'good'],
-		['stored hash with 1 extra char', 'goodHash!'],
+		['different hash', TOKEN_B],
+		['strict prefix of the token', TOKEN_A.slice(0, 49)],
+		['token with 1 extra char', TOKEN_A + 'a'],
 		['empty hash', ''],
-		['literal "undefined"', 'undefined']
+		['literal "undefined"', 'undefined'],
+		['the stored digest itself', STORED_A],
+		['the stored digest hashed once more', tokenDigest(STORED_A)]
 	] as const) {
 		it(`wrong hash (${label}) → 403, nothing reported`, async () => {
 			await expectGraphQLErrorAsync(attempt(record(), sent), 403, 'Forbidden')
@@ -145,45 +154,69 @@ describe('assertResetAllowed', () => {
 	}
 
 	it('right hash but link 61 min old → 403', async () => {
-		await expectGraphQLErrorAsync(attempt(record({ resetDateReq: minutesAgo(61) }), 'goodHash'), 403, 'Forbidden')
+		await expectGraphQLErrorAsync(attempt(record({ resetDateReq: minutesAgo(61) }), TOKEN_A), 403, 'Forbidden')
 	})
 
 	it('wrong hash is rejected before the age check: expired + wrong hash → still 403', async () => {
-		await expectGraphQLErrorAsync(attempt(record({ resetDateReq: minutesAgo(600) }), 'otherHash'), 403, 'Forbidden')
+		await expectGraphQLErrorAsync(attempt(record({ resetDateReq: minutesAgo(600) }), TOKEN_B), 403, 'Forbidden')
 	})
 
 	it('right hash, link exactly 60 min old → allowed', () => {
-		expect(() => assertResetAllowed(record({ resetDateReq: minutesAgo(60) }), 'goodHash')).to.not.throw()
+		expect(() => assertResetAllowed(record({ resetDateReq: minutesAgo(60) }), TOKEN_A)).to.not.throw()
 	})
 
 	it('right hash, fresh link → allowed', () => {
-		expect(() => assertResetAllowed(record(), 'goodHash')).to.not.throw()
+		expect(() => assertResetAllowed(record(), TOKEN_A)).to.not.throw()
 	})
 
-	// Revert of the call site to `resetHash !== hash` keep every spec above green: same verdict per input.
-	// Forced verdict split them → compare MUST go through safeEqualSecret → timingSafeEqual.
-	it('constant-time compare: forced "equal" verdict allows a different hash, via 2 digests', () => {
-		const probe = stubTimingSafeEqual(true)
+	// revert call site to `resetHash !== hash` → every spec above stay green: same verdict per input.
+	// Forced verdict split them → compare MUST go through matchesStoredToken → timingSafeEqual. Both stored shapes.
+	for (const [label, stored] of [
+		['digest', STORED_A],
+		['raw token from before the upgrade', TOKEN_A]
+	] as const) {
+		it(`constant-time compare (stored ${label}): forced "equal" verdict allows a different hash, via 2 digests`, () => {
+			const probe = stubTimingSafeEqual(true)
 
-		expect(() => assertResetAllowed(record(), 'otherHash')).to.not.throw()
-		expectOneDigestCompare(probe)
+			expect(() => assertResetAllowed(record({ resetHash: stored }), TOKEN_B)).to.not.throw()
+			expectOneDigestCompare(probe)
+		})
+
+		it(`constant-time compare (stored ${label}): forced "different" verdict rejects the matching token`, async () => {
+			const probe = stubTimingSafeEqual(false)
+
+			await expectGraphQLErrorAsync(attempt(record({ resetHash: stored }), TOKEN_A), 403, 'Forbidden')
+			expectOneDigestCompare(probe)
+		})
+	}
+
+	it('a raw 50-character token stored before the upgrade still allows the same token, and not another', async () => {
+		expect(() => assertResetAllowed(record({ resetHash: TOKEN_A }), TOKEN_A)).to.not.throw()
+		await expectGraphQLErrorAsync(attempt(record({ resetHash: TOKEN_A }), TOKEN_B), 403, 'Forbidden')
 	})
 
-	it('constant-time compare: forced "different" verdict rejects the stored hash itself', async () => {
-		const probe = stubTimingSafeEqual(false)
+	it('SECURITY: the stored digest submitted as the hash is refused: a digest is never accepted through a raw compare', async () => {
+		await expectGraphQLErrorAsync(attempt(record({ resetHash: STORED_A }), STORED_A), 403, 'Forbidden')
+		await probe.flush()
 
-		await expectGraphQLErrorAsync(attempt(record(), 'goodHash'), 403, 'Forbidden')
-		expectOneDigestCompare(probe)
+		expect(probe.texts()).to.deep.equal([])
+	})
+
+	it('SECURITY: a stored value of any other shape never matches, even the same text, and no compare is made', async () => {
+		const timing = stubTimingSafeEqual(true)
+
+		await expectGraphQLErrorAsync(attempt(record({ resetHash: 'goodHash' }), 'goodHash'), 403, 'Forbidden')
+		expect(timing.callCount).to.equal(0)
 	})
 
 	it('string date from a custom reader is parsed: 5 min old ISO → allowed, 70 min old ISO → 403', async () => {
-		expect(() => assertResetAllowed(record({ resetDateReq: minutesAgo(5).toISOString() }), 'goodHash')).to.not.throw()
-		await expectGraphQLErrorAsync(attempt(record({ resetDateReq: minutesAgo(70).toISOString() }), 'goodHash'), 403, 'Forbidden')
+		expect(() => assertResetAllowed(record({ resetDateReq: minutesAgo(5).toISOString() }), TOKEN_A)).to.not.throw()
+		await expectGraphQLErrorAsync(attempt(record({ resetDateReq: minutesAgo(70).toISOString() }), TOKEN_A), 403, 'Forbidden')
 	})
 
 	it('epoch-ms Number date (custom layout typing the column Number) is parsed: 5 min old → allowed, 70 min old → 403', async () => {
-		expect(() => assertResetAllowed(record({ resetDateReq: minutesAgo(5).getTime() }), 'goodHash')).to.not.throw()
-		await expectGraphQLErrorAsync(attempt(record({ resetDateReq: minutesAgo(70).getTime() }), 'goodHash'), 403, 'Forbidden')
+		expect(() => assertResetAllowed(record({ resetDateReq: minutesAgo(5).getTime() }), TOKEN_A)).to.not.throw()
+		await expectGraphQLErrorAsync(attempt(record({ resetDateReq: minutesAgo(70).getTime() }), TOKEN_A), 403, 'Forbidden')
 	})
 
 	// Invalid Date → minElapsed NaN → `NaN > 60` false → link never expire. Old `new Date(String(x))` did exactly that
@@ -196,7 +229,7 @@ describe('assertResetAllowed', () => {
 		['an object', { when: 'now' }]
 	] as const) {
 		it(`SECURITY: stored date is ${label} → 403 even with the right hash, never "valid forever"`, async () => {
-			await expectGraphQLErrorAsync(attempt(record({ resetDateReq: stored }), 'goodHash'), 403, 'Forbidden')
+			await expectGraphQLErrorAsync(attempt(record({ resetDateReq: stored }), TOKEN_A), 403, 'Forbidden')
 		})
 	}
 })

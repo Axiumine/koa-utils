@@ -91,6 +91,7 @@ const PEER_BUDGET: Record<string, string[]> = {
 	// session stamp: isStampCurrent = pure fn, 0 peers at runtime AND in .d.mts. lib/Redis/{ensure,read,revoke}*: redis (the client), and
 	// dotenv + @sentry/node lazy through loadEnv + the Sentry facade like every Redis subpath. Never mongoose: param type is structural
 	'./lib/access/isStampCurrent': [],
+	'./lib/access/tokenDigest': [],
 	'./lib/Redis/ensureUserStamp': ['redis', 'dotenv', '@sentry/node'],
 	'./lib/Redis/readUserStamp': ['redis', 'dotenv', '@sentry/node'],
 	'./lib/Redis/revokeUserSessions': ['redis', 'dotenv', '@sentry/node'],

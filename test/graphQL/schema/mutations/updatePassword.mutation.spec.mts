@@ -19,9 +19,11 @@ import mongoose, { Types } from 'mongoose'
 
 import { expectGraphQLErrorAsync } from '../../../helpers/assertGraphQLError.mjs'
 import { ISentryProbe, startSentryProbe } from '../../../helpers/sentryProbeS2.mjs'
+import { STORED_A, TOKEN_A } from '../../../helpers/tokenFixtures.mjs'
 
 const NOW = new Date('2025-06-15T12:00:00.000Z')
-const ARGS = { email: 'u@test.com', hash: 'goodHash', password: 'newpassword1' }
+// ARGS.hash = raw token from mail, record().resetHash = row value (digest)
+const ARGS = { email: 'u@test.com', hash: TOKEN_A, password: 'newpassword1' }
 
 function makeSession() {
 	return {
@@ -50,7 +52,7 @@ function build(record: unknown, updatePasswordDbResult: unknown = { modifiedCoun
 	return { mutation, getResetPwd, updatePasswordDb, removeResetReq, revoke }
 }
 
-function record(resetDateReq: unknown, resetHash: string | null = 'goodHash') {
+function record(resetDateReq: unknown, resetHash: string | null = STORED_A) {
 	return { _id: new Types.ObjectId(), resetDateReq, resetHash, name: 'Ann' }
 }
 

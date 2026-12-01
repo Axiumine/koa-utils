@@ -5,6 +5,7 @@
  */
 import { createEmailChangeHashVerifyMutation } from '../../../../dist/graphQL/schema/mutations/emailChangeHashVerify.mjs'
 import { DEFAULT_VERIFY_EMAIL_PATHS } from '@lib/access/accessPaths.mjs'
+import { tokenDigest } from '@lib/access/tokenDigest.mjs'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { Types } from 'mongoose'
@@ -16,7 +17,7 @@ function build(dateLastReq: Date) {
 	const user = {
 		_id: new Types.ObjectId(),
 		account: {
-			email: { hash: 'correctHash', dateLastReq, requestTimes: 1 },
+			email: { hash: tokenDigest('correctHash'), dateLastReq, requestTimes: 1 },
 			deleted: false,
 			disabled: false
 		}

@@ -1,5 +1,6 @@
 import { UserBase } from '@models/MongoDB/UserBase.mjs'
 import { expect } from 'chai'
+import { Types } from 'mongoose'
 
 describe('graphQL/models/MongoDB/UserBase', () => {
 	it('UserBase -> collection "user" with nested login + account.email', () => {
@@ -88,6 +89,128 @@ describe('graphQL/models/MongoDB/UserBase', () => {
 		const expected = [...Object.keys(FIELDS), '_id']
 
 		expect([...new Set(declared)].sort()).to.deep.equal([...expected].sort())
+	})
+
+	describe('secret paths: select false + toJSON', () => {
+		const SECRETS = ['login.password', 'account.email.hash', 'account.resetHash']
+
+		// full row, every secret set
+		const fullRow = () => ({
+			login: { email: 'a@test.com', password: '$2b$14$bcrypt-hash', lastLogin: new Date(0) },
+			account: {
+				email: { valid: true, hash: 'EKaF1UNg403qvnJKWFFkQlp-Lf-zSvsJmW71lzTD-0k', newEmailTmp: 'n@test.com' },
+				resetHash: 'IFAi40KLfIJ2zyR7NuTlEttWUeXLNHLCU9nuiTqKx1A',
+				resetDateReq: new Date(0),
+				registrationDate: new Date(0)
+			},
+			personalData: { name: 'n' }
+		})
+
+		const has = (obj: unknown, path: string): boolean => {
+			let cur: unknown = obj
+			for (const key of path.split('.')) {
+				if (cur === null || typeof cur !== 'object' || !(key in cur)) return false
+				cur = (cur as Record<string, unknown>)[key]
+			}
+			return true
+		}
+
+		// deliberate: `selected` + singleNestedPaths = runtime props, absent from mongoose typings
+		const selectedOf = (path: string) => (UserBase.schema.path(path) as unknown as { selected?: boolean }).selected
+
+		it('exactly login.password, account.email.hash and account.resetHash are select false, no other path is hidden', () => {
+			const { singleNestedPaths } = UserBase.schema as unknown as { singleNestedPaths: object }
+			const hidden = [...Object.keys(UserBase.schema.paths), ...Object.keys(singleNestedPaths)].filter(
+				(path) => UserBase.schema.path(path)?.options?.['select'] === false
+			)
+
+			expect([...new Set(hidden)].sort()).to.deep.equal([...SECRETS].sort())
+			for (const path of SECRETS) {
+				expect(selectedOf(path), path).to.equal(false)
+			}
+		})
+
+		it('the other credential-adjacent paths stay readable: login.email, the email-change target, the dates', () => {
+			for (const path of ['login.email', 'account.email.newEmailTmp', 'account.email.dateLastReq', 'account.resetDateReq']) {
+				expect(selectedOf(path), path).to.not.equal(false)
+			}
+		})
+
+		it('toJSON drops the three secrets and keeps every other field', () => {
+			const json = new UserBase(fullRow()).toJSON() as unknown as Record<string, Record<string, unknown>>
+
+			for (const path of SECRETS) {
+				expect(has(json, path), path).to.equal(false)
+			}
+			expect(json['login']).to.deep.equal({ email: 'a@test.com', lastLogin: new Date(0) })
+			expect(json['account']).to.deep.equal({
+				email: { valid: true, newEmailTmp: 'n@test.com' },
+				resetDateReq: new Date(0),
+				registrationDate: new Date(0)
+			})
+			expect(json['personalData']).to.deep.equal({ name: 'n' })
+		})
+
+		it('JSON.stringify of a document, what ctx.body sends, holds none of the three secret values', () => {
+			const text = JSON.stringify(new UserBase(fullRow()))
+
+			expect(text).to.not.include('bcrypt-hash')
+			expect(text).to.not.include('EKaF1UNg403qvnJKWFFkQlp-Lf-zSvsJmW71lzTD-0k')
+			expect(text).to.not.include('IFAi40KLfIJ2zyR7NuTlEttWUeXLNHLCU9nuiTqKx1A')
+			expect(text).to.include('a@test.com')
+		})
+
+		it('toObject is unchanged: it keeps the three secrets, a copy made through it carries every field', () => {
+			const obj = new UserBase(fullRow()).toObject()
+
+			for (const path of SECRETS) {
+				expect(has(obj, path), path).to.equal(true)
+			}
+		})
+
+		it('toJSON does not change the document itself, only the plain copy', () => {
+			const doc = new UserBase(fullRow())
+
+			doc.toJSON()
+
+			expect(doc.login.password).to.equal('$2b$14$bcrypt-hash')
+			expect(doc.account.email.hash).to.equal('EKaF1UNg403qvnJKWFFkQlp-Lf-zSvsJmW71lzTD-0k')
+			expect(doc.account.resetHash).to.equal('IFAi40KLfIJ2zyR7NuTlEttWUeXLNHLCU9nuiTqKx1A')
+		})
+
+		// doc hydrated with partial projection → any parent can be missing
+		const PARTIAL: Array<[string, Record<string, unknown>]> = [
+			['only _id', {}],
+			['no login', { account: { email: { valid: true, hash: 'h' }, resetHash: 'r' } }],
+			['no account', { login: { email: 'a@test.com', password: 'p' } }],
+			['account without email', { login: { password: 'p' }, account: { resetHash: 'r' } }],
+			['account.email without hash', { account: { email: { valid: true }, resetHash: 'r' } }],
+			['login without password', { login: { email: 'a@test.com' }, account: { email: { hash: 'h' } } }],
+			['account without resetHash', { account: { email: { hash: 'h' } } }],
+			['login and account empty', { login: {}, account: {} }]
+		]
+
+		for (const [label, fields] of PARTIAL) {
+			it(`toJSON of a document with ${label}: no throw, no secret, no parent invented`, () => {
+				const doc = UserBase.hydrate({ _id: new Types.ObjectId(), ...fields })
+
+				const json = doc.toJSON() as unknown as Record<string, unknown>
+
+				for (const path of SECRETS) {
+					expect(has(json, path), path).to.equal(false)
+				}
+				expect('login' in json).to.equal('login' in fields)
+				expect('account' in json).to.equal('account' in fields)
+			})
+		}
+
+		it('a document hydrated from a query that selected a secret holds it, toObject too, and toJSON still leaves it out', () => {
+			const doc = UserBase.hydrate({ _id: new Types.ObjectId(), ...fullRow() })
+
+			expect(doc.login.password).to.equal('$2b$14$bcrypt-hash')
+			expect(has(doc.toObject(), 'login.password')).to.equal(true)
+			expect(has(doc.toJSON(), 'login.password')).to.equal(false)
+		})
 	})
 
 	it('sub-documents carry no _id of their own', () => {

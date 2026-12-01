@@ -192,6 +192,8 @@ router.get('/check/verify-email/:email/:hash', verify.routerVerifyEmail())
 
 Every `paths` key is optional and falls back to the `UserBase` layout, so the package-level exports are exactly these factories with no overrides. See [docs/code/lib-access.md](https://github.com/Axiumine/koa-utils/blob/main/docs/code/lib-access.md).
 
+The activation, email-change and reset tokens are stored as digests: the slots (`account.email.hash`, `account.resetHash` by default) hold `tokenDigest(token)` from `@axiumine/koa-utils/lib/access/tokenDigest`, and only the mail carries the token. If your own code writes one of those slots, store `tokenDigest(token)` and mail `token`. A token the package stored raw (11.0.0 or earlier) still verifies until it expires. In `UserBase` the three secret paths (`login.password`, `account.email.hash`, `account.resetHash`) are `select: false` and left out of `toJSON`: a query of your own that needs one names it with `.select('+login.password')`.
+
 The reset flow ends every session of the account when the password changes. `createResetPwdFlow` takes `revokeSessions` for that: omitted is the package default (`revokeUserSessions`), `false` is none, a function is yours (it receives the account `_id` and runs at least twice per reset). See [Ending sessions](#ending-sessions-reset-disable-delete).
 
 `onAbandon` decides what the two disposal guards — the fifth wrong hash and a link older than 3 days — do to a pending registration. The default `'delete'` removes the row; use `'soft-delete'` or `'keep'` when other collections depend on it, since mongo has no cascade, or pass `deleteUserByEmail` to replace the writer outright. The link is rejected either way.

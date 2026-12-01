@@ -44,6 +44,7 @@ import { expectGraphQLErrorAsync } from '../../../helpers/assertGraphQLError.mjs
 import { fakeRedisStore, type IFakeRedisStore } from '../../../helpers/fakeRedisStore.mjs'
 import '../../../helpers/refreshCookieEnv.mjs'
 import { ISentryProbe, startSentryProbe } from '../../../helpers/sentryProbeS2.mjs'
+import { STORED_A, TOKEN_A } from '../../../helpers/tokenFixtures.mjs'
 
 // ---------------------------------------------------------------------------
 // world: ids, keys, fake Mongo
@@ -55,7 +56,8 @@ const REFRESH = '22222222-2222-4222-8222-222222222222'
 const EMAIL = 'u@test.com'
 const OLD_PWD = 'oldpassword12'
 const NEW_PWD = 'newpassword12'
-const RESET_HASH = 'reset-hash-1'
+// RESET_HASH = row value (digest of token). TOKEN_A = raw token submitted from mail.
+const RESET_HASH = STORED_A
 const OLD_STAMP = `s${'ab'.repeat(16)}`
 const PREFIX = 'ilv:'
 const MARK_KEY = `${PREFIX}stamp:${HEX}`
@@ -312,7 +314,7 @@ describe('revoke interleavings', () => {
 			updatePasswordDb: deps.updatePasswordDb as never,
 			removeResetReq: deps.removeResetReq as never,
 			...(revokeSessions === undefined ? {} : { revokeSessions })
-		}).resolve(null, { email: EMAIL, hash: RESET_HASH, password: NEW_PWD })
+		}).resolve(null, { email: EMAIL, hash: TOKEN_A, password: NEW_PWD })
 
 	// park `actor` before its (skip+1)-th command that matches, run `whileParked`, release; the actor outcome comes back
 	async function parked(actor: () => Promise<unknown>, match: string, skip: number, whileParked: () => Promise<unknown>) {

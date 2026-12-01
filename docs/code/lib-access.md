@@ -10,6 +10,7 @@ The two factories here build the same flows against **any** Mongoose model, with
 | `createVerifyEmailFlow` | `@axiumine/koa-utils/lib/access/createVerifyEmailFlow` |
 | `IResetPwdMailer`, `socketLabsResetPwdMailer`, `createResetPwdMailer` | `@axiumine/koa-utils/lib/access/resetPwdMailer` |
 | `IVerifyEmailMailer`, `socketLabsVerifyEmailMailer`, `throttleMailer`, `defaultVerifyEmailMailer` | `@axiumine/koa-utils/lib/access/verifyEmailMailer` |
+| `tokenDigest` | `@axiumine/koa-utils/lib/access/tokenDigest` |
 | `IResetPwdPaths`, `DEFAULT_RESET_PWD_PATHS`, `resolveResetPwdPaths`, `IVerifyEmailPaths`, `DEFAULT_VERIFY_EMAIL_PATHS`, `resolveVerifyEmailPaths`, `TAccessModel`, `TRevokeSessions` | `@axiumine/koa-utils/lib/access/accessPaths` |
 | `isStampCurrent` | `@axiumine/koa-utils/lib/access/isStampCurrent` |
 
@@ -102,6 +103,8 @@ Every value is a dotted Mongo path into the account document. Every key is optio
 | `resetClear` | `['account.resetDateReq', 'account.resetHash']` | Paths `removeResetReq` `$unset`s once a reset is consumed |
 
 `resetHash` must stay disjoint from `IVerifyEmailPaths.hash`. While the two shared one slot (through 5.0.3), a hash issued by either flow authenticated the other, and one unauthenticated `resetPwd` call killed a pending activation link.
+
+**What the slot holds.** `resetHash` stores [`tokenDigest(token)`](#tokendigest), never the token in the mail. `resetPwd` mints the token, mails it and writes its digest; `updatePassword` digests what the link carried and compares it in constant time. A copy of the database no longer contains a working reset link. A value of exactly 50 characters in `[0-9a-v]` found in the slot is a token written by 11.0.0 or earlier: it is still compared as the raw token, so a link already mailed keeps working until it expires. A digest submitted as the token is never accepted. The `password` and `resetHash` paths are read with a projection that names them, so a schema that declares them `select: false` (the package's own does) works; a custom model that hides them the same way needs nothing else.
 
 ### The account-state gate
 
@@ -280,6 +283,8 @@ createVerifyEmailFlow({ model: Account, mailer: throttleMailer(myMailer, redisTh
 
 Both `*Clear` keys follow the same rule as `resetClear`: caller-supplied lists of paths to `$unset`, never derived from the leaves the flow reads, so a strict-subdocument layout can pass its container path.
 
+**What the `hash` slot holds.** [`tokenDigest(token)`](#tokendigest), never the token in the mail. Whatever writes the slot (`registerNewUser`, `setEmailHash`) stores the digest and hands the raw token back for the mail; `routerVerifyEmail` and `emailChangeHashVerify` digest the token of the link and compare it in constant time. A 50-character `[0-9a-v]` value in the slot is a token written by 11.0.0 or earlier and is compared raw, so a pending link keeps working. A digest submitted as the token is never accepted, and a failed attempt counts as a strike like any other wrong hash. If your own code writes this slot, store `tokenDigest(token)`: a raw token of another shape matches nothing.
+
 **Indexes the email-change flow expects in your model.** The package declares none, and `UserBase` has none, so both are yours to add:
 
 - **The field behind `newEmailTmp` should be indexed.** `emailChangeHashVerify` reads `find({ [newEmailTmp]: address }).select(…).limit(101).lean()` on every call, and the route is anonymous. Without an index that read is a collection scan: it costs what the single-row lookup it replaced cost for an address nobody holds, and it no longer stops at the first match for a pending address, because it looks for up to 101 rows. The read carries no sort on purpose: a sort on `_id` makes the server walk the whole `_id` index and fetch every document when nothing indexes `newEmailTmp`, which is slower than the scan. The at most 101 rows are put in `_id` order in memory instead.
@@ -387,6 +392,39 @@ A stamped session is judged by a plain `sessionStamp === mark`, so an absent mar
 **Returns:** `boolean`.
 
 **Notes:** Use it in your own guard, next to `readUserStamp` (recipe in [lib-utilities.md](./lib-utilities.md#recipe-your-own-guard)). Any reader of the same Redis that does not run this check keeps accepting revoked sessions: an older node during a rolling deploy, another service, a consumer guard that skips it.
+
+## `tokenDigest`
+
+**Import:** `import { tokenDigest } from '@axiumine/koa-utils/lib/access/tokenDigest'`
+
+**Signature:**
+```ts
+export function tokenDigest(token: string): string
+```
+
+The value to store for an activation, email-change or reset token: SHA-256 of the token, as 43 characters of base64url (`A-Z a-z 0-9 - _`, no padding). The token goes into the mail; the digest goes into the database. A copy of the database then holds nothing that can be sent back as a link, because the check digests what the link carries and compares the result with what is stored.
+
+```ts
+import { emailHash } from '@axiumine/koa-utils/lib/emailHash'
+import { tokenDigest } from '@axiumine/koa-utils/lib/access/tokenDigest'
+
+const token = emailHash() // 50 characters: goes into the mail, nowhere else
+const stored = tokenDigest(token) // 43 characters: goes into the database, at the path of your `hash` key
+```
+
+**Parameters:**
+
+| Name | Type | Description |
+|---|---|---|
+| token | `string` | The token exactly as it is mailed and later submitted. Any string is accepted; a value that is not a string throws a `TypeError` |
+
+**Returns:** `string`, always 43 characters of base64url.
+
+**Notes:**
+
+- It hashes the UTF-16 code units of the string, the same bytes the package's constant-time compare hashes, so the stored form and the compared form cannot drift apart. It is not a password hash: a token the package mints is 250 bits of randomness, so a fast hash cannot be brute-forced back to it, and a slow hash would only slow every link click. A token of your own that is short or guessable gets no such protection from the digest.
+- The check on the other side is internal (`matchesStoredToken`, see [Internal Helpers](./internal.md)). It decides by the shape of what is stored: exactly 50 characters of `[0-9a-v]` is a token written by 11.0.0 or earlier and is compared as the raw token; exactly 43 base64url characters is a digest and is compared with the digest of the submitted value; anything else matches nothing. A stored digest is never compared as raw text, so reading one out of a database does not give a working link.
+- Upgrading: links mailed before the upgrade keep working until they expire. A consumer that re-sends a stored token must mint a new one, because a digest cannot be turned back into the token. A consumer that writes its own tokens must store `tokenDigest(token)`.
 
 ## `accessPaths`
 

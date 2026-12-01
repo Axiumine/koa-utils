@@ -1,5 +1,6 @@
 import { expect } from 'chai'
 import sinon from 'sinon'
+import { tokenDigest } from '../../../dist/lib/access/tokenDigest.mjs'
 import { UserBase } from '../../../dist/graphQL/models/MongoDB/UserBase.mjs'
 import { registerNewUser } from '../../../dist/lib/db/registerNewUser.mjs'
 
@@ -51,11 +52,14 @@ describe('registerNewUser', () => {
 		expect(doc.account.email.hash).to.be.a('string')
 	})
 
-	it('returns the same hash stored in account.email.hash', async function () {
+	it('SECURITY: returns the raw token for the mail and stores only its digest in account.email.hash', async function () {
 		this.timeout(30000)
 		const hash = await registerNewUser('x@y.com', 'pwd', {} as never)
 
 		const [docs] = createStub.firstCall.args
-		expect(hash).to.equal(docs[0].account.email.hash)
+		expect(hash).to.match(/^[0-9a-v]{50}$/)
+		expect(docs[0].account.email.hash).to.equal(tokenDigest(hash))
+		expect(docs[0].account.email.hash).to.not.equal(hash)
+		expect(docs[0].account.email.hash).to.have.lengthOf(43)
 	})
 })

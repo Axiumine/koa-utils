@@ -18,6 +18,7 @@ import sinon from 'sinon'
 
 import { fakeVerifyEmailMailer } from '../../helpers/fakeVerifyEmailMailer.mjs'
 import { flushDetached } from '../../helpers/flushDetached.mjs'
+import { STORED_A, TOKEN_A } from '../../helpers/tokenFixtures.mjs'
 
 const EMAIL = 'User@Example.com'
 const HASH = 'abc'
@@ -95,12 +96,12 @@ describe('createVerifyEmailRouter', () => {
 		it('an expired pending row is disposed of by the lowercased address, whatever the link spelling', async () => {
 			const user = {
 				_id: new Types.ObjectId(),
-				account: { email: { valid: false, requestTimes: 1, dateLastReq: new Date(Date.now() - 4 * 24 * 60 * 60 * 1000), hash: 'h' } }
+				account: { email: { valid: false, requestTimes: 1, dateLastReq: new Date(Date.now() - 4 * 24 * 60 * 60 * 1000), hash: STORED_A } }
 			}
 			const deleteOne = sinon.stub().resolves({ deletedCount: 1 })
 			const model = { findOne: () => ({ select: () => ({ lean: () => Promise.resolve(user) }) }), deleteOne }
 			const flow = createVerifyEmailFlow({ model: model as never, mailer: fakeVerifyEmailMailer() })
-			const { ctx, redirects } = makeCtx('BOB@X.com', 'h')
+			const { ctx, redirects } = makeCtx('BOB@X.com', TOKEN_A)
 
 			await flow.routerVerifyEmail()(ctx)
 

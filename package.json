@@ -79,6 +79,10 @@
 			"import": "./dist/lib/access/isStampCurrent.mjs",
 			"types": "./dist/lib/access/isStampCurrent.d.mts"
 		},
+		"./lib/access/tokenDigest": {
+			"import": "./dist/lib/access/tokenDigest.mjs",
+			"types": "./dist/lib/access/tokenDigest.d.mts"
+		},
 		"./lib/access/createResetPwdFlow": {
 			"import": "./dist/lib/access/createResetPwdFlow.mjs",
 			"types": "./dist/lib/access/createResetPwdFlow.d.mts"

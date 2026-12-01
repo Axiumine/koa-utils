@@ -695,6 +695,9 @@
 		"createResetPwdMailer",
 		"socketLabsResetPwdMailer"
 	],
+	"./lib/access/tokenDigest": [
+		"tokenDigest"
+	],
 	"./lib/access/verifyEmailMailer": [
 		"defaultVerifyEmailMailer",
 		"socketLabsVerifyEmailMailer",

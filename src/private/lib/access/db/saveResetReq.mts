@@ -1,9 +1,13 @@
 import { DEFAULT_RESET_PWD_PATHS, IResetPwdPaths, TAccessModel } from '@lib/access/accessPaths.mjs'
+import { tokenDigest } from '@lib/access/tokenDigest.mjs'
 import { IMongoDBError } from '@lib/MongoDB/IMongoDBError.mjs'
 import { throwMongoDBErrors } from '@lib/MongoDB/throwMongoErrors.mjs'
 import { UserBase } from '@models/MongoDB/UserBase.mjs'
 import { ClientSession, Types } from 'mongoose'
 
+/**
+ * Store a pending password reset. `hash` is the raw token that goes into the mail; the row stores `tokenDigest(hash)`.
+ */
 export const createSaveResetReq = (model: TAccessModel, paths: IResetPwdPaths) =>
 	async function saveResetReq(session: ClientSession, _id: Types.ObjectId, now: Date, hash: string) {
 		try {
@@ -17,7 +21,7 @@ export const createSaveResetReq = (model: TAccessModel, paths: IResetPwdPaths) =
 						// the reset slot, never the email-verification one: writing the verification slot
 						// here invalidated any pending activation or email-change link, and left a live
 						// reset token in the field those flows compare against.
-						[paths.resetHash]: hash
+						[paths.resetHash]: tokenDigest(hash)
 					}
 				},
 				{ session, runValidators: true }
