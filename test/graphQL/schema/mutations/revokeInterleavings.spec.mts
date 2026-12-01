@@ -13,7 +13,8 @@
  *
  * Mongo model (`FakeDoc` / `FakeTx`): write conflict when another tx hold an uncommitted write on the doc, or doc changed
  * since this tx snapshot. Snapshot taken at first read. Driver re-run callback on conflict, 3 runs max. This is the
- * documented MongoDB rule, NOT a proof of it: only a real replica set prove it (docs/security.md L24). Rows 10 to 12 lean on it.
+ * documented MongoDB rule, NOT a proof of it. Rows 10, 11a, 11b also run vs a real replica set in
+ * `revokeRealReplSet.replset.spec.mts` (`yarn test:replset`, opt in, docs/security.md L24). Rows 12a, 12b lean on the model only.
  *
  * Row 13 pin a HOLE on purpose: a consumer login that write nothing to user doc and read mark after creds keep a session
  * made with old password. Spec fail the day someone claim it closed → then docs change too.

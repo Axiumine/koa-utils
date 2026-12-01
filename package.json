@@ -41,6 +41,7 @@
 		"mutation:changed": "./scripts/mutation-changed.sh",
 		"leak:check": "node --expose-gc scripts/leak-check.mts",
 		"test:s3": "./scripts/s3-server-test.sh",
+		"test:replset": "./scripts/replset-test.sh",
 		"check:static": "yarn caps && yarn lint:check && yarn typecheck && yarn typecheck:scripts && yarn typecheck:tests && yarn knip && yarn type-coverage && yarn fta",
 		"clean": "rm -rf ./dist",
 		"build:tests": "rm -rf dist-test && yarn run tsc -p tsconfig.build-tests.json && find dist-test -type f -name \"*.js\" -exec bash -c 'mv \"$0\" \"${0%.js}.mjs\"' {} \\; && node scripts/rewrite-path-aliases.mts tsconfig.build-tests.json",
