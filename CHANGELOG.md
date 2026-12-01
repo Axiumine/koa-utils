@@ -183,7 +183,7 @@ Fixes the defects a security audit of 11.0.0 found in the session flow, the Koa 
 - `pgClient` is single-use and does not survive a connection error: a second `PostgreSQLClientConnect` call rejects with `{ shutdown: true }`. `pgPool` is no way around it, because its idle-client `'error'` listener ends the process; run the service under a process manager that restarts it.
 - A failed `pgClient` connect to a host with several addresses (`localhost`) is reported as `AggregateError` without the address or the port. `pg` rejects `connect()` with it and emits no `'error'` event for it.
 - `MARIADB_RETRY` and the numeric `POSTGRESQL_*` variables are read like `parseInt(value, 10)`: the leading digits count, so `30s` is 30 and `1e3` is 1. A `POSTGRESQL_IDLE_TIMEOUT` above 2147483647 or below 0 acts as 1 ms, because a Node timer cannot hold it, so idle clients are closed at once.
-- Repository only, nothing changes for consumers: `mongodb` is now declared in `devDependencies` (`~7.8`, the range `mongoose` 9.12 already resolves, so the lockfile gains no new package). `scripts/migrate-account-disabled-to-boolean.mjs` and its spec import it, and until now it resolved only because another package happened to hoist it.
+- Repository only, nothing changes for consumers: `mongodb` is now declared in `devDependencies` (`~7.9`, together with the dev `mongoose` raised to `^9.13.1`, whose own range is `~7.9`, so the lockfile holds a single `mongodb` 7.9.1 beside the 7.5.0 that `mongodb-memory-server-core` pins; 7.8.0, which has known CVEs, is gone). `scripts/migrate-account-disabled-to-boolean.mjs` and its spec import it, and until now it resolved only because another package happened to hoist it.
 
 ## 11.0.0 — 2026-11-29
 
