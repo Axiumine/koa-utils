@@ -40,19 +40,30 @@ function assertExtensions(allowed: unknown) {
 	}
 }
 
+/** What `maxOutputBytes` is, compared with `maxBytes`, when it is not given. */
+const OUTPUT_FACTOR = 2
+
 /**
- * The defaults, then the caller's options. Two limits follow another one when they are not given, so raising the size of
- * a file or of its buffers raises them too.
+ * The defaults, then the caller's options. Three limits follow another one when they are not given, so raising the size
+ * of a file or of its buffers raises them too. The output limit is capped at the largest safe integer, so that a
+ * `maxBytes` of that size is not refused for a default it never set.
  */
 function withDefaults(given: Partial<IGlbPolicy>): IGlbPolicy {
 	const sizes: IGlbPolicy = { ...GLB_POLICY_DEFAULTS, ...given }
-	return { ...GLB_POLICY_DEFAULTS, maxAccessorBytes: sizes.maxBufferBytes, maxImageBytes: sizes.maxBytes, ...given }
+	return {
+		...GLB_POLICY_DEFAULTS,
+		maxAccessorBytes: sizes.maxBufferBytes,
+		maxImageBytes: sizes.maxBytes,
+		maxOutputBytes: Math.min(OUTPUT_FACTOR * sizes.maxBytes, Number.MAX_SAFE_INTEGER),
+		...given
+	}
 }
 
 /**
  * The defaults with the caller's options on top. Throws on misuse: an unknown option, a limit that is not a positive
  * integer, a quality out of range, or an extension the sanitiser has no code for. A field set to `undefined` keeps its
- * default. `maxAccessorBytes` defaults to `maxBufferBytes` and `maxImageBytes` to `maxBytes`.
+ * default. `maxAccessorBytes` defaults to `maxBufferBytes`, `maxImageBytes` to `maxBytes` and `maxOutputBytes` to twice
+ * `maxBytes`.
  */
 export function resolveGlbPolicy(options: Partial<IGlbPolicy>): IGlbPolicy {
 	assertKnownKeys(options)

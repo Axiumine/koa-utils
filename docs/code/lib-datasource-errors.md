@@ -97,22 +97,24 @@ Enum of MongoDB server error codes. `11000` is the standard MongoDB duplicate-ke
 
 **Signature:**
 ```ts
-export function throwIfMongoErr(e: IMongoDBError)
+export function throwIfMongoErr(e: unknown)
 ```
 
 Inspects a MongoDB error and throws a mapped `GraphQLError` for the two recognized cases; otherwise it returns normally (`undefined`) without throwing, letting the caller decide what to do next (see `throwMongoDBErrors` below, which falls back to a generic 500 in that case).
 
-- If `e.errorResponse.code === MongoDBErrType.DuplicateKeyError` **or** `e.parent.errorResponse.code === MongoDBErrType.DuplicateKeyError`, it throws `throwConflictError()` → **409 Conflict** (via `throwAlreadyTakenError`).
+- If `e.errorResponse.code === MongoDBErrType.DuplicateKeyError` **or** `e.parent.errorResponse.code === MongoDBErrType.DuplicateKeyError` (the test is the private `isDuplicateKeyError`, shared with the email-change confirmation; see [Internal](./internal.md#isduplicatekeyerror)), it throws `throwConflictError()` → **409 Conflict** (via `throwAlreadyTakenError`).
 - Else if `e.message.startsWith('[Validator]')`, it throws `throwErrorWrongUserInput(e.message.replace('[Validator]', '').trim())` → **400 Bad Request**, with the `[Validator]` prefix stripped from the message.
 - Else: returns without throwing.
+
+`e` is typed `unknown` and read defensively, because a `catch` can receive any value. `undefined`, `null`, a string, a number or a plain object that carries neither field matches no case and returns normally, so the caller reports it and answers 500; a `message` that is not a string never matches `[Validator]`. Through 11.0.0 the parameter was typed `IMongoDBError` and such a value raised a raw `TypeError` (`Cannot read properties of undefined (reading 'errorResponse')`) out of the `catch` block. A real `IMongoDBError` is handled exactly as before.
 
 **Parameters:**
 
 | Name | Type | Description |
 |---|---|---|
-| e | IMongoDBError | The caught MongoDB/Mongoose error |
+| e | `unknown` | The caught value: normally a MongoDB/Mongoose error (see `IMongoDBError` for the shape that is read). The type accepts any value. `undefined`, `null`, a primitive (a `Symbol` included) and an object whose properties can be read return normally unless they match a case above; a value whose property read throws (a throwing getter on `errorResponse`, `parent` or `message`, a Proxy whose `get` trap throws, a revoked Proxy) raises that error out of the call |
 
-**Returns:** `void` — only when the error matches neither recognized case (no throw).
+**Returns:** `void` — only when the value matches neither recognized case (no throw).
 
 **Throws:**
 - `409 Conflict` (via `throwConflictError` → `throwAlreadyTakenError`) — on `DuplicateKeyError` (code `11000`), checked at both `e.errorResponse.code` and `e.parent.errorResponse.code`.
@@ -126,7 +128,7 @@ Inspects a MongoDB error and throws a mapped `GraphQLError` for the two recogniz
 
 **Signature:**
 ```ts
-export const throwMongoDBErrors = (e: IMongoDBError): never => {
+export const throwMongoDBErrors = (e: unknown): never => {
 	throwIfMongoErr(e)
 	// else throw here
 
@@ -137,17 +139,21 @@ export const throwMongoDBErrors = (e: IMongoDBError): never => {
 
 Top-level MongoDB error handler for mutation `catch` blocks. First delegates to `throwIfMongoErr(e)`, which throws for `DuplicateKeyError` (409) and `[Validator]`-prefixed messages (400). If `throwIfMongoErr` returns normally (unrecognized error), this function reports the error to Sentry via `Sentry.captureException(e)` and then throws `throwInternalError()` — **500 Internal Server Error**. The `-> never` return type reflects that this function always throws.
 
+`e` is typed `unknown`, and callers pass the caught value as it is: `catch (e: unknown) { throw throwMongoDBErrors(e) }`, with no cast and no `IMongoDBError` import. A value that is not an error, such as `undefined`, `null` or a string, is reported to Sentry and answered with the generic 500, instead of raising a `TypeError` out of `throwIfMongoErr` before the report (through 11.0.0). There is no `GraphQLError` branch here: a `GraphQLError` that reaches this function is answered with the generic 500 like any other value (`tryCatchRethrow` is the function that re-throws a `GraphQLError` with its own status).
+
+The type accepts any value, but not every value is answered with the 500. `undefined`, `null`, a string, a number, a bigint, a boolean, a function and an object whose properties can be read (an array, a class instance, a `GraphQLError`, an object with no prototype) get it, unless `throwIfMongoErr` recognizes them. A value whose property read throws raises that error out of the call, and nothing is reported: a getter on `message`, `errorResponse` or `parent` that throws, a Proxy whose `get` trap throws, or a revoked Proxy. With `@sentry/node` initialised, a `Symbol` is not answered with the 500 either: `Sentry.captureException` throws a `TypeError` (`Cannot convert a Symbol value to a string`, measured with `@sentry/node` 10.78.0), and that error leaves the call before the 500 is thrown. Without `Sentry.init()` a `Symbol` gets the 500. The package does not guard against these values.
+
 **Parameters:**
 
 | Name | Type | Description |
 |---|---|---|
-| e | IMongoDBError | The caught MongoDB/Mongoose error |
+| e | `unknown` | The caught value: normally a MongoDB/Mongoose error (see `IMongoDBError` for the shape that is read). The type accepts any value. One that is not a recognized Mongo error gets the generic 500, except a value whose property read throws, which raises its own error, and, with `@sentry/node` initialised, a `Symbol` (see above) |
 
 **Returns:** `never` — always throws.
 
 **Throws:**
 - `409 Conflict` / `400 Bad Request` — re-thrown from `throwIfMongoErr` for the recognized cases (see above).
-- `500 Internal Server Error` (via `throwInternalError`) — for any other error, after reporting it to Sentry (`@sentry/node`, an optional peer dependency: without it nothing is reported).
+- `500 Internal Server Error` (via `throwInternalError`) — for any other value, after reporting it to Sentry (`@sentry/node`, an optional peer dependency: without it nothing is reported), apart from the values listed above that raise their own error.
 
 **Notes:** The exported symbol name is `throwMongoDBErrors`, which differs from both the source filename (`throwMongoErrors.mts`) and the package.json export key (`./lib/MongoDB/throwMongoErrors`) — import the subpath as written but name the binding `throwMongoDBErrors` to match what the module actually exports.
 

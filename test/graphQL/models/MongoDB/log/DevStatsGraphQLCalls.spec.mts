@@ -27,7 +27,7 @@ describe('graphQL/models/MongoDB/log/DevStatsGraphQLCalls', () => {
 		}
 	})
 
-	it('list element schema -> _id ObjectId req, name String req, hit Boolean optional', () => {
+	it('list element schema -> _id ObjectId auto + req, name String req, hit Boolean optional', () => {
 		const sub = (DevStatsGraphQLCalls.schema.path('list') as unknown as { schema: Schema }).schema
 		const expected: Record<string, [string, boolean]> = {
 			_id: ['ObjectId', true],
@@ -39,11 +39,40 @@ describe('graphQL/models/MongoDB/log/DevStatsGraphQLCalls', () => {
 			expect(p.instance, `type of list.${k}`).to.equal(instance)
 			expect(Boolean(p.isRequired), `required of list.${k}`).to.equal(required)
 		}
+		expect((sub.path('_id') as unknown as { options: { auto?: boolean } }).options.auto).to.equal(true)
 	})
 
-	it('element missing _id + name → validation errors on both, hit optional', () => {
+	it('element missing name -> validation error on name only: _id is Mongo-assigned, hit optional', () => {
 		const err = new DevStatsGraphQLCalls({ list: [{}] }).validateSync()
-		expect(Object.keys(err?.errors ?? {}).sort()).to.deep.equal(['list.0._id', 'list.0.name'])
+		expect(Object.keys(err?.errors ?? {})).to.deep.equal(['list.0.name'])
+	})
+
+	// Type IDevStatsGraphQLCallsSchema says _id?, docs say Mongo-assigned. Old schema: required, no default → validation error.
+	it('element with a name only validates and gets an ObjectId _id', () => {
+		const doc = new DevStatsGraphQLCalls({ list: [{ name: 'login' }] })
+		expect(doc.validateSync()).to.equal(undefined)
+		expect(doc.list[0]._id).to.be.instanceOf(Types.ObjectId)
+	})
+
+	it('each element without _id gets its own _id', () => {
+		const doc = new DevStatsGraphQLCalls({ list: [{ name: 'a' }, { name: 'b' }] })
+		const ids = doc.list.map((item) => item._id?.toHexString())
+		expect(ids).to.have.length(2)
+		expect(ids.every((id) => typeof id === 'string')).to.equal(true)
+		expect(new Set(ids).size).to.equal(2)
+	})
+
+	// auto = default at construct → required still met when _id omitted. required kept → explicit null rejected as before.
+	it('an explicit null _id is still rejected (required kept next to auto)', () => {
+		const err = new DevStatsGraphQLCalls({ list: [{ _id: null, name: 'q' }] }).validateSync()
+		expect(Object.keys(err?.errors ?? {})).to.deep.equal(['list.0._id'])
+	})
+
+	it('an explicit _id is accepted and kept', () => {
+		const id = new Types.ObjectId()
+		const doc = new DevStatsGraphQLCalls({ list: [{ _id: id, name: 'q' }] })
+		expect(doc.validateSync()).to.equal(undefined)
+		expect(doc.list[0]._id?.toHexString()).to.equal(id.toHexString())
 	})
 
 	it('complete doc validates', () => {

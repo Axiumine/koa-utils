@@ -50,3 +50,36 @@ describe('throwIfMongoErr — mutation guards', () => {
 		).to.not.throw()
 	})
 })
+
+describe('throwIfMongoErr — SECURITY: input that is not a Mongo error', () => {
+	// catch gets any value → must return, not raise TypeError (caller then reports + answers 500)
+	const values: [string, unknown][] = [
+		['undefined', undefined],
+		['null', null],
+		['a string', 'boom'],
+		['a number', 5],
+		['an empty object', {}],
+		['an object with a non-string message', { message: 42 }],
+		['an object with errorResponse null', { errorResponse: null, message: 'x' }],
+		['an object with parent null', { parent: null, message: 'x' }],
+		['an object with parent but no errorResponse', { parent: {}, message: 'x' }]
+	]
+	for (const [label, value] of values) {
+		it(`returns normally for ${label}`, () => {
+			expect(throwIfMongoErr(value)).to.equal(undefined)
+		})
+	}
+
+	it('a bare string with the [Validator] prefix is not a Validator error (no message field)', () => {
+		expect(() => throwIfMongoErr('[Validator] bad')).to.not.throw()
+	})
+
+	it('still maps duplicate key when the error has no message at all', () => {
+		expectGraphQLError(() => throwIfMongoErr({ errorResponse: { code: 11000 } }), 409, 'Conflict')
+		expectGraphQLError(() => throwIfMongoErr({ parent: { errorResponse: { code: 11000 } } }), 409, 'Conflict')
+	})
+
+	it('maps [Validator] from an Error instance', () => {
+		expectGraphQLError(() => throwIfMongoErr(new Error('[Validator] Path name is required')), 400, 'Bad Request', 'Path name is required')
+	})
+})

@@ -52,6 +52,28 @@ describe('private/glb/inspectGlbJson', () => {
 		])
 	})
 
+	it('the depth of the node hierarchy is a stage of its own, after the counts and before the accessors', () => {
+		const json = {
+			meshes: [{}, {}],
+			nodes: [{ children: [1] }, { children: [2] }, {}],
+			accessors: [{ count: 9 }]
+		}
+		const policy = { ...GLB_POLICY_DEFAULTS, maxMeshes: 1, maxNodeDepth: 2, maxAccessorElements: 5 }
+		const reasons = inspectGlbJson(json, null, policy, emptyStats(0))
+		expect(reasons.map((reason) => reason.limit)).to.deep.equal(['maxMeshes', 'maxNodeDepth', 'maxAccessorElements'])
+	})
+
+	it('a scene root listed twice is a stage of its own, after the node depth and before the accessors', () => {
+		const json = {
+			scenes: [{ nodes: [0, 0] }],
+			nodes: [{ children: [1] }, {}],
+			accessors: [{ count: 9 }]
+		}
+		const policy = { ...GLB_POLICY_DEFAULTS, maxNodeDepth: 1, maxAccessorElements: 5 }
+		const reasons = inspectGlbJson(json, null, policy, emptyStats(0))
+		expect(reasons.map((reason) => reason.limit ?? reason.code)).to.deep.equal(['maxNodeDepth', 'VALIDATOR_ERROR', 'maxAccessorElements'])
+	})
+
 	it('each limit family shows up with its own limit name', () => {
 		const json = {
 			buffers: [{ byteLength: 100 }],

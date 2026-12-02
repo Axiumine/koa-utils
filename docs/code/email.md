@@ -25,7 +25,7 @@ Constructs a SocketLabs client and prepares the reusable HTML wrapper used by ev
 
 - Creates `new SocketLabsClient(parseInt(process.env.SOCKETLABS_SERVER_ID || '0'), \`${process.env.SOCKETLABS_SERVER_APIKEY}\`, { requestTimeout: 120, numberOfRetries: 3 })` — the API key is wrapped in a template literal, so when `SOCKETLABS_SERVER_APIKEY` is unset the client receives the string `"undefined"`, not JavaScript `undefined`.
 - Reads `process.env.PLATFORM_NAME` into `platformName` (used in subjects/bodies and as the `emailFromName`).
-- Reads `process.env.APP_DOMAIN` into `linkBase` (base URL used to build verification/reset links). It is not checked here: `new SocketLabsLib()` succeeds whatever `APP_DOMAIN` holds, and the base is validated when a send method builds a link from it (see [Link base validation](#link-base-validation)).
+- Reads `process.env.APP_DOMAIN` into `linkBase` (base URL used to build verification/reset links), a plain read that never throws (the private `readAppLinkBase()`; an unset variable reads as the text `undefined`). It is not checked here: `new SocketLabsLib()` succeeds whatever `APP_DOMAIN` holds, and the base is validated when a send method builds a link from it (see [Link base validation](#link-base-validation)).
 - Reads `process.env.EMAIL_FROM` into `emailFrom` (the `From` address for every message).
 - If `htmlHeader1` / `htmlHeader2` / `htmlFooter` are not supplied (or are `''`), falls back to the internal boilerplate `FALLBACK_HEADER_1` / `FALLBACK_HEADER_2` / `FALLBACK_FOOTER` (an XHTML 1.0 Transitional doctype + a 600px centered table body, defined in `src/private/email/htmlFrame.mts`). These three fragments become `emailHtmlHeader1`, `emailHtmlHeader2`, `emailHtmlFooter` and are concatenated around every outgoing message body as `emailHtmlHeader1 + escapeHtml(subject) + emailHtmlHeader2 + htmlBody + emailHtmlFooter` (see `sendTemplate` below). The three fragments you pass in are inserted as HTML unchanged.
 - Calls `loadEnv()` at module load time (the internal `dotenv` facade: `dotenv.config()` when `dotenv` is installed, nothing otherwise).
@@ -50,7 +50,7 @@ Every value a send method places in the HTML part is escaped for its context; th
 | `err` of `alertDevTeam` | paragraph text | `escapeHtml` |
 | `otp` of `sendSubscriptionEmail` and `sendOTP` | paragraph text | `escapeHtml` |
 | `PLATFORM_NAME` (`platformName`) | paragraph text and link text | `escapeHtml` |
-| the finished link (`linkBase` or `APP_DOMAIN`, `linkPath`, the address, the hash) | `href='...'` and the visible link text | `escapeHtml` of the whole URL, once as attribute value and once as text. The address inside the URL stays `encodeURI`-encoded as before, so the plain-text link is byte-identical; `encodeURIComponent` is not used because it would rewrite `@` and `+` in that link. |
+| the finished link (`linkBase` or `APP_DOMAIN`, `linkPath`, the address, the hash) | `href='...'` and the visible link text | `escapeHtml` of the whole URL, once as attribute value and once as text. The address inside the URL is `encodeURI`-encoded, and `#`, `?` and `/` are escaped on top (`%23`, `%3F`, `%2F`): `encodeURI` leaves those three, and a URL parser reads them as the start of a fragment, a query or another path segment, so `a#b@example.com` used to link to `/check/verify-email/a`. `encodeURIComponent` is not used for the whole address because it would rewrite `@` and `+` in that link; an address without `#`, `?` or `/` gives the same bytes as before. |
 | the subject | the `<title>` between the two header halves | `escapeHtml` (the subject line itself is unchanged) |
 | `title` of `getHtmlHeader` | `<title>` | `escapeHtml` |
 | `idPost`, `name`, `surname` and `_id` of `sendEmailPostReported` | paragraph text | `escapeHtml` |
@@ -66,9 +66,13 @@ Every link a send method builds starts from a base: the `linkBase` argument of `
 - the parsed URL has no user name and no password, because `https://good@evil.example` goes to `evil.example` while reading as `good`;
 - the string contains no control character, no whitespace and no backslash, because the parser strips or rewrites those (`" javascript:..."` and `"java\tscript:..."` parse to the `javascript:` scheme, `\` becomes `/`), and the base is emitted as written, so what is checked has to be what is sent.
 
-Everything else is refused: any other scheme (`javascript:` in any case or spelling, `data:`, `vbscript:`, `file:`, `ftp:`, `mailto:`, `ws:`, `blob:`), a scheme-relative `//evil.example`, a path, a host with no scheme (`example.com`, `localhost:3000`), the empty string, and the string `undefined` that an unset `APP_DOMAIN` turns into. A refused base makes the send method reject with `throwInternalError()`: HTTP status 500, title `Internal Server Error`, description `Error reported to Dev Team.` (see [`throwInternalError`](./graphql-errors.md#throwinternalerror)). No message is built and nothing is sent. A passing base is used exactly as given, with no lower-casing and no slash added, so every mail that was sent before is byte-for-byte the same.
+Everything else is refused: any other scheme (`javascript:` in any case or spelling, `data:`, `vbscript:`, `file:`, `ftp:`, `mailto:`, `ws:`, `blob:`), a scheme-relative `//evil.example`, a path, a host with no scheme (`example.com`, `localhost:3000`), the empty string, and the string `undefined` that an unset `APP_DOMAIN` turns into. A refused base makes the send method reject with `throwInternalError()`: HTTP status 500, title `Internal Server Error`, description `Error reported to Dev Team.` (see [`throwInternalError`](./graphql-errors.md#throwinternalerror)). No message is built and nothing is sent. A passing base is not lower-cased and no slash is added to it. Where a path is joined to it (the verify, reset and email-change links, the subscription link, the legacy reset link) every trailing slash of the base is dropped first, so `https://app.example.com/` and `https://app.example.com` give the same link; through 11.0.0 the email-change, subscription and legacy reset links kept that slash and carried `//` in the path. Where the base itself is shown, as a link or as text (the home link of `sendWelcome` and `sendResetPwdConfirmation`, the platform-name link of `sendSubscriptionEmail`, the "log in at" text of `sendResetPwdConfirmationHash`), it is used as written. A base without a trailing slash is joined exactly as before.
 
-Two consequences to know. `APP_DOMAIN` is checked when a link is built, not in the constructor, so a process with an unset or schemeless `APP_DOMAIN` still starts and still sends the mails that carry no link (`accountDisabled`, `wrongHash`, `sendOTP`, ...); a send that needs the base now rejects with the 500 above where it used to mail a broken link. A caller that wraps the send, such as `signUp` (inside its transaction) or the fire-and-forget reset mail, sees that rejection like any other send failure. Two post-commit callers catch it instead and report it to Sentry: `updatePassword` (the confirmation mail) and `enableEmailAccess` (the welcome mail of the email-verification link). In both the data change has already committed, so a rejection there must not turn a successful request into an error. For the verification link this means a deployment with a bad `APP_DOMAIN` still activates the account and redirects to `/x/registration-done`; only the welcome mail is lost. And a good per-call `linkBase` does not depend on `APP_DOMAIN`: it is the only base those two methods read when it is given.
+Two consequences to know. `APP_DOMAIN` is checked when a link is built, not in the constructor, so a process with an unset or schemeless `APP_DOMAIN` still starts and still sends the mails that carry no link (`accountDisabled`, `wrongHash`, `sendOTP`, ...); a send that needs the base now rejects with the 500 above where it used to mail a broken link. A caller that wraps the send, such as the fire-and-forget reset mail, sees that rejection like any other send failure. Two post-commit callers catch it instead and report it to Sentry: `updatePassword` (the confirmation mail) and `enableEmailAccess` (the welcome mail of the email-verification link). In both the data change has already committed, so a rejection there must not turn a successful request into an error. `signUp` does not reach that case for a bad `APP_DOMAIN`: it checks the base (`isAppLinkBaseUsable()`) after the password check and before it opens a session, and answers `500 Internal Server Error` before any row is written (see [`signUp`](./graphql-mutations.md#signup)); a send that still fails after the commit (for example the provider) is reported to Sentry and `signUp` answers `true`. For the verification link this means a deployment with a bad `APP_DOMAIN` still activates the account and redirects to `/x/registration-done`; only the welcome mail is lost. And a good per-call `linkBase` does not depend on `APP_DOMAIN`: it is the only base those two methods read when it is given.
+
+### An address with an unpaired surrogate
+
+A link carries the recipient's address, and `encodeURI` / `encodeURIComponent` throw `URIError` on an unpaired UTF-16 surrogate (a lone `\ud800` to `\udfff`, which a JSON request can carry). The package's own resolvers stop such an address in `checkEmailLen`. A consumer who calls a link method with an address no resolver has checked (their own email-change mutation is the likely case, because `newEmailTmp` is written by consumer code) used to get a raw `URIError` rejection: no status, a 500 for the client and a Sentry event. Since 12.0.0 the four methods that put the address in a link, `sendEmailVerify`, `sendEmailChangeVerify`, `sendEmailReset` and `sendResetPwdConfirmationHash`, reject with the same typed 400 as `checkEmailLen` (`Bad Request`, `Email contains invalid characters`, through the private `assertNoLoneSurrogate`) and send nothing. A well-formed pair (an emoji) passes. The empty address and one over 255 characters are not checked here: that stays the job of `checkEmailLen`. A bad link base still answers first: the 500 of [Link base validation](#link-base-validation) comes before this 400. Only the address is checked: a hash with an unpaired surrogate, which the package never mints, would still make `sendResetPwdConfirmationHash` reject with `URIError`.
 
 ### `sendEmailVerify(emailTo, hash, name = '', linkBase = APP_DOMAIN, linkPath = '/check/verify-email')`
 
@@ -83,11 +87,11 @@ async sendEmailVerify(
 ): Promise<boolean>
 ```
 
-Sends the signup verification email. Builds `link = ${linkBase}${linkPath}/${encodeURI(emailTo)}/${hash}` and an HTML anchor built from the escaped link (`htmlLink(link)`, which calls `StringLib.makeLink`). Subject is `Confirm your email for ${platformName}`; body text asks the recipient to confirm registration by opening the link.
+Sends the signup verification email. Builds `link = ${linkBase}${linkPath}/${email}/${hash}`, with the address `encodeURI`-encoded and `#`, `?` and `/` escaped as `%23`, `%3F`, `%2F` (see [HTML escaping](#html-escaping)), and an HTML anchor built from the escaped link (`htmlLink(link)`, which calls `StringLib.makeLink`). Subject is `Confirm your email for ${platformName}`; body text asks the recipient to confirm registration by opening the link.
 
 `linkBase` and `linkPath` were added in 5.8.0 and are the only two link segments in this class that are not fixed at construction. They exist because one backend can register accounts for more than one front-end — a customer site alongside an operator panel, say — and each audience's confirmation link has to land on that audience's own domain, which a single constructor-time `APP_DOMAIN` read cannot express. Both default to the pre-5.8.0 behaviour exactly, so existing callers are unaffected.
 
-A trailing slash on `linkBase` and a missing leading slash on `linkPath` are normalised away before the join: the caller supplies configuration, not a pre-joined URL, so `//check` and `example.comcheck` are corrected rather than surfaced to a user mid-registration.
+A trailing slash on `linkBase` and a missing leading slash on `linkPath` are normalised away before the join: the caller supplies configuration, not a pre-joined URL, so `//check` and `example.comcheck` are corrected rather than surfaced to a user mid-registration. The same normalisation applies to every link this class joins a path to: `sendEmailChangeVerify`, `sendSubscriptionEmail` and `sendResetPwdConfirmationHash` strip trailing slashes from `APP_DOMAIN` too, so `APP_DOMAIN=https://app.example.com/` gives `https://app.example.com/check/verify-change-email/...` and not `https://app.example.com//check/...` (through 11.0.0 only the verify and reset links did). Where the base is itself the link (the home link of `sendWelcome` and `sendResetPwdConfirmation`) it is used as written.
 
 **Parameters:**
 
@@ -108,7 +112,7 @@ A trailing slash on `linkBase` and a missing leading slash on `linkPath` are nor
 async sendEmailChangeVerify(emailTo: string, hash: string, name: string = ''): Promise<boolean>
 ```
 
-Sends the email-change verification email, used when a user changes their login email. Link is `${linkBase}/check/verify-change-email/${encodeURI(emailTo)}/${hash}`. Subject reuses the same `Confirm your email for ${platformName}` copy as `sendEmailVerify`.
+Sends the email-change verification email, used when a user changes their login email. Link is `${APP_DOMAIN}/check/verify-change-email/${email}/${hash}`, built by the same helper as the `sendEmailVerify` link: the address `encodeURI`-encoded with `#`, `?` and `/` escaped, trailing slashes of `APP_DOMAIN` stripped. Subject reuses the same `Confirm your email for ${platformName}` copy as `sendEmailVerify`.
 
 **Parameters:**
 
@@ -197,7 +201,7 @@ Sends an internal alert to the dev team when a 500-level error occurs. Recipient
 async wrongHash(emailTo: string, times: number): Promise<boolean>
 ```
 
-Notifies the user that they submitted an incorrect activation/verification hash, and how many attempts remain. If `times > 5`, calls `throwInternalError()` instead of sending. Otherwise, `remainingTimes = 5 - times`; subject is `Wrong activation link` and the body reads `Hi, you or someone else is trying to verify your email with a wrong link. You have ${remainingTimes} attempts remaining.`
+Notifies the user that they submitted an incorrect activation/verification hash, and how many attempts remain. If `times > 5`, calls `throwInternalError()` instead of sending. The activation route no longer uses it when the mailer has [`wrongHashNotice`](#wronghashnoticeemailto), which says the same without a count: no number of wrong hashes disposes of a registration, so "attempts remaining" would be false there. The email-change flow (`emailChangeHashVerify`) takes the same choice: it calls `wrongHashNotice` when the mailer has it, and this method only for a mailer without it. A mailer derived from the default one (a spread of `socketLabsVerifyEmailMailer`, an instance or a subclass of `SocketLabsLib`) has `wrongHashNotice`, so an overridden `wrongHash` is not called there either. Otherwise, `remainingTimes = 5 - times`; subject is `Wrong activation link` and the body reads `Hi, you or someone else is trying to verify your email with a wrong link. You have ${remainingTimes} attempts remaining.`
 
 **Parameters:**
 
@@ -217,7 +221,7 @@ Notifies the user that they submitted an incorrect activation/verification hash,
 async tooMuchVerifyRequests(emailTo: string): Promise<boolean>
 ```
 
-Notifies the user they've exceeded the allowed number of email-verification attempts and must repeat the registration request. Fixed copy, subject `Too many attempts to verify your email`.
+Notifies the user they've exceeded the allowed number of email-verification attempts and must repeat the registration request. Fixed copy, subject `Too many attempts to verify your email`. No guard of the package sends it any more (a wrong hash never disposes of a registration); it stays so that a consumer mailer and a direct call still work.
 
 **Parameters:**
 
@@ -234,9 +238,54 @@ Notifies the user they've exceeded the allowed number of email-verification atte
 async hashReqTooOld(emailTo: string): Promise<boolean>
 ```
 
-Notifies the user that the activation link they're using is more than 3 days old and expired, and that they must repeat the registration request. Subject: `Activation link expired`.
+Notifies the user that the activation link they're using is more than 3 days old and expired, and that they must repeat the registration request. If the site then tells them that the address is already registered (under `onAbandon` `'keep'` or `'soft-delete'` the row stays, and a new sign-up answers 409), the mail tells them to try the password reset of the site, or to contact the site if that does not help. The mail promises no more than that, because the reset is a way back under `'keep'` only: there the pending row is still unflagged, and a reset sets the password and confirms the address. Under `'soft-delete'` the row is a tombstone (`account.deleted` is set), so `signUp` classes it as taken (409, the "already valid" notice), `getResetPwd` answers `null` for it (the reset is refused like an unknown address), and the activation guard refuses it: sign-up, activation and the password reset all stay blocked until the consumer clears the flag or handles the row. Subject: `Activation link expired`. Text: `Hi, the activation link you are trying to use is older than 3 days and has expired. Repeat the registration request. If the site tells you that the address is already registered, try the password reset of the site, or contact the site if that does not help.`
 
 **Parameters:**
+
+| Name | Type | Description |
+|---|---|---|
+| emailTo | string | Recipient address. |
+
+**Returns:** `Promise<boolean>` — send success/failure.
+
+### `emailChangeRequestTooOld(emailTo)`
+
+**Signature:**
+```ts
+async emailChangeRequestTooOld(emailTo: string): Promise<boolean>
+```
+
+Tells the owner of a new address that the link to confirm the change of email is older than 3 days and has expired, so the address on the account has not changed. Subject: `Email change link expired`. Text: `Hi, the link to confirm your new email address is older than 3 days and has expired, so your email address has not been changed. If you still want to change it, ask for the change again from your account.` It never mentions the activation link or registering again, which `hashReqTooOld` does and which would mislead a person who is changing the address of an account they already use. New in 12.0.0, the optional `emailChangeRequestTooOld` member of [`IVerifyEmailMailer`](./lib-access.md#iverifyemailmailer); `emailChangeHashVerify` sends it and falls back to `hashReqTooOld(email)` when the mailer lacks it. `throttleMailer` offers it only when the wrapped mailer has it, under the key `emailChangeRequestTooOld:<address>`.
+
+| Name | Type | Description |
+|---|---|---|
+| emailTo | string | Recipient address. |
+
+**Returns:** `Promise<boolean>` — send success/failure.
+
+### `wrongHashNotice(emailTo)`
+
+**Signature:**
+```ts
+async wrongHashNotice(emailTo: string): Promise<boolean>
+```
+
+Notifies the user that someone submitted a wrong activation hash for their address, with no count of attempts and no word of a limit. Subject: `Wrong activation link`. Text: `Hi, you or someone else is trying to verify your email with a wrong link. If it was not you, you can ignore this mail: the correct link in your own mail still works until it expires.` New in 12.0.0, the optional `wrongHashNotice` member of [`IVerifyEmailMailer`](./lib-access.md#iverifyemailmailer); `handleIfHashBad` (the activation route) and `emailChangeHashVerify` send it while the strike is at most 5 and fall back to `wrongHash(email, strike)` when the mailer lacks it. The email-change flow has no lockout, so it sends no count of attempts remaining.
+
+| Name | Type | Description |
+|---|---|---|
+| emailTo | string | Recipient address. |
+
+**Returns:** `Promise<boolean>` — send success/failure. Never throws for a count: it takes none.
+
+### `registrationPending(emailTo)`
+
+**Signature:**
+```ts
+async registrationPending(emailTo: string): Promise<boolean>
+```
+
+Tells an address that somebody tried to register it again while it is not confirmed yet, and that the way to finish is the password reset of the site, which also confirms the address. Subject: `Registration not completed`. Text: `Hi, somebody tried to register this address again, but the address is not confirmed yet. To finish, use the password reset of the site: it confirms your address and sets your password. If it was not you, you can ignore this mail.` It never mentions the activation link: a person sent back to a link may activate a password somebody else chose. New in 12.0.0, the optional `registrationPending` member of `IVerifyEmailMailer`; `signUp` sends it for an unconfirmed, unflagged row and falls back to `emailAlreadyValid` when the mailer lacks it.
 
 | Name | Type | Description |
 |---|---|---|
@@ -261,7 +310,7 @@ Notifies the user their account is already active/valid and they can log in dire
 
 **Returns:** `Promise<boolean>` — send success/failure.
 
-**Notes:** Sent from `signUp`'s duplicate-account path alongside a 409 throw (see `graphQL/schema/mutations/signUp.mts` — both the "already valid" email and the 409 error are intentional for privacy/timing reasons; do not remove either side).
+**Notes:** Sent from `signUp`'s duplicate-account path alongside a 409 throw (see `graphQL/schema/mutations/signUp.mts` — both the "already valid" email and the 409 error are intentional for privacy/timing reasons; do not remove either side). `signUp` sends it through `defaultVerifyEmailMailer`, so one address is mailed at most once per 15 minutes per process however often `signUp` is called for it, and the 409 is thrown every time; this class itself does not debounce (see [`lib-access.md`](./lib-access.md)).
 
 ### `sendSubscriptionEmail(emailTo, otp)`
 
@@ -270,7 +319,7 @@ Notifies the user their account is already active/valid and they can log in dire
 async sendSubscriptionEmail(emailTo: string, otp: string): Promise<boolean>
 ```
 
-Sends an OTP-based subscription-activation email. Subject: `` Activate your ${platformName} account ``. Builds `url = ${linkBase}/x/emailVerify` and includes both a clickable link and the `otp` code in the body (`otp` is escaped in the HTML part).
+Sends an OTP-based subscription-activation email. Subject: `` Activate your ${platformName} account ``. Builds `url = ${APP_DOMAIN}/x/emailVerify` (trailing slashes of `APP_DOMAIN` stripped) and includes both a clickable link and the `otp` code in the body (`otp` is escaped in the HTML part).
 
 **Parameters:**
 
@@ -306,7 +355,7 @@ Confirms that a password reset has completed and the user can now log in. Subjec
 async sendResetPwdConfirmationHash(email: string, name: string, hash: string): Promise<boolean>
 ```
 
-Legacy password-reset confirmation email. Subject: `` Password change confirmation for ${platformName} ``, used both as the sent subject and inside the HTML body via `getHtmlHeader(subject)` (the title is escaped). Builds `linkReset = linkBase + '/index.php?q=reset&hash=' + hash + '&email=' + encodeURI(email)`; the plain-text part does not carry it, and in the HTML part the whole URL is escaped, so its `&` separators read `&amp;`. Unlike the other send methods, the HTML body here is built with the public `getHtmlHeader(subject)` / `getHtmlFooter()` helpers (a full standalone `<html>...</html>` document) rather than relying only on the constructor's `emailHtmlHeader1/2`/`emailHtmlFooter` fallback — because `sendTemplate` unconditionally wraps whatever `htmlBody` it's given with `emailHtmlHeader1 + escapeHtml(subject) + emailHtmlHeader2 + htmlBody + emailHtmlFooter`, the final message ends up with the fallback template wrapped around a second, complete HTML document. This double-wrapping is a pre-existing behavior, not a bug introduced here. Send errors are caught locally: on failure, `Sentry.captureException(e)` is called and the method returns `false` instead of throwing.
+Legacy password-reset confirmation email. Subject: `` Password change confirmation for ${platformName} ``, used both as the sent subject and inside the HTML body via `getHtmlHeader(subject)` (the title is escaped). Builds `linkReset = ${APP_DOMAIN}/index.php?q=reset&hash=${hash}&email=${email}` (trailing slashes of `APP_DOMAIN` stripped), with `hash` and `email` each through `encodeURIComponent` and `%40` written back as `@`: a query value needs `+`, `&`, `#`, `=` and `?` escaped, or a query parser reads `john+tag@gmail.com` as `john tag@gmail.com` and `o'brien&co@example.com` as `o'brien`. An ordinary address and hash give the same bytes as before; `john+tag@gmail.com` now ends the link in `email=john%2Btag@gmail.com`. The plain-text part does not carry it, and in the HTML part the whole URL is escaped, so its `&` separators read `&amp;`. Unlike the other send methods, the HTML body here is built with the public `getHtmlHeader(subject)` / `getHtmlFooter()` helpers (a full standalone `<html>...</html>` document) rather than relying only on the constructor's `emailHtmlHeader1/2`/`emailHtmlFooter` fallback — because `sendTemplate` unconditionally wraps whatever `htmlBody` it's given with `emailHtmlHeader1 + escapeHtml(subject) + emailHtmlHeader2 + htmlBody + emailHtmlFooter`, the final message ends up with the fallback template wrapped around a second, complete HTML document. This double-wrapping is a pre-existing behavior, not a bug introduced here. Send errors are caught locally: on failure, `Sentry.captureException(e)` is called and the method returns `false` instead of throwing.
 
 **Parameters:**
 
@@ -331,7 +380,7 @@ async sendEmailReset(
 ): Promise<boolean>
 ```
 
-Sends the "reset your password" email with a hash-bearing link. Builds `link = ${linkBase}${linkPath}/${encodeURI(emailTo)}/${hash}`. Subject: `Password reset for ${platformName}`.
+Sends the "reset your password" email with a hash-bearing link. Builds `link = ${linkBase}${linkPath}/${email}/${hash}`, the address `encodeURI`-encoded with `#`, `?` and `/` escaped as `%23`, `%3F`, `%2F`. Subject: `Password reset for ${platformName}`.
 
 `linkBase` and `linkPath` were added in 5.9.0, for the reason `sendEmailVerify` got them in 5.8.0: one backend serving two front-ends has two hosts and a single constructor-time `APP_DOMAIN` read cannot express both, so a customer asking for a reset was mailed the operator panel — a page that cannot complete the reset. The pair has to move together with the verification one, because an account that confirmed its address on one front-end and then resets its password on another has been sent to two different sites for two halves of the same login. Both default to the pre-5.9.0 behaviour exactly, and the same trailing-slash / missing-leading-slash normalisation applies.
 
@@ -437,7 +486,7 @@ Public closing counterpart to `getHtmlHeader`: `'</p></td>' + '  </tr>' + ' </ta
 private async sendTemplate(emailTo: string, content: IEmailContent): Promise<boolean>
 ```
 
-Called by every public send method (`sendEmailVerify`, `sendEmailChangeVerify`, `sendWelcome`, `accountDisabled`, `accountBanned`, `alertDevTeam`, `wrongHash`, `tooMuchVerifyRequests`, `hashReqTooOld`, `emailAlreadyValid`, `sendSubscriptionEmail`, `sendResetPwdConfirmation`, `sendResetPwdConfirmationHash`, `sendEmailReset`, `sendOTP`, `sendEmailPostReported`). Builds one [`createSocketLabsSender`](#createsocketlabssender) per call with `client: this.client` (so a replaced `client` is honoured) and an `onError` that reports to Sentry, then calls it with the from-address/name (`emailFrom` / `platformName`), the subject, the text body, and an HTML body computed as `emailHtmlHeader1 + escapeHtml(subject) + emailHtmlHeader2 + htmlBody + emailHtmlFooter` (every message is wrapped in the constructor's header/footer template, with the HTML-escaped subject re-inserted between the two header halves). The sender builds the `BasicMessage` and calls `client.send(basicMessage)`. The subject line and the text body are set unescaped.
+Called by every public send method (`sendEmailVerify`, `sendEmailChangeVerify`, `sendWelcome`, `accountDisabled`, `accountBanned`, `alertDevTeam`, `wrongHash`, `wrongHashNotice`, `tooMuchVerifyRequests`, `hashReqTooOld`, `emailChangeRequestTooOld`, `registrationPending`, `emailAlreadyValid`, `sendSubscriptionEmail`, `sendResetPwdConfirmation`, `sendResetPwdConfirmationHash`, `sendEmailReset`, `sendOTP`, `sendEmailPostReported`). Builds one [`createSocketLabsSender`](#createsocketlabssender) per call with `client: this.client` (so a replaced `client` is honoured) and an `onError` that reports to Sentry, then calls it with the from-address/name (`emailFrom` / `platformName`), the subject, the text body, and an HTML body computed as `emailHtmlHeader1 + escapeHtml(subject) + emailHtmlHeader2 + htmlBody + emailHtmlFooter` (every message is wrapped in the constructor's header/footer template, with the HTML-escaped subject re-inserted between the two header halves). The sender builds the `BasicMessage` and calls `client.send(basicMessage)`. The subject line and the text body are set unescaped.
 
 **Parameters:**
 

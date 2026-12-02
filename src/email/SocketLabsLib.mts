@@ -1,4 +1,5 @@
 import * as account from '@private/email/accountMessages.mjs'
+import { readAppLinkBase } from '@private/email/appLinkBase.mjs'
 import { escapeHtml } from '@private/email/escapeHtml.mjs'
 import {
 	FALLBACK_FOOTER,
@@ -8,7 +9,7 @@ import {
 	standaloneHeader
 } from '@private/email/htmlFrame.mjs'
 import type { IEmailContent } from '@private/email/IEmailContent.mjs'
-import { confirmationLink, httpLinkBase } from '@private/email/messageParts.mjs'
+import { confirmationLink } from '@private/email/messageParts.mjs'
 import * as notice from '@private/email/noticeMessages.mjs'
 import { orFalse } from '@private/email/orFalse.mjs'
 import * as reset from '@private/email/resetMessages.mjs'
@@ -48,7 +49,7 @@ export class SocketLabsLib {
 		this.client = createSocketLabsClient({ serverId, apiKey, requestTimeout: 120, numberOfRetries: 3 })
 		this.credentials = { serverId, apiKey }
 		this.platformName = `${process.env['PLATFORM_NAME']}`
-		this.linkBase = `${process.env['APP_DOMAIN']}`
+		this.linkBase = readAppLinkBase()
 		this.emailFrom = `${process.env['EMAIL_FROM']}`
 
 		this.emailHtmlHeader1 = orFallback(htmlHeader1, FALLBACK_HEADER_1)
@@ -138,7 +139,7 @@ export class SocketLabsLib {
 	 */
 
 	async sendEmailChangeVerify(emailTo: string, hash: string, name: string = '') {
-		const link = `${httpLinkBase(this.linkBase)}/check/verify-change-email/${encodeURI(emailTo)}/${hash}`
+		const link = confirmationLink(this.linkBase, '/check/verify-change-email', emailTo, hash)
 		return await this.sendTemplate(emailTo, account.changeVerifyMessage(this.platformName, link, name))
 	}
 
@@ -179,6 +180,15 @@ export class SocketLabsLib {
 		return await this.sendTemplate(emailTo, notice.wrongHashMessage(times))
 	}
 
+	/**
+	 * Wrong hash in the activation or email-change link, without a count of attempts left. Sent in place of `wrongHash` by the
+	 * guards of the package, which no longer lock anything after a number of wrong hashes.
+	 * @param emailTo
+	 */
+	async wrongHashNotice(emailTo: string) {
+		return await this.sendTemplate(emailTo, notice.WRONG_HASH_NOTICE)
+	}
+
 	/*****************
 	 * Too much verify requests
 	 * @param emailTo
@@ -202,6 +212,25 @@ export class SocketLabsLib {
 	 */
 	async emailAlreadyValid(emailTo: string) {
 		return await this.sendTemplate(emailTo, notice.EMAIL_ALREADY_VALID)
+	}
+
+	/**
+	 * Tell the owner of an address that is registered but not confirmed that somebody tried to register it again, and that the
+	 * password reset of the site finishes the registration. Sent by `signUp` in place of `emailAlreadyValid` for such a row.
+	 * @param emailTo
+	 */
+	async registrationPending(emailTo: string) {
+		return await this.sendTemplate(emailTo, notice.REGISTRATION_PENDING)
+	}
+
+	/**
+	 * Tell the owner of a new address that the link to confirm the change of email is older than 3 days and has expired, so the
+	 * address on the account has not changed. Sent by the email-change flow in place of `hashReqTooOld`, whose text is about an
+	 * activation link and a new registration.
+	 * @param emailTo
+	 */
+	async emailChangeRequestTooOld(emailTo: string) {
+		return await this.sendTemplate(emailTo, notice.EMAIL_CHANGE_REQUEST_TOO_OLD)
 	}
 
 	/**

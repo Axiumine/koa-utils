@@ -36,7 +36,9 @@ const accessorBytes = (accessor: IJsonObject): number =>
 
 /**
  * How many objects each top-level collection holds, against its limit. Images count against `maxTextures` too, since
- * every image is a texture payload. Fills `nodes`, `meshes`, `materials`, `textures`, `animations` and `accessors` in `stats`.
+ * every image is a texture payload. Scenes are counted for a reason of their own: the validator and glTF Transform walk
+ * everything below the root of every scene, so the cost of a file grows with the scenes that name the same nodes. Fills
+ * `nodes`, `meshes`, `materials`, `textures`, `animations` and `accessors` in `stats`.
  */
 export function checkGlbCounts(json: IJsonObject, policy: IGlbPolicy, stats: IGlbStats): IGlbReason[] {
 	const size = (key: string): number => listOf(field(json, key)).length
@@ -53,7 +55,8 @@ export function checkGlbCounts(json: IJsonObject, policy: IGlbPolicy, stats: IGl
 		...limitReasons('maxTextures', 'textures', stats.textures, policy.maxTextures),
 		...limitReasons('maxTextures', 'images', size('images'), policy.maxTextures),
 		...limitReasons('maxAnimations', 'animations', stats.animations, policy.maxAnimations),
-		...limitReasons('maxAccessors', 'accessors', stats.accessors, policy.maxAccessors)
+		...limitReasons('maxAccessors', 'accessors', stats.accessors, policy.maxAccessors),
+		...limitReasons('maxScenes', 'scenes', size('scenes'), policy.maxScenes)
 	]
 }
 

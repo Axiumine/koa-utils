@@ -51,6 +51,54 @@ describe('private/glb/checkGlbExtensions', () => {
 		])
 	})
 
+	describe('SECURITY: an entry that is no string never throws and is never dropped', () => {
+		const NOT_A_NAME = '<not a name> is not in allowedExtensions'
+
+		it('an object with a toString of its own: String() would throw, the entry is refused instead', () => {
+			for (const entry of [{ toString: 0 }, { toString: 1 }, { toString: null }, { toString: 'x' }, { valueOf: 1, toString: 2 }]) {
+				expect(() => String(entry), JSON.stringify(entry)).to.throw(TypeError)
+				const reasons = checkGlbExtensions({ extensionsUsed: [entry] }, ALLOWED)
+				expect(reasons, JSON.stringify(entry)).to.deep.equal([{ code: 'EXTENSION_NOT_ALLOWED', message: NOT_A_NAME }])
+			}
+		})
+
+		it('the same entry in extensionsRequired is refused too', () => {
+			expect(checkGlbExtensions({ extensionsRequired: [{ toString: 1 }] }, ALLOWED)).to.deep.equal([
+				{ code: 'EXTENSION_NOT_ALLOWED', message: NOT_A_NAME }
+			])
+		})
+
+		it('an array nested deeper than the stack, which String() cannot flatten', () => {
+			let deep: unknown[] = []
+			for (let level = 0; level < 20_000; level++) deep = [deep]
+			expect(checkGlbExtensions({ extensionsUsed: [deep] }, ALLOWED)).to.deep.equal([
+				{ code: 'EXTENSION_NOT_ALLOWED', message: NOT_A_NAME }
+			])
+		})
+
+		it('an array that reads as an allowed name through String() is refused, not allowed', () => {
+			expect(String(['KHR_materials_unlit'])).to.equal('KHR_materials_unlit')
+			expect(checkGlbExtensions({ extensionsUsed: [['KHR_materials_unlit']] }, ALLOWED)).to.deep.equal([
+				{ code: 'EXTENSION_NOT_ALLOWED', message: NOT_A_NAME }
+			])
+		})
+
+		it('empty and nested containers share one label, so they give one reason together', () => {
+			const reasons = checkGlbExtensions({ extensionsUsed: [[], {}, [1], { a: 1 }] }, ALLOWED)
+			expect(reasons).to.deep.equal([{ code: 'EXTENSION_NOT_ALLOWED', message: NOT_A_NAME }])
+		})
+
+		it('a number, a boolean and null keep their text, and are refused as before', () => {
+			const reasons = checkGlbExtensions({ extensionsUsed: [1.5, true, null, false] }, ALLOWED)
+			expect(reasons.map((reason) => reason.message)).to.deep.equal([
+				'1.5 is not in allowedExtensions',
+				'true is not in allowedExtensions',
+				'null is not in allowedExtensions',
+				'false is not in allowedExtensions'
+			])
+		})
+	})
+
 	it('ignores declarations that are not arrays', () => {
 		expect(
 			checkGlbExtensions({ extensionsUsed: 'FOO_bar', extensionsRequired: { a: 1 }, extensions: 'x' }, ALLOWED)

@@ -6,7 +6,7 @@
 	"mutate": [
 		"src/**/*.mts",
 		"!src/**/I[A-Z]*.mts",
-		"!src/**/types/*.mts",
+		"src/lib/PostgreSQL/IPostgresErrorCodes.mts",
 		"!src/**/interfaces/**",
 		"!src/**/*.d.mts",
 		"!src/graphQL/schema/context/TCommonHeaders.mts",

@@ -2,7 +2,6 @@ import { DEFAULT_VERIFY_EMAIL_PATHS, IVerifyEmailPaths, TAccessModel } from '@li
 import { UserBase } from '@models/MongoDB/UserBase.mjs'
 import { EMAIL_CHECK_LINK } from '@private/lib/access/Constants.mjs'
 import { buildProjection } from '@private/lib/access/pathTools.mjs'
-import * as Sentry from '@private/lib/sentry.mjs'
 
 export const createUserData4VerifyEmail = (model: TAccessModel, paths: IVerifyEmailPaths) =>
 	async function userData4VerifyEmail(uEmail: string) {
@@ -18,10 +17,11 @@ export const createUserData4VerifyEmail = (model: TAccessModel, paths: IVerifyEm
 			.select(buildProjection([paths.hash, paths.valid, paths.dateLastReq, paths.requestTimes, paths.deleted, paths.disabled]))
 			.lean()) as object | null
 
-		// if email not found, return stNotFoundNotMatch
+		// Unknown address: refuse with the same redirect every other refused link gets, and report nothing. This route
+		// is unauthenticated and unthrottled, and an unknown address is ordinary input (a typo, a scanner, a bot), so an
+		// event per request would let anyone spend the consumer's Sentry quota and plant text of their choosing in
+		// its monitoring data. A real fault on a real account is reported by `handleBadDB`.
 		if (user === null) {
-			Sentry.captureMessage(`User ${uEmail} not exist`)
-
 			throw new Error(EMAIL_CHECK_LINK)
 		}
 		return user

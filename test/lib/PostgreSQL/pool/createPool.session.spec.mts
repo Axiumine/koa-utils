@@ -169,6 +169,17 @@ describe('createPool: the session check and a connect that fails', () => {
 			expect((result as DbConnectError).reason).to.equal('TIMEZONE_NOT_UTC')
 		})
 
+		it('reads a null, an undefined and a missing callback as the promise form, as the driver does', async () => {
+			// driver pick the form with if (callback) → null is no callback. Before: null → callback(null) → TypeError, promise lost
+			for (const callback of [null, undefined, 0, '']) {
+				const { pool } = setup()
+				const Client = pool.options['Client'] as new (o: unknown) => { connect(cb?: unknown): unknown }
+				const result = new Client(pool.options).connect(callback)
+				expect(result, String(callback)).to.be.instanceOf(Promise)
+				await result
+			}
+		})
+
 		it('returns nothing from connect when a callback is given', () => {
 			const { pool } = setup()
 			const Client = pool.options['Client'] as new (o: unknown) => { connect(cb: (e?: Error | null) => void): unknown }

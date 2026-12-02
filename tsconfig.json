@@ -14,7 +14,8 @@
 		"target": "ES2023",
 		/* Set the JavaScript language version for emitted JavaScript and include compatible library declarations. */
 		"lib": [
-			"ES2023"
+			"ES2023",
+			"ESNext.Error"
 		],
 		/* Specify a set of bundled library declaration files that describe the target runtime environment. */
 		//"jsx": "react-native",                                /* Specify what JSX code is generated. */

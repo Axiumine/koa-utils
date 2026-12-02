@@ -393,7 +393,7 @@ export const throwAccessTokenExpiredOrDeleted = () => {
 }
 ```
 
-Throws a fixed, non-standard 498 ("Invalid Token", a de-facto convention borrowed from ESRI) when a presented access token's Redis entry (`${REDIS_KEY}access:<uuid>`) has expired or was explicitly removed (e.g. an admin revoked it). Used by `authenticatedResourceHandler`-style middleware. No parameters.
+Throws a fixed, non-standard 498 ("Invalid Token", a de-facto convention borrowed from ESRI) when a presented access token's Redis entry (`${REDIS_KEY}access:<uuid>`) has expired or was explicitly removed (e.g. an admin revoked it). It is also what `authenticatedResourceHandler` answers for a session that is no longer current under the user's mark (after `revokeUserSessions`, or a password reset), so a caller cannot tell a revoked session from an unknown one. Used by `authenticatedResourceHandler`-style middleware. No parameters.
 
 **Returns:** `never` — always throws.
 
@@ -444,7 +444,7 @@ export const throwRefreshTokenExpiredOrDeleted = () => {
 }
 ```
 
-Refresh-token counterpart to `throwAccessTokenExpiredOrDeleted`: thrown when the refresh token's Redis entry (`${REDIS_KEY}refresh:<uuid>`) has expired or was deleted server-side. Used along the `refresh` mutation / `authenticatedAuthorizationHandler` path. No parameters.
+Refresh-token counterpart to `throwAccessTokenExpiredOrDeleted`: thrown when the refresh token's Redis entry (`${REDIS_KEY}refresh:<uuid>`) has expired or was deleted server-side. It is also what `authenticatedAuthorizationHandler` answers for a session that is no longer current under the user's mark (after `revokeUserSessions`, or a password reset). Used along the `refresh` mutation / `authenticatedAuthorizationHandler` path. The `refresh` mutation also raises it when the `DEL` of the old refresh key answers anything but `1`: another refresh already redeemed the token, or a `logout` deleted it after the guard read it (the token works once). That outcome is not reported to Sentry. It is also what both handlers answer for a session hash whose `id` is missing or is not a string of exactly 24 hexadecimal digits. No parameters.
 
 **Returns:** `never` — always throws.
 
@@ -461,7 +461,7 @@ export const throwRefreshTokenRequired = () => {
 }
 ```
 
-Refresh-token counterpart to `throwAccessTokenRequired`: thrown when no refresh token was supplied at all (e.g. the signed refresh cookie is absent, distinct from `throwPreconditionFailedNoAuthCookie` which covers the cookie header being missing outright). No parameters.
+Refresh-token counterpart to `throwAccessTokenRequired`: thrown when no refresh token was supplied at all (e.g. the signed refresh cookie is absent, distinct from `throwPreconditionFailedNoAuthCookie` which covers the cookie header being missing outright). The `refresh` mutation also raises it, before it writes anything, when `ctx.state.user` is absent, its `refreshToken` is not a non-empty string, its `id` is not an ObjectId or a string of exactly 24 hexadecimal digits (`undefined` and `null` included), or its `stamp` is not a non-empty string (see [`refresh`](./graphql-mutations.md#refresh)). No parameters.
 
 **Returns:** `never` — always throws.
 

@@ -318,5 +318,34 @@ describe('private/glb/readImageHeader', () => {
 			expect(sizeOf(makeKtx2(8, 8, 4).subarray(0, 90))).to.equal(null)
 			expect(sizeOf(makeKtx2(8, 8).subarray(0, 30))).to.equal(null)
 		})
+
+		describe('SECURITY: only a plain 2D image, so depth, layers and faces cannot hide a texture bomb', () => {
+			// maxTextureSide + maxTexturePixels read width, height only. Header w/ depth 4096 × layers 16M × faces 6 would pass
+			const plain = { width: 8, height: 8 }
+
+			it('pixelDepth 0 passes, any other value is refused', () => {
+				expect(sizeOf(makeKtx2(8, 8, 1, { depth: 0 }))).to.deep.equal(plain)
+				expect(sizeOf(makeKtx2(8, 8, 1, { depth: 1 }))).to.equal(null)
+				expect(sizeOf(makeKtx2(8, 8, 1, { depth: 4096 }))).to.equal(null)
+			})
+
+			it('layerCount 0 and 1 pass, 2 and up are refused', () => {
+				expect(sizeOf(makeKtx2(8, 8, 1, { layers: 0 }))).to.deep.equal(plain)
+				expect(sizeOf(makeKtx2(8, 8, 1, { layers: 1 }))).to.deep.equal(plain)
+				expect(sizeOf(makeKtx2(8, 8, 1, { layers: 2 }))).to.equal(null)
+				expect(sizeOf(makeKtx2(8, 8, 1, { layers: 16_777_215 }))).to.equal(null)
+			})
+
+			it('faceCount 1 passes, 0, 2 and 6 (a cube) are refused', () => {
+				expect(sizeOf(makeKtx2(8, 8, 1, { faces: 1 }))).to.deep.equal(plain)
+				expect(sizeOf(makeKtx2(8, 8, 1, { faces: 0 }))).to.equal(null)
+				expect(sizeOf(makeKtx2(8, 8, 1, { faces: 2 }))).to.equal(null)
+				expect(sizeOf(makeKtx2(8, 8, 1, { faces: 6 }))).to.equal(null)
+			})
+
+			it('the bomb of the audit (2048 x 2048, depth 4096, 16777215 layers, 6 faces) is refused', () => {
+				expect(sizeOf(makeKtx2(2048, 2048, 1, { depth: 4096, layers: 16_777_215, faces: 6 }))).to.equal(null)
+			})
+		})
 	})
 })

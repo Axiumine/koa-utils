@@ -38,9 +38,13 @@ function meshCounts(mesh: IJsonObject, accessors: unknown[]): ICounts {
 }
 
 /**
- * Triangles and vertices of the scene, read from the accessor `count` fields and never from the data. A mesh is counted
+ * Triangles and vertices of the file, read from the accessor `count` fields and never from the data. A mesh is counted
  * once for every node that instances it, because that is what the renderer draws, and 10 000 nodes on one big mesh is a
- * bomb. Fills `stats.triangles` and `stats.vertices`.
+ * bomb. A mesh that no node instances is counted once as well: it is not drawn, but the validator and the reader still
+ * walk its primitives, and the writer prunes it only after both have run, so 2000 primitives over one big index accessor
+ * were free until they were counted. A mesh that a node names with an index that is not a position in `meshes` (a string,
+ * a fraction, a negative number) is not instanced by that node and counts as unused. Fills `stats.triangles` and
+ * `stats.vertices`.
  */
 export function checkGlbGeometry(json: IJsonObject, policy: IGlbPolicy, stats: IGlbStats): IGlbReason[] {
 	const accessors = listOf(field(json, 'accessors'))
@@ -57,6 +61,14 @@ export function checkGlbGeometry(json: IJsonObject, policy: IGlbPolicy, stats: I
 		}
 		triangles += counts.triangles
 		vertices += counts.vertices
+	}
+	// every position of `meshes` that no node named (an index that is no position counted nothing above)
+	for (const index of meshes.keys()) {
+		if (!perMesh.has(index)) {
+			const counts = meshCounts(itemOf(meshes, index), accessors)
+			triangles += counts.triangles
+			vertices += counts.vertices
+		}
 	}
 	stats.triangles = triangles
 	stats.vertices = vertices

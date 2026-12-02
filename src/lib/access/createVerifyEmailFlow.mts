@@ -1,5 +1,5 @@
 import { createAssertVerifyEmailAllowed, TAssertVerifyEmailAllowed } from '@private/lib/access/assertVerifyEmailAllowed.mjs'
-import { createAbandonUser } from '@private/lib/access/db/abandonUser.mjs'
+import { createAbandonUser, guardCustomWriter } from '@private/lib/access/db/abandonUser.mjs'
 import { createConfirmNewEmail, TConfirmNewEmail } from '@private/lib/access/db/confirmNewEmail.mjs'
 import { TDeleteUserByEmail } from '@private/lib/access/db/deleteUserByEmail.mjs'
 import { createEnableEmailAccess, TEnableEmailAccess } from '@private/lib/access/db/enableEmailAccess.mjs'
@@ -11,7 +11,6 @@ import { createHandleIfAccountDisabled } from '@private/lib/access/handleIfAccou
 import { createHandleIfEmailAlreadyValid } from '@private/lib/access/handleIfEmailAlreadyValid.mjs'
 import { createHandleIfHashBad } from '@private/lib/access/handleIfHashBad.mjs'
 import { createHandleIfMoreThan3DaysPassed } from '@private/lib/access/handleIfMoreThan3DaysPassed.mjs'
-import { createHandleIfTooMuchRequestsTimes } from '@private/lib/access/handleIfTooMuchRequestsTimes.mjs'
 
 import {
 	createEmailChangeHashVerifyMutation,
@@ -34,7 +33,14 @@ export interface ICreateVerifyEmailFlowArgs {
 	 * other two modes.
 	 */
 	deletedValue?: unknown
-	/** Full override of the disposal writer; wins over `onAbandon` and `deletedValue`. */
+	/**
+	 * Full override of the disposal writer; wins over `onAbandon` and `deletedValue`. It is called as
+	 * `(email, reason, filter)`: `filter` is the guarded filter the built-in writers run (the row must still be unverified
+	 * and last requested before 3 days ago), so a writer that passes exactly that filter to a Mongoose delete or update
+	 * removes the same rows they do. Its operators are marked with `mongoose.trusted`, so send it through Mongoose, not
+	 * through another driver. A writer that ignores the filter still compiles and runs, and then deletes by whatever it
+	 * builds itself: the package cannot make it use the filter.
+	 */
 	deleteUserByEmail?: TDeleteUserByEmail
 	/** Who sends the verify-email notifications. Default: SocketLabs, debounced by `mailThrottle`. */
 	mailer?: IVerifyEmailMailer
@@ -72,15 +78,18 @@ export interface IVerifyEmailFlow {
  * flow reads: a schema storing the verification state as one required-members subdocument is left
  * invalid by unsetting a single member. Pass the container path in that case. See `IVerifyEmailPaths`.
  *
- * Two guards dispose of an abandoned registration — the fifth wrong hash and a link older than 3 days.
- * Through 5.6.1 that always meant `deleteOne`, which is wrong for any row other rows depend on: the
+ * One guard disposes of an abandoned registration: a link older than 3 days (a wrong hash is counted, never
+ * disposed of: the hash has 250 random bits, and a counter that deleted a pending sign-up let anybody who knows the
+ * address delete it). Through 5.6.1 that always meant `deleteOne`, which is wrong for any row other rows depend on: the
  * package has no idea what a delete costs in a schema it was handed, and a mongo collection has no
- * cascade to lean on. `onAbandon` picks the policy; `deleteUserByEmail` replaces the writer outright.
- * Whatever it does, both guards still throw — disposal never decides whether the link is honoured.
+ * cascade to lean on. `onAbandon` picks the policy; `deleteUserByEmail` replaces the writer outright, and is handed the
+ * guarded filter as its third argument (see `ICreateVerifyEmailFlowArgs`).
+ * Whatever it does, the guard still throws — disposal never decides whether the link is honoured. A row that is
+ * deleted or disabled is never disposed of: the flag guards run before the 3-day guard.
  *
  * Replacing `flow.deleteUserByEmail` on the returned object does nothing, by design: the guards close
- * over the writer at construction time. The value returned is the same one they hold, so it reports the
- * policy rather than setting it.
+ * over the writer at construction time. The value returned is the same one they hold (for a writer you supply, the
+ * wrapper that adds the filter, not your function), so it reports the policy rather than setting it.
  *
  * ```ts
  * const flow = createVerifyEmailFlow({
@@ -107,8 +116,11 @@ export const createVerifyEmailFlow = ({
 	const userData4VerifyEmail = createUserData4VerifyEmail(model, resolved)
 	const enableEmailAccess = createEnableEmailAccess(model, resolved, resolvedMailer)
 	const confirmNewEmail = createConfirmNewEmail(model, resolved)
-	// One writer, used by the guards and handed back — the returned member cannot disagree with what runs.
-	const abandonUser = deleteUserByEmail ?? createAbandonUser({ model, paths: resolved, mode: onAbandon, deletedValue })
+	// One writer, used by the guards and handed back — the returned member cannot disagree with what runs. A consumer's
+	// writer is wrapped so that it receives the guarded filter; the wrapper is that one writer.
+	const abandonUser = deleteUserByEmail
+		? guardCustomWriter(deleteUserByEmail, resolved)
+		: createAbandonUser({ model, paths: resolved, mode: onAbandon, deletedValue })
 	const incReqTimes = createIncReqTimes(model, resolved)
 
 	const assertVerifyEmailAllowed = createAssertVerifyEmailAllowed({
@@ -116,7 +128,6 @@ export const createVerifyEmailFlow = ({
 		handleIfEmailAlreadyValid: createHandleIfEmailAlreadyValid(resolvedMailer),
 		handleIfHashBad: createHandleIfHashBad(incReqTimes, resolvedMailer),
 		handleIfMoreThan3DaysPassed: createHandleIfMoreThan3DaysPassed(abandonUser, resolvedMailer),
-		handleIfTooMuchRequestsTimes: createHandleIfTooMuchRequestsTimes(abandonUser, resolvedMailer),
 		handleIfAccountDeleted: createHandleIfAccountDeleted(resolvedMailer),
 		handleIfAccountDisabled: createHandleIfAccountDisabled(resolvedMailer)
 	})

@@ -28,11 +28,14 @@ export const createVerifyEmailRouter = (deps: IVerifyEmailRouterDeps) => () => a
 		// search if the email exists
 		const user = await deps.userData4VerifyEmail(uEmail)
 
-		// Every access guard lives in assertVerifyEmailAllowed, which is unit-tested.
-		const uId = await deps.assertVerifyEmailAllowed(user, email, hash)
+		// Every access guard lives in assertVerifyEmailAllowed, which is unit-tested. It gets the lower-cased
+		// address, like the lookup: the guards mail it and dispose of the row by it, so the URL's spelling
+		// would give every case variant of one address its own mail debounce window, and a disposal keyed
+		// on a spelling that is not stored would match nothing.
+		const uId = await deps.assertVerifyEmailAllowed(user, uEmail, hash)
 
 		// ok enable email — only ever reached once every guard above has passed
-		await deps.enableEmailAccess(uId, email)
+		await deps.enableEmailAccess(uId, uEmail)
 		ctx.redirect('/x/registration-done') // url without prefix
 		// ctx.redirect('https://google.it') // external url
 	} catch (err: unknown) {

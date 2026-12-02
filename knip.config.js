@@ -14,6 +14,8 @@ export default {
 		...exportEntries,
 		// Worker thread script, started by URL (src/files/reEncodePdf.mts): no import reaches it.
 		'src/private/pdf/rewritePdfWorker.mts',
+		// Worker thread script, started by URL (src/private/glb/runSanitiseGlb.mts): no import reaches it.
+		'src/private/glb/sanitiseGlbWorker.mts',
 		// Spec files are run by Mocha through `.mocharc.json` (dist-test/**), Knip reads the sources.
 		'test/**/*.spec.{mts,ts}',
 		// Node-run tooling and its colocated specs.

@@ -58,6 +58,23 @@ describe('private/glb/checkGlbGeometry', () => {
 		expect(measure(json)).to.deep.equal({ triangles: 9, vertices: 36 })
 	})
 
+	// memo = only guard vs 10 000 nodes on 1 big mesh. Result same without it → count reads of `primitives` via getter
+	it('reads the primitives of a mesh once, however many nodes instance it', () => {
+		let reads = 0
+		const mesh = {}
+		Object.defineProperty(mesh, 'primitives', {
+			enumerable: true,
+			get: () => {
+				reads += 1
+				return [{ attributes: { POSITION: 0 }, indices: 1 }]
+			}
+		})
+		const json = { accessors: [{ count: 12 }, { count: 9 }], meshes: [mesh], nodes: [{ mesh: 0 }, { mesh: 0 }, { mesh: 0 }, { mesh: 0 }] }
+
+		expect(measure(json)).to.deep.equal({ triangles: 12, vertices: 48 })
+		expect(reads).to.equal(1)
+	})
+
 	it('adds the primitives of a mesh and the meshes of the nodes', () => {
 		const json = {
 			accessors: [{ count: 3 }, { count: 6 }],
@@ -70,11 +87,51 @@ describe('private/glb/checkGlbGeometry', () => {
 		expect(measure(json)).to.deep.equal({ triangles: 4, vertices: 12 })
 	})
 
-	it('a node without a mesh, or with a mesh that does not exist, counts nothing', () => {
+	it('a node without a mesh, or with a mesh that does not exist, counts nothing: the mesh nobody instances counts once', () => {
 		expect(measure(scene({ indices: 1 }, [{}, { mesh: 5 }, { mesh: -1 }, { mesh: 'x' }]))).to.deep.equal({
-			triangles: 0,
-			vertices: 0
+			triangles: 3,
+			vertices: 12
 		})
+	})
+
+	it('a mesh that no node instances counts once, at any number of nodes beside it', () => {
+		const json = {
+			accessors: [{ count: 3 }, { count: 6 }],
+			meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }, { primitives: [{ attributes: { POSITION: 1 } }] }],
+			nodes: [{ mesh: 0 }, { mesh: 0 }]
+		}
+		// mesh 0: 1 triangle, 3 vertices, twice. Mesh 1: 2 triangles, 6 vertices, once
+		expect(measure(json)).to.deep.equal({ triangles: 4, vertices: 12 })
+	})
+
+	it('no node at all: every mesh counts once', () => {
+		const json = { ...scene({ indices: 1 }, []), nodes: [] }
+		expect(measure(json)).to.deep.equal({ triangles: 3, vertices: 12 })
+		expect(measure({ ...json, nodes: undefined })).to.deep.equal({ triangles: 3, vertices: 12 })
+	})
+
+	it('a mesh that a node names is not counted again as unused', () => {
+		expect(measure(scene({ indices: 1 }, [{ mesh: 0 }]))).to.deep.equal({ triangles: 3, vertices: 12 })
+	})
+
+	it('a mesh named only by an index that is no position (a string, a fraction) is not instanced, so it counts once', () => {
+		expect(measure(scene({ indices: 1 }, [{ mesh: '0' }, { mesh: 0.5 }]))).to.deep.equal({ triangles: 3, vertices: 12 })
+	})
+
+	it('unused meshes that are not objects count nothing, and do not throw', () => {
+		const json = { accessors: [{ count: 3 }], meshes: [null, 7, 'x', [], { primitives: [{ attributes: { POSITION: 0 } }] }], nodes: [] }
+		expect(measure(json)).to.deep.equal({ triangles: 1, vertices: 3 })
+	})
+
+	it('the unused mesh is over the limit as well: 2 primitives of 333 333 triangles each', () => {
+		const json = {
+			accessors: [{ count: 3 }, { count: 1_000_000 }],
+			meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }, { attributes: { POSITION: 0 }, indices: 1 }] }],
+			nodes: []
+		}
+		const stats = emptyStats(0)
+		expect(checkGlbGeometry(json, policy(), stats).map((reason) => reason.limit)).to.deep.equal(['maxTriangles'])
+		expect(stats.triangles).to.equal(666_666)
 	})
 
 	it('an accessor that does not exist, or has no valid count, counts 0', () => {

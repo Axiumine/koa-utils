@@ -76,7 +76,8 @@ range_is_relevant() {
 		return 0
 	fi
 	# Deletions count, same reason as pre-commit: removing a spec lowers coverage.
-	if ! files="$(git diff --name-only --diff-filter=ACMRD "$base" "$lsha" 2> /dev/null)"; then
+	# --no-renames lists both sides of a rename, so a file moved out of a gated path counts.
+	if ! files="$(git diff --no-renames --name-only --diff-filter=ACMRD "$base" "$lsha" 2> /dev/null)"; then
 		return 0
 	fi
 	# Here-string, not a pipe: `grep -q` exits on the first match and a pipe into it

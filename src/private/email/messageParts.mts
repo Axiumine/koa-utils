@@ -1,4 +1,5 @@
 import { StringLib } from '@lib/StringLib.mjs'
+import { assertNoLoneSurrogate } from '@private/lib/assertNoLoneSurrogate.mjs'
 import { throwInternalError } from '@throw/throwInternalError.mjs'
 
 import { escapeHtml } from './escapeHtml.mjs'
@@ -40,7 +41,7 @@ const NOT_PARSED_AS_WRITTEN = /[\p{Cc}\s\\]/u
  * and one with no user name and no password, since a base never needs them and `user@host` is how a link is
  * made to read as a host it does not go to.
  */
-function isHttpLinkBase(value: string): boolean {
+export function isHttpLinkBase(value: string): boolean {
 	if (NOT_PARSED_AS_WRITTEN.test(value)) return false
 	const url = URL.parse(value)
 	return url !== null && (url.protocol === 'http:' || url.protocol === 'https:') && url.username === '' && url.password === ''
@@ -60,11 +61,36 @@ export function httpLinkBase(linkBase: string): string {
 }
 
 /**
- * Confirmation or reset link: `<base><path>/<encodeURI(email)>/<hash>`. A trailing slash on `linkBase` and a
- * missing leading slash on `linkPath` are normalised away. `linkBase` goes through {@link httpLinkBase} first.
+ * The base every link path is joined to: {@link httpLinkBase}-checked, with every trailing `/` dropped, so
+ * `<root>/path` has exactly one slash however `APP_DOMAIN` or the per-call base was spelled. Slashes inside the
+ * base (`https://host/app`) are kept. Only a link built by joining a path uses this; a mail that shows the base
+ * itself (the home link of `welcomeMessage`, `resetConfirmationMessage`) keeps it as written.
+ */
+export function linkRoot(linkBase: string): string {
+	return stripTrailingSlashes(httpLinkBase(linkBase))
+}
+
+/**
+ * An address as one path segment. `encodeURI` leaves `@` and `+` readable, and the link is built to keep them so,
+ * but it also leaves `#`, `?` and `/`, which a URL parser reads as the start of a fragment, a query or another
+ * segment: `a#b@x.com` linked to `/check/verify-email/a` and the route never matched. Those three are escaped on
+ * top. An address without them gives the bytes `encodeURI` always gave.
+ *
+ * An address with an unpaired surrogate makes `encodeURI` throw `URIError`. `assertNoLoneSurrogate` turns that into the typed 400
+ * of `checkEmailLen`, for the caller who built the link without going through a resolver.
+ */
+function encodeEmailSegment(email: string): string {
+	assertNoLoneSurrogate(email)
+	return encodeURI(email).replace(/[#?/]/g, (reserved) => encodeURIComponent(reserved))
+}
+
+/**
+ * Confirmation or reset link: `<base><path>/<email>/<hash>`, the email through `encodeURI` with `#`, `?` and `/`
+ * escaped as well (`@` and `+` stay as written), the hash as given. A trailing slash on `linkBase` and a missing
+ * leading slash on `linkPath` are normalised away. `linkBase` goes through {@link httpLinkBase} first, so a bad base answers 500
+ * before an address with a lone surrogate answers 400.
  */
 export function confirmationLink(linkBase: string, linkPath: string, emailTo: string, hash: string): string {
-	const base = stripTrailingSlashes(httpLinkBase(linkBase))
 	const path = `/${linkPath.replace(/^\/+/, '')}`
-	return `${base}${path}/${encodeURI(emailTo)}/${hash}`
+	return `${linkRoot(linkBase)}${path}/${encodeEmailSegment(emailTo)}/${hash}`
 }

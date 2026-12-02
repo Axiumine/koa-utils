@@ -23,8 +23,24 @@ describe('DEFAULT_RESET_PWD_PATHS', () => {
 			resetHash: 'account.resetHash',
 			deleted: 'account.deleted',
 			disabled: 'account.disabled',
+			valid: 'account.email.valid',
 			resetClear: ['account.resetDateReq', 'account.resetHash']
 		})
+	})
+
+	it('points valid at the slot the activation flow flips, so a reset verifies the same field', () => {
+		expect(DEFAULT_RESET_PWD_PATHS.valid).to.equal(DEFAULT_VERIFY_EMAIL_PATHS.valid)
+	})
+
+	it('does not name any activation token slot: a reset path never reads or writes them', () => {
+		// 2-hash invariant. Reset paths name `valid` only → hash, requestTimes, dateLastReq stay untouchable from reset.
+		const resetPaths = Object.values(DEFAULT_RESET_PWD_PATHS).flat()
+		for (const slot of ['hash', 'requestTimes', 'dateLastReq', 'newEmailTmp'] as const) {
+			expect(resetPaths, slot).to.not.include(DEFAULT_VERIFY_EMAIL_PATHS[slot])
+		}
+		for (const path of DEFAULT_VERIFY_EMAIL_PATHS.verifyClear) {
+			expect(resetPaths).to.not.include(path)
+		}
 	})
 
 	it('points the account-state flags at the same slots the verification flow guards', () => {
@@ -69,6 +85,21 @@ describe('resolveResetPwdPaths', () => {
 
 	it('does not return the frozen default object itself', () => {
 		expect(resolveResetPwdPaths()).to.not.equal(DEFAULT_RESET_PWD_PATHS)
+	})
+
+	it('a layout that overrides email but not valid inherits the default valid path', () => {
+		// hazard documented in lib-access.md + JSDoc: plain spread → own layout still writes account.email.valid
+		expect(resolveResetPwdPaths({ email: 'mail' }).valid).to.equal('account.email.valid')
+	})
+
+	it('takes its own valid path, and an explicit undefined switches the write off', () => {
+		expect(resolveResetPwdPaths({ valid: 'state.verified' }).valid).to.equal('state.verified')
+
+		const off = resolveResetPwdPaths({ valid: undefined })
+		expect(off.valid).to.equal(undefined)
+		expect('valid' in off).to.equal(true)
+		// other keys keep default
+		expect(off.password).to.equal('login.password')
 	})
 })
 

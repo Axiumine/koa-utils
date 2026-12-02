@@ -2,7 +2,7 @@ import { expect } from 'chai'
 
 import type { IGlbRejectCode } from '../../dist/files/GLB_REJECT_CODES.mjs'
 import type { IGlbReason, IGlbSanitiseResult } from '../../dist/files/IGlbSanitiseResult.mjs'
-import { sanitiseGlb } from '../../dist/files/sanitiseGlb.mjs'
+import { sanitiseGlb } from '../helpers/sanitiseInProcess.mjs'
 import {
 	buildGlb,
 	glbWithImage,
@@ -215,6 +215,27 @@ describe('files/sanitiseGlb: hostile files are rejected, never thrown on', funct
 			expect((await sanitiseGlb(glb, { maxVertices: 300 })).accepted).to.equal(true)
 		})
 
+		// shape 4 of "Mind the load": mesh no node uses was free. Validator read its data once per primitive, writer prune it after
+		it('a mesh that no node uses counts once: 2 primitives over one index accessor of 1 000 000 elements', async () => {
+			const meshWith = (primitives: number) => ({
+				asset: { version: '2.0' },
+				accessors: [
+					{ componentType: 5126, count: 3, type: 'VEC3' },
+					{ componentType: 5125, count: 1_000_000, type: 'SCALAR' }
+				],
+				meshes: [{ primitives: Array.from({ length: primitives }, () => ({ attributes: { POSITION: 0 }, indices: 1 })) }]
+			})
+
+			const over = await sanitiseGlb(packGlb(meshWith(2)))
+			const reasons = rejectedOf(over)
+
+			expect(reasons.map((reason) => reason.limit)).to.deep.equal(['maxTriangles'])
+			expect(over.stats.triangles).to.equal(666_666)
+			// 1 primitive is 333 333 triangles, under the limit: any refusal is for another reason
+			const under = rejectedOf(await sanitiseGlb(packGlb(meshWith(1))))
+			expect(under.map((reason) => reason.limit)).to.not.include('maxTriangles')
+		})
+
 		it('sparse accessor with a huge count, and a huge dense count', async () => {
 			const sparse = patchGlbJson(await buildGlb({ sparse: true }), (json) => {
 				const accessor = json['accessors'].find((candidate: Record<string, any>) => candidate['sparse'])
@@ -309,7 +330,8 @@ describe('files/sanitiseGlb: hostile files are rejected, never thrown on', funct
 				['maxMaterials', { materials: many(3) }, { maxMaterials: 2 }],
 				['maxTextures', { textures: many(3) }, { maxTextures: 2 }],
 				['maxAnimations', { animations: many(3) }, { maxAnimations: 2 }],
-				['maxAccessors', { accessors: many(3) }, { maxAccessors: 2 }]
+				['maxAccessors', { accessors: many(3) }, { maxAccessors: 2 }],
+				['maxScenes', { scenes: many(3) }, { maxScenes: 2 }]
 			]
 			for (const [limit, extra, options] of cases) {
 				const reasons = rejectedOf(await sanitiseGlb(packGlb({ ...bag, ...extra }), options))
@@ -318,6 +340,76 @@ describe('files/sanitiseGlb: hostile files are rejected, never thrown on', funct
 					limit
 				).to.deep.equal([limit])
 			}
+		})
+
+		// 2 caps read before heap matter (Node 24 thread: V8 fatal OOM on 1.39M items / 500 scenes). Refused from text, no parse
+		describe('the count of arrays and objects, and of scenes', () => {
+			const head = '{"asset":{"version":"2.0"}'
+			// root + asset + list = 3 objects and arrays, then `items` empty ones
+			const list = (name: string, items: number): Uint8Array =>
+				packGlb(`${head},"${name}":[${'{},'.repeat(items - 1)}{}]}`)
+
+			it('1 390 000 empty samplers, the 4 MiB shape: LIMIT_EXCEEDED maxJsonObjects', async () => {
+				const reasons = rejectedOf(await sanitiseGlb(list('samplers', 1_390_000)))
+
+				expect(reasons).to.have.length(1)
+				expect(reasons[0]?.code).to.equal('LIMIT_EXCEEDED')
+				expect(reasons[0]?.limit).to.equal('maxJsonObjects')
+				expect(reasons[0]?.message).to.equal(
+					'objects and arrays in the JSON chunk: 1390003 is over the limit maxJsonObjects = 100000'
+				)
+			})
+
+			it('the same flat list under any name is refused alike: skins, cameras, buffer views, buffers, animations, scenes', async () => {
+				for (const name of ['skins', 'cameras', 'bufferViews', 'buffers', 'animations', 'scenes']) {
+					const reasons = rejectedOf(await sanitiseGlb(list(name, 100_000)))
+					expect(reasons.map((reason) => reason.limit), name).to.deep.equal(['maxJsonObjects'])
+				}
+			})
+
+			it('the limit is exact: 100 000 arrays and objects reach the policy, 100 001 do not', async () => {
+				// 3 + 99 997 = 100 000 → passes the count, later stage decides. 3 + 99 998 = 100 001 → refused
+				const inside = rejectedOf(await sanitiseGlb(list('skins', 99_997)))
+				expect(inside.map((reason) => reason.limit)).to.not.include('maxJsonObjects')
+				const over = rejectedOf(await sanitiseGlb(list('skins', 99_998)))
+				expect(over.map((reason) => reason.limit)).to.deep.equal(['maxJsonObjects'])
+			})
+
+			it('a caller can raise maxJsonObjects, and lower it', async () => {
+				const glb = list('samplers', 50)
+				expect((await sanitiseGlb(glb, { maxJsonObjects: 100 })).accepted).to.equal(true)
+				expect(rejectedOf(await sanitiseGlb(glb, { maxJsonObjects: 52 })).map((reason) => reason.limit)).to.deep.equal([
+					'maxJsonObjects'
+				])
+			})
+
+			it('the count is on the text: brackets in a string do not count', async () => {
+				const glb = packGlb(`{"asset":{"version":"2.0","copyright":"${'{['.repeat(100_000)}"}}`)
+				expect((await sanitiseGlb(glb)).accepted).to.equal(true)
+			})
+
+			// 500 scenes over 1 root of 10 000 nodes: 1.9 GiB on the main thread in 11.0.0, thread abort on Node 24
+			const scenesOver = (count: number): Uint8Array =>
+				packGlb({
+					asset: { version: '2.0' },
+					scene: 0,
+					scenes: Array.from({ length: count }, () => ({ nodes: [0] })),
+					nodes: [{ children: Array.from({ length: 9999 }, (_, index) => index + 1) }, ...Array.from({ length: 9999 }, () => ({}))]
+				})
+
+			it('500 and 3000 scenes over one root of 10 000 nodes: LIMIT_EXCEEDED maxScenes', async () => {
+				for (const count of [500, 3000]) {
+					const reasons = rejectedOf(await sanitiseGlb(scenesOver(count)))
+					expect(reasons, String(count)).to.deep.equal([
+						{ code: 'LIMIT_EXCEEDED', limit: 'maxScenes', message: `scenes: ${count} is over the limit maxScenes = 32` }
+					])
+				}
+			})
+
+			it('32 scenes (the default) over that root are accepted, 33 are refused', async () => {
+				expect((await sanitiseGlb(scenesOver(32))).accepted).to.equal(true)
+				expect(rejectedOf(await sanitiseGlb(scenesOver(33))).map((reason) => reason.limit)).to.deep.equal(['maxScenes'])
+			})
 		})
 
 		it('reasons are capped at 20, so a hostile file cannot make a huge report', async () => {

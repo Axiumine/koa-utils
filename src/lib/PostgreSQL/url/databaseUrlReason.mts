@@ -13,7 +13,7 @@ const SCHEME = /^postgres(?:ql)?:\/\//
 /** The host of a parsed URL without the brackets of an IPv6 literal. */
 const hostOf = (url: URL): string => (url.hostname.startsWith('[') ? url.hostname.slice(1, -1) : url.hostname)
 
-/** True when a character is whitespace, a control character or a backslash. */
+/** True when a character is an ASCII whitespace or control character (U+0000 to U+0020, U+007F) or a backslash. */
 function hasForbiddenChar(text: string): boolean {
 	for (const char of text) {
 		const code = char.charCodeAt(0)
@@ -22,9 +22,13 @@ function hasForbiddenChar(text: string): boolean {
 	return false
 }
 
-/** The reason the text cannot be a URL at all, before it is parsed, or `undefined`. */
-function syntaxReason(text: string): IDatabaseUrlReason | undefined {
-	if (hasForbiddenChar(text)) return 'url_syntax'
+/**
+ * The reason the text cannot be a URL at all, before it is parsed, or `undefined`. A value that is not a primitive string
+ * (a `String` object, a `URL`, an array, `undefined`) is `url_syntax`: it would otherwise be read through `toString`, or
+ * throw a `TypeError` instead of answering a closed word.
+ */
+function syntaxReason(text: unknown): IDatabaseUrlReason | undefined {
+	if (typeof text !== 'string' || hasForbiddenChar(text)) return 'url_syntax'
 	return SCHEME.test(text) ? undefined : 'url_scheme'
 }
 
@@ -55,6 +59,8 @@ function locationReason(url: URL): IDatabaseUrlReason | undefined {
 }
 
 function queryReason(url: URL): IDatabaseUrlReason | undefined {
+	// pg-connection-string runs encodeURI over a URL with a space or a bad % escape, and then reads %2F as three characters
+	if (url.search.includes('%')) return 'url_query'
 	const seen = new Set<string>()
 	for (const [key, value] of url.searchParams) {
 		if (!ALLOWED_QUERY.includes(key) || seen.has(key)) return 'url_query'
@@ -86,7 +92,10 @@ function tlsReason(url: URL, allowPlainLoopback: boolean): IDatabaseUrlReason | 
  * changes what `sslmode` means. A check that looked only at the authority would pass a URL that connects somewhere
  * else, under another login, without TLS. So the query is an allow-list (`sslmode`, `sslrootcert`, each at most once),
  * the user and the database name are plain identifiers (no percent-escape whose decoding two parsers could disagree
- * about), and this function uses the same `URL` parser as the driver.
+ * about), and this function uses the same `URL` parser as the driver. One exception is closed on purpose: when a URL
+ * holds a space or an invalid `%` escape anywhere, the driver runs `encodeURI` over the whole string before it parses it,
+ * and `%2F` in the query then stays three characters for the driver while this function reads a slash. So the query must
+ * not hold a `%` at all (`url_query`); a literal `/` in `sslrootcert` does the job.
  */
 export function databaseUrlReason(text: string, options: IDatabaseUrlOptions): IDatabaseUrlReason | undefined {
 	const early = syntaxReason(text)

@@ -41,9 +41,27 @@ describe('private/glb/checkGlbCounts', () => {
 		expect(checkGlbCounts({ images: items(2) }, policy({ maxTextures: 2 }), emptyStats(0))).to.deep.equal([])
 	})
 
+	// 500 scenes over 1 root of 10 000 nodes → Node 24 thread abort. Scene count read before validator
+	it('scenes: a count equal to maxScenes passes, one more is LIMIT_EXCEEDED, and the stats stay as they were', () => {
+		const stats = emptyStats(7)
+		expect(checkGlbCounts({ scenes: items(3) }, policy({ maxScenes: 3 }), stats)).to.deep.equal([])
+		expect(checkGlbCounts({ scenes: items(4) }, policy({ maxScenes: 3 }), stats)).to.deep.equal([
+			{ code: 'LIMIT_EXCEEDED', limit: 'maxScenes', message: 'scenes: 4 is over the limit maxScenes = 3' }
+		])
+		expect(stats).to.deep.equal(emptyStats(7))
+	})
+
+	it('scenes: the default limit is 32, and a file with none passes', () => {
+		expect(checkGlbCounts({ scenes: items(32) }, policy({}), emptyStats(0))).to.deep.equal([])
+		expect(checkGlbCounts({ scenes: items(33) }, policy({}), emptyStats(0)).map((reason) => reason.limit)).to.deep.equal(['maxScenes'])
+		expect(checkGlbCounts({}, policy({ maxScenes: 1 }), emptyStats(0))).to.deep.equal([])
+	})
+
 	it('counts nothing for a collection that is not an array', () => {
 		const stats = emptyStats(0)
-		expect(checkGlbCounts({ nodes: 'x', meshes: { length: 9 } }, policy({ maxNodes: 1, maxMeshes: 1 }), stats)).to.deep.equal([])
+		expect(
+			checkGlbCounts({ nodes: 'x', meshes: { length: 9 }, scenes: { length: 99 } }, policy({ maxNodes: 1, maxMeshes: 1, maxScenes: 1 }), stats)
+		).to.deep.equal([])
 		expect(stats.nodes).to.equal(0)
 	})
 })

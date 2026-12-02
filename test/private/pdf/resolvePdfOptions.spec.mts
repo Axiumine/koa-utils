@@ -31,7 +31,22 @@ describe('resolvePdfOptions', () => {
 		expect(resolvePdfOptions({ maxWaiting: Number.MAX_SAFE_INTEGER }).maxWaiting).to.equal(Number.MAX_SAFE_INTEGER)
 	})
 
+	it('lets the web and mail through unless told otherwise', () => {
+		expect(resolvePdfOptions({}).linkSchemes).to.deep.equal(['http', 'https', 'mailto'])
+		expect(resolvePdfOptions({ linkSchemes: undefined }).linkSchemes).to.deep.equal(['http', 'https', 'mailto'])
+	})
+
+	it('takes the list of schemes of the caller, empty included, as a copy', () => {
+		const given = ['https', 'tel', 'x-app+v2.1']
+		const { linkSchemes } = resolvePdfOptions({ linkSchemes: given })
+
+		expect(linkSchemes).to.deep.equal(['https', 'tel', 'x-app+v2.1'])
+		expect(linkSchemes).to.not.equal(given)
+		expect(resolvePdfOptions({ linkSchemes: [] }).linkSchemes).to.deep.equal([])
+	})
+
 	const RANGE = 'Invalid reEncode.timeout: expected a whole number from 1 to 2147483647'
+	const SCHEMES = 'Invalid reEncode.linkSchemes: expected a list of schemes in lower case, such as "https"'
 	const LINE = `Invalid reEncode.maxWaiting: expected a whole number from 1 to ${Number.MAX_SAFE_INTEGER}`
 
 	const wrong: { options: unknown; message: string }[] = [
@@ -44,6 +59,20 @@ describe('resolvePdfOptions', () => {
 		{ options: { maxWaiting: 1.5 }, message: LINE },
 		{ options: { maxWaiting: Number.POSITIVE_INFINITY }, message: LINE },
 		{ options: { maxWaiting: '3' }, message: LINE },
+		{ options: { linkSchemes: 'https' }, message: SCHEMES },
+		{ options: { linkSchemes: null }, message: SCHEMES },
+		{ options: { linkSchemes: [5] }, message: SCHEMES },
+		{ options: { linkSchemes: ['https', null] }, message: SCHEMES },
+		{ options: { linkSchemes: ['HTTPS'] }, message: SCHEMES },
+		{ options: { linkSchemes: ['https:'] }, message: SCHEMES },
+		{ options: { linkSchemes: [''] }, message: SCHEMES },
+		{ options: { linkSchemes: ['1app'] }, message: SCHEMES },
+		{ options: { linkSchemes: ['my app'] }, message: SCHEMES },
+		// holes: `every` skips them → sparse list used to pass. Hole = undefined, fail
+		{ options: { linkSchemes: new Array<string>(3) }, message: SCHEMES },
+		{ options: { linkSchemes: Object.assign(['https'], { 2: 'http' }) }, message: SCHEMES },
+		{ options: { linkSchemes: Object.assign(new Array<string>(1), { length: 2 }) }, message: SCHEMES },
+		{ options: { linkschemes: ['https'] }, message: 'Unknown key in reEncode: linkschemes' },
 		{ options: { maxwaiting: 3 }, message: 'Unknown key in reEncode: maxwaiting' },
 		{ options: { links: true }, message: 'Unknown key in reEncode: links' },
 		{ options: { strip: { javascript: false } }, message: 'Unknown key in strip: javascript' },

@@ -1,11 +1,10 @@
 import { DEFAULT_VERIFY_EMAIL_PATHS, IVerifyEmailPaths, TAccessModel } from '@lib/access/accessPaths.mjs'
 import { defaultVerifyEmailMailer, IVerifyEmailMailer } from '@lib/access/verifyEmailMailer.mjs'
+import { checkEmailLen } from '@lib/checkEmailLen.mjs'
 import { UserBase } from '@models/MongoDB/UserBase.mjs'
 import confirmNewEmail, { TConfirmNewEmail } from '@private/lib/access/db/confirmNewEmail.mjs'
 import { incReqTimes, TIncReqTimes } from '@private/lib/access/db/incReqTimes.mjs'
 import { handleHashMismatch, handleValidHash, loadVerifyContext } from '@private/lib/access/emailChangeHandlers.mjs'
-import { readPath } from '@private/lib/access/pathTools.mjs'
-import { safeEqualSecret } from '@private/lib/access/safeEqualSecret.mjs'
 import { GraphQLBoolean, GraphQLNonNull, GraphQLString } from 'graphql'
 
 /** Arguments accepted by the `emailChangeHashVerify` mutation. Exported so a consumer re-exporting the bound mutation can name its type. */
@@ -46,8 +45,11 @@ export const createEmailChangeHashVerifyMutation = (deps: IEmailChangeHashVerify
 			hash: { type: new GraphQLNonNull(GraphQLString) }
 		},
 		async resolve(_: unknown, args: IEmailChangeHashVerifyArgs) {
+			const uEmail = args.email.toLowerCase().trim()
+			checkEmailLen(uEmail)
+
 			// search if the email exists
-			const ctx = await loadVerifyContext(deps, mailer, args.email.toLowerCase())
+			const ctx = await loadVerifyContext(deps, mailer, uEmail, args.hash)
 
 			// if email not found, return (do not tell the user the real problem !)
 			if (ctx === null) {
@@ -55,7 +57,7 @@ export const createEmailChangeHashVerifyMutation = (deps: IEmailChangeHashVerify
 				return false
 			}
 
-			if (safeEqualSecret(args.hash, readPath(ctx.user, deps.paths.hash))) {
+			if (ctx.hashMatches) {
 				return handleValidHash(ctx)
 			}
 			return handleHashMismatch(ctx)

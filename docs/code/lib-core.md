@@ -1,6 +1,6 @@
 # Lib — Auth, Tokens, Crypto, Validation
 
-Core, dependency-light building blocks used across the auth flow (`signUp` → `login*` → `refresh` → `logout`) and by any resolver that touches user input. This covers opaque token generation with jittered access-token TTL, the Koa cookie option presets and the `setLoginCookies` helper, bcrypt password hashing, the email-verification hash, length validators for email/password, shared numeric constants, the `tryCatchRethrow` error normalizer used at the edge of every mutation, an enum-membership guard, a `sleepMs` delay helper, and a small onboarding-data projector. Most of these are single-purpose functions meant to be composed inside resolvers rather than used standalone.
+Core, dependency-light building blocks used across the auth flow (`signUp` → `login*` → `refresh` → `logout`) and by any resolver that touches user input. This covers opaque token generation with jittered access-token TTL, the Koa cookie option presets and the `setLoginCookies` helper, bcrypt password hashing, the email-verification hash, length validators for email/password, shared numeric constants, the `escapeHtml` encoder for HTML text and quoted attribute values, the `tryCatchRethrow` error normalizer used at the edge of every mutation, an enum-membership guard, a `sleepMs` delay helper, and a small onboarding-data projector. Most of these are single-purpose functions meant to be composed inside resolvers rather than used standalone.
 
 ## `generateAccessToken`
 
@@ -24,7 +24,7 @@ Generates a new access token. Internally calls a private `generateToken()` helpe
 export function generateRefreshToken(): string
 ```
 
-Generates a new refresh token using the same UUID v4 generator as `generateAccessToken`. Call this on successful login; the resulting value is stored in Redis under `${REDIS_KEY}refresh:<uuid>` and set as the signed `refresh_token` cookie via `setLoginCookies`.
+Generates a new refresh token using the same UUID v4 generator as `generateAccessToken`. Call this on successful login; the resulting value is stored in Redis under `${REDIS_KEY}refresh:<uuid>` and set as the signed refresh cookie via `setLoginCookies` (`refresh_token`, or `__Host-refresh_token` under `REFRESH_COOKIE_HOST_PREFIX`).
 
 **Returns:** `string` — a UUID v4 string.
 
@@ -37,9 +37,9 @@ Generates a new refresh token using the same UUID v4 generator as `generateAcces
 export function accessTokenExpiry(): number
 ```
 
-Computes a jittered time-to-live for the access token, in **seconds**. `Math.random()` gives `[0,1)`, scaled by `61` and shifted by `30` minutes, then converted to seconds and floored — i.e. `Math.floor(((Math.random() * 61) + 30) * 60)`, which yields an integer number of seconds uniformly distributed across roughly 30–90 minutes (≈1800–5460 s). The jitter is recomputed on every call (not memoized) and is intended to make token expiry timing non-uniform across sessions. **Do not replace this jitter with a constant value** — it is intentional.
+Computes a jittered time-to-live for the access token, in **seconds**. `Math.random()` gives `[0,1)`, scaled by `61` and shifted by `30` minutes, then converted to seconds and floored — i.e. `Math.floor(((Math.random() * 61) + 30) * 60)`, which yields an integer number of seconds uniformly distributed from 1800 to 5459 (30 minutes to 90 minutes 59 seconds). The jitter is recomputed on every call (not memoized) and is intended to make token expiry timing non-uniform across sessions. **Do not replace this jitter with a constant value** — it is intentional.
 
-**Returns:** `number` — access-token TTL in seconds, ~1800 to ~5460.
+**Returns:** `number` — access-token TTL in seconds, 1800 to 5459.
 
 ## `REFRESH_TOKEN_EXPIRY`
 
@@ -64,11 +64,10 @@ export const accessTokenOptions: {
 	httpOnly: boolean
 	sameSite: string
 	secure: boolean
-	expirationDate: number
 }
 ```
 
-Cookie-options preset for an access-token cookie, built by spreading a private `baseOptions` object (`{ httpOnly: true, sameSite: 'Strict', secure: false, expirationDate: 0 }`) with no additional overrides. Not currently consumed elsewhere in this package (the access token is returned in the response body, not set as a cookie, in the shipped mutations) but is exported for consumers that do want to cookie-store the access token. Importing this module has the side effect of calling the internal `loadEnv()` (`dotenv.config()` when `dotenv` is installed).
+Cookie-options preset for an access-token cookie, built by spreading a private `baseOptions` object (`{ httpOnly: true, sameSite: 'Strict', secure: false }`) with no additional overrides. Through 11.x the preset also carried `expirationDate: 0`; it was removed in 12.0.0 because `expirationDate` is not an HTTP cookie attribute (it belongs to the browser-extension cookie API), the cookies library ignored it and it never reached a `Set-Cookie` header. Code that read `accessTokenOptions.expirationDate` no longer compiles. Not currently consumed elsewhere in this package (the access token is returned in the response body, not set as a cookie, in the shipped mutations) but is exported for consumers that do want to cookie-store the access token. Importing this module has the side effect of calling the internal `loadEnv()` (`dotenv.config()` when `dotenv` is installed).
 
 **Notes:** `secure: false` is intentional — TLS is terminated at Nginx, which is expected to rewrite/enforce `secure` at the reverse-proxy layer. Do not change this in source.
 
@@ -82,11 +81,10 @@ export const refreshTokenOptions: {
 	httpOnly: boolean
 	sameSite: string
 	secure: boolean
-	expirationDate: number
 }
 ```
 
-Cookie-options preset for the `refresh_token` cookie, spread from the same private `baseOptions` as `accessTokenOptions` (`{ httpOnly: true, sameSite: 'Strict', secure: false, expirationDate: 0 }`). Used by `setLoginCookies` (merged with `maxAge`) and directly by the `logout` mutation to clear the cookie (`ctx.cookies.set('refresh_token', '', refreshTokenOptions)`). Importing this module has the side effect of calling the internal `loadEnv()` (`dotenv.config()` when `dotenv` is installed).
+Cookie-options preset for the `refresh_token` cookie, spread from the same private `baseOptions` as `accessTokenOptions` (`{ httpOnly: true, sameSite: 'Strict', secure: false }`, without `expirationDate` since 12.0.0, see `accessTokenOptions`). Used by `setLoginCookies` (merged with `maxAge`) and, to clear the cookie (`ctx.cookies.set(<name>, '', refreshTokenOptions)`), by the `logout` mutation and by `authenticatedLogoutHandler` on its `204` path (the session is already gone, so the request ends before the mutation runs). The cookie name is not part of the preset: it is `refresh_token`, or `__Host-refresh_token` under `REFRESH_COOKIE_HOST_PREFIX` (see `setLoginCookies`). Importing this module has the side effect of calling the internal `loadEnv()` (`dotenv.config()` when `dotenv` is installed).
 
 **Notes:** `secure: false` is intentional — TLS is terminated at Nginx, not in this cookie config. Do not change this in source.
 
@@ -99,16 +97,20 @@ Cookie-options preset for the `refresh_token` cookie, spread from the same priva
 export function setLoginCookies(ctx: IContextLogin, refreshToken: string): void
 ```
 
-Sets the `refresh_token` cookie on the Koa context after a successful login. Merges `refreshTokenOptions` with a computed `maxAge` of `REFRESH_TOKEN_EXPIRY * 1000` (Koa's cookie `maxAge` is in milliseconds, while `REFRESH_TOKEN_EXPIRY` is in seconds). Call this once per login/relogin, immediately after generating and persisting the new refresh token to Redis.
+Sets the refresh cookie on the Koa context after a successful login or refresh. Merges `refreshTokenOptions` with a computed `maxAge` of `REFRESH_TOKEN_EXPIRY * 1000` (Koa's cookie `maxAge` is in milliseconds, while `REFRESH_TOKEN_EXPIRY` is in seconds). Call this once per login/relogin, immediately after generating and persisting the new refresh token to Redis.
+
+**The name of the cookie** follows the environment variable `REFRESH_COOKIE_HOST_PREFIX`, read at each call (a private function, `refreshCookieMode()`, never at module evaluation). Unset, empty or `false`: the cookie is `refresh_token`, one `ctx.cookies.set` call, exactly as before the variable existed. `true`: `__Host-refresh_token` is set and the old `refresh_token` pair is expired (two calls). `migrate`: `__Host-refresh_token` is set, and the old pair as well. If the request carries a complete `__Host-` pair (`ctx.request.header.cookie` holds `__Host-refresh_token` and `__Host-refresh_token.sig`; only the host itself can have set it, so this browser and this proxy handle the new name) the old pair is expired instead; otherwise the old pair is set with the same value, so a browser or a proxy rule that drops the new cookie leaves the user where they are today. A context with no `request` or no `Cookie` header counts as not proven. Koa adds the `.sig` cookie of each name, signed over `<name>=<value>`, when the app has keys. Any other value of the variable throws a plain `Error` that names it, before any cookie is set. The `__Host-` name is accepted by a browser only from the host itself, over TLS, with `Path=/` and no `Domain`: your proxy must add `Secure` to it (the package never does: `secure: false` stays in source). What the name stops and does not stop, the proxy rules, the order of the switch and what a return to unset costs are in `docs/security.md` (L28 and section 8 of "Upgrading from 11.x"). The unit specs prove these headers on a real Koa app, not a browser.
 
 **Parameters:**
 
 | Name | Type | Description |
 |---|---|---|
-| ctx | `IContextLogin` | Koa-like context exposing `cookies: ICookies` (only `ctx.cookies` is used) |
+| ctx | `IContextLogin` | Koa-like context exposing `cookies: ICookies`, and optionally `request.header.cookie` (read only under `migrate`, to see whether the browser holds a complete `__Host-` pair) |
 | refreshToken | `string` | The newly generated refresh token to store in the cookie |
 
 **Returns:** `void`.
+
+**Throws:** a plain `Error` that names `REFRESH_COOKIE_HOST_PREFIX` when it holds a value other than unset, empty, `false`, `migrate` or `true`.
 
 **Notes:** Does not implement "remember me" cookie variants (see inline comment `// if remember me, generate ?`) — currently a single fixed 90-day `maxAge` regardless of caller intent.
 
@@ -119,10 +121,11 @@ Sets the `refresh_token` cookie on the Koa context after a successful login. Mer
 **Signature:**
 ```ts
 export type ICookies = {
-	set(key: 'access_token' | 'refresh_token', value: string, options: Options): void
-	get(key: 'access_token' | 'refresh_token'): string | undefined
+	set(key: 'access_token' | TRefreshCookieName, value: string, options: Options): void
+	get(key: 'access_token' | TRefreshCookieName): string | undefined
 }
 ```
+where `TRefreshCookieName` is `'refresh_token' | '__Host-refresh_token'`, a type of the private module `refreshCookieMode` (it is not exported for use; the `.d.mts` imports it by relative path).
 where the (unexported) `Options` shape is:
 ```ts
 type Options = {
@@ -135,7 +138,7 @@ type Options = {
 }
 ```
 
-Minimal structural type for a Koa-style `ctx.cookies` object, restricted to the two cookie keys this library manages (`access_token`, `refresh_token`). Used as the shape backing `IContextLogin.cookies` and consumed by `setLoginCookies`; implement/mock this interface in tests instead of depending on the full Koa `Context` type.
+`expirationDate` stays in this options type, optional, so a consumer's own object literal or mock still compiles; the package presets no longer set it and nothing in the package reads it. Minimal structural type for a Koa-style `ctx.cookies` object, restricted to the cookie keys this library manages (`access_token`, `refresh_token` and `__Host-refresh_token`). Used as the shape backing `IContextLogin.cookies` and consumed by `setLoginCookies`; implement/mock this interface in tests instead of depending on the full Koa `Context` type.
 
 ## `encryptPassword`
 
@@ -189,7 +192,7 @@ Verifies a clear-text password against a bcrypt hash (`@node-rs/bcrypt.compare`)
 export function emailHash(): string
 ```
 
-Generates a random verification-hash string of length `EMAIL_HASH_LEN` (50) using `StringLib.randomString`. Used by `signUp` (and email-change flows) to produce the `account.email.hash` value embedded in the verify-email link, later matched by `routerVerifyEmail`.
+Generates a random verification-hash string of length `EMAIL_HASH_LEN` (50) using `StringLib.randomString`. Used by `signUp` (and email-change flows) to produce the token embedded in the verify-email link, later matched by `routerVerifyEmail`. The token is mailed as it is, and the row stores only its `tokenDigest` in `account.email.hash` (see [`tokenDigest`](./lib-access.md#tokendigest)); the reset flow mints its token the same way and stores the digest in `account.resetHash`.
 
 **Returns:** `string` — a random string of length 50.
 
@@ -202,17 +205,17 @@ Generates a random verification-hash string of length `EMAIL_HASH_LEN` (50) usin
 export function checkEmailLen(email: string): void
 ```
 
-Validates an email's length before further processing. Throws (via `throwErrorWrongUserInput`) if the email is the empty string, or if it exceeds `EMAIL_MAX_LEN` (255) characters. Call this at the start of every resolver that accepts an email, after normalizing with `email.toLowerCase().trim()`.
+Validates an email's length and characters before further processing. Throws (via `throwErrorWrongUserInput`) if the email is the empty string, if it exceeds `EMAIL_MAX_LEN` (255) characters, or if it holds an unpaired UTF-16 surrogate (a lone `\ud800` to `\udfff`, which a JSON request can carry). The last check keeps `encodeURI` in the mail link builders from throwing `URIError`, which would have reached the client as a 500 and a Sentry event. The surrogate check is the private `assertNoLoneSurrogate`, which the link builders of `SocketLabsLib` run on the address too (see [An address with an unpaired surrogate](./email.md#an-address-with-an-unpaired-surrogate)). A well-formed pair (an emoji, say) passes. Call this at the start of every resolver that accepts an email, after normalizing with `email.toLowerCase().trim()`.
 
 **Parameters:**
 
 | Name | Type | Description |
 |---|---|---|
-| email | `string` | Email address to validate (length only — no format/regex check) |
+| email | `string` | Email address to validate (length and well-formed UTF-16 only: no format check; `signUp` adds a syntax check of its own) |
 
 **Returns:** `void`.
 
-**Throws:** `throwErrorWrongUserInput(...)` (400-class GraphQL error) — when `email === ''` ("L'email non può essere vuota") or `email.length > EMAIL_MAX_LEN` ("L'email non può superare i 255 caratteri").
+**Throws:** `throwErrorWrongUserInput(...)` (400 `Bad Request`) — when `email === ''` (`Email cannot be empty`), when `email.length > EMAIL_MAX_LEN` (`Email cannot exceed 255 characters`), or when it holds an unpaired surrogate (`Email contains invalid characters`). The checks run in that order.
 
 ## `checkPwdLen`
 
@@ -223,7 +226,7 @@ Validates an email's length before further processing. Throws (via `throwErrorWr
 export function checkPwdLen(password: string): void
 ```
 
-Validates a password's length before hashing/comparing. Throws if shorter than `MIN_PWD_LENGTH` (10) or longer than `MAX_PWD_LENGTH` (72 — the OWASP-documented bcrypt input limit). Call this at the start of every resolver that accepts a password.
+Validates a password's length before hashing/comparing. Throws if shorter than `MIN_PWD_LENGTH` (10) or longer than `MAX_PWD_LENGTH` (72 — the OWASP-documented bcrypt input limit). The length is `password.length`, that is UTF-16 code units, not characters and not bytes: a character outside the Basic Multilingual Plane, such as an emoji, counts as 2, and bcrypt reads at most 72 bytes (L12 of [security.md](../security.md)). Call this at the start of every resolver that accepts a password.
 
 **Parameters:**
 
@@ -304,7 +307,7 @@ Maximum accepted email length in characters, enforced by `checkEmailLen`.
 export const MIN_PWD_LENGTH = 10
 ```
 
-Minimum accepted password length in characters, enforced by `checkPwdLen`.
+Minimum accepted password length in UTF-16 code units (`String.length`), enforced by `checkPwdLen`.
 
 **Returns:** `number` — `10`.
 
@@ -317,7 +320,7 @@ Minimum accepted password length in characters, enforced by `checkPwdLen`.
 export const MAX_PWD_LENGTH = 72
 ```
 
-Maximum accepted password length in characters, enforced by `checkPwdLen`. Set to 72 per the [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#input-limits-of-bcrypt) input limit for bcrypt.
+Maximum accepted password length in UTF-16 code units (`String.length`, not bytes), enforced by `checkPwdLen`. Set to 72 per the [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#input-limits-of-bcrypt) input limit for bcrypt.
 
 **Returns:** `number` — `72`.
 
@@ -340,12 +343,16 @@ Length, in characters, of the random verification hash generated by `emailHash`.
 
 **Signature:**
 ```ts
-export function tryCatchRethrow(e: GraphQLError | Error): never
+export function tryCatchRethrow(e: unknown): void
 ```
 
 The standard error-normalizer called from the `catch` block of every mutation's transaction. First delegates to `throwIfMongoErr(e)`, which inspects `e` for Mongo-specific shapes and — if matched — throws the mapped GraphQL error itself (e.g. `DuplicateKeyError` → 409, messages prefixed `[Validator]` → 400) without returning. If `throwIfMongoErr` does not throw (i.e. `e` isn't a recognized Mongo error):
 - if `e instanceof GraphQLError`, re-throws it via `throwGraphQLError(status, e.message, desc)`, reading `status` from `e.extensions?.http?.status` (default `500`) and `desc` from `e.extensions?.description` (default `''`);
 - otherwise, reports `e` to Sentry via `Sentry.captureException(e)` and throws a generic `throwInternalError()` (500).
+
+`e` is typed `unknown`, and callers pass the caught value as it is: `catch (e: unknown) { tryCatchRethrow(e) }`, with no cast and no `GraphQLError` import. A `catch` can receive any value, and a dependency can reject with `undefined`, `null` or a string. Every such value takes the last branch: it is reported and answered with the generic 500, never with a raw `TypeError` (`Cannot read properties of undefined`). Through 11.0.0 `throwIfMongoErr` read `e.errorResponse` and `e.message` without a check, so such a value raised that `TypeError` out of the `catch` block, skipping Sentry and putting the `TypeError` text in the response. Passing an `Error` or a `GraphQLError` is unchanged.
+
+The type accepts any value, but not every value is answered with the 500. `undefined`, `null`, a string, a number, a bigint, a boolean, a function and an object whose properties can be read (an array, a class instance, a `Date`, an object with no prototype) get it, unless they are a recognized Mongo error or a `GraphQLError`. A value whose property read throws raises that error out of the call, and nothing is reported: a getter on `message`, `errorResponse` or `parent` that throws, a Proxy whose `get` trap throws, a revoked Proxy, a `GraphQLError` whose `extensions` getter throws, or a Proxy whose `getPrototypeOf` trap throws (the `instanceof` check reads it). With `@sentry/node` initialised, a `Symbol` is not answered with the 500 either: `Sentry.captureException` throws a `TypeError` (`Cannot convert a Symbol value to a string`, measured with `@sentry/node` 10.78.0), and that error leaves the call before the 500 is thrown. Without `Sentry.init()` a `Symbol` gets the 500. The package does not guard against these values.
 
 Do not add manual Mongo-error branching around this call — let `tryCatchRethrow` → `throwIfMongoErr` handle that mapping.
 
@@ -353,11 +360,11 @@ Do not add manual Mongo-error branching around this call — let `tryCatchRethro
 
 | Name | Type | Description |
 |---|---|---|
-| e | `GraphQLError \| Error` | The error caught in the resolver's `catch` block |
+| e | `unknown` | The value caught in the resolver's `catch` block: normally a Mongo error, a `GraphQLError` or an `Error`. The type accepts any value. One that is neither a recognized Mongo error nor a `GraphQLError` gets the generic 500, except a value whose property read throws, which raises its own error, and, with `@sentry/node` initialised, a `Symbol` (see above) |
 
-**Returns:** never returns normally — always throws.
+**Returns:** never returns normally — always throws. The declared return type is `void`, not `never`: TypeScript infers `void` for this function declaration (see `dist/lib/tryCatchRethrow.d.mts`), so it does not narrow control flow, and code after the call is still type-checked as reachable.
 
-**Throws:** always throws: a mapped Mongo error (via `throwIfMongoErr`), a re-thrown `GraphQLError` (via `throwGraphQLError`), or a generic `throwInternalError()` for anything else.
+**Throws:** always throws: a mapped Mongo error (via `throwIfMongoErr`), a re-thrown `GraphQLError` (via `throwGraphQLError`), or a generic `throwInternalError()` for any other value, apart from the values listed above that raise their own error.
 
 **Notes:** Non-`GraphQLError`/non-Mongo errors are sent to Sentry (`Sentry.captureException`) before the generic 500 is thrown — so unexpected exceptions are still observable even though the client only sees a generic message.
 
@@ -373,7 +380,9 @@ export function throwIfNotValidEnumValue<T extends Record<string, string | numbe
 ): void
 ```
 
-Guards a resolver input against an enum object, throwing a "wrong user input" GraphQL error if `value` is not one of `enumObj`'s member values. Checks membership with `Object.values(enumObj).includes(value)`.
+Guards a resolver input against an enum object, throwing a "wrong user input" GraphQL error if `value` is not one of `enumObj`'s member values. Checks membership against `Object.values(enumObj)` after leaving out the reverse-mapping entries that TypeScript adds to a numeric enum.
+
+A numeric enum compiles to an object that also maps each number back to its member name: `enum Status { active, blocked }` is `{ active: 0, blocked: 1, 0: 'active', 1: 'blocked' }`. Those names are not values of the enum, so they are rejected: `throwIfNotValidEnumValue(Status, 'blocked')` throws, while `throwIfNotValidEnumValue(Status, 1)` passes. Through 11.0.0 the member names passed, so a string such as `'blocked'` reached the code that expected `0` or `1`. A string member of a string or heterogeneous enum is still a value (`enum Color { red = 'red' }` accepts `'red'`), and so is a negative number. Values are compared as they are, with the equality of `Array.prototype.includes` (SameValueZero): the string `'1'` does not match the number `1`, and a `NaN` member still matches `NaN`.
 
 **Parameters:**
 
@@ -384,7 +393,48 @@ Guards a resolver input against an enum object, throwing a "wrong user input" Gr
 
 **Returns:** `void`.
 
-**Throws:** `throwErrorWrongUserInput('Wrong enum value')` (400-class GraphQL error) — when `value` is not found among `Object.values(enumObj)`.
+**Throws:** `throwErrorWrongUserInput('Wrong enum value')` (400-class GraphQL error) — when `value` is not one of the enum's values (`Object.values(enumObj)` without the reverse-mapping entries of a numeric enum).
+
+## `escapeHtml`
+
+**Import:** `import { escapeHtml } from '@axiumine/koa-utils/lib/escapeHtml'`
+
+**Signature:**
+```ts
+export function escapeHtml(value: string | number): string
+```
+
+Encodes a value so that it is inert in HTML text and inside a **quoted** attribute value. It is the encoder the package applies to every value it puts in the HTML part of its own mails (`SocketLabsLib`, see [Email](./email.md)); this export hands the same function to your code. Use it instead of `StringLib.cleanHtml` (which only strips complete `<...>` spans and is not an XSS defence, see [Lib — Utility Classes](./lib-utilities.md#stringlib)) and around the two arguments of `StringLib.makeLink`.
+
+| Character | Becomes |
+|---|---|
+| `&` | `&amp;` |
+| `<` | `&lt;` |
+| `>` | `&gt;` |
+| `"` | `&quot;` |
+| `'` | `&#39;` |
+
+Every other character, non-ASCII included, is left as it is, so the output is meant for a page or a mail sent as UTF-8. `&` is encoded first, so an entity that is already in the input is encoded too: `escapeHtml('&lt;')` is `&amp;lt;`, and shows as typed (the four characters `&lt;`). A number gives its `String()` text (`1e21` gives `1e+21`). Any other value is converted with `String(value)` first, as the string concatenation it replaced did (a JavaScript caller passing an `Error` gets its `Error: ...` text, encoded), so the TypeScript type is the contract and a value whose `toString` throws makes the call throw.
+
+```ts
+import { escapeHtml } from '@axiumine/koa-utils/lib/escapeHtml'
+
+const html = `<p title="${escapeHtml(title)}">Hello ${escapeHtml(name)}</p>`
+```
+
+**What it is not for.** The contract is HTML text and a quoted attribute value, in both quote styles, and nothing more:
+
+- **A URL.** A `javascript:` or `data:` scheme passes through unchanged. Allow only `http:` and `https:` (parse the value, do not test a string prefix), and only then encode the whole URL as an attribute value: `<a href="${escapeHtml(url)}">`.
+- **An unquoted attribute value.** The encoder leaves spaces alone, so `<input value=${escapeHtml(x)}>` can still gain an attribute. Always quote.
+- **The inside of `<script>`, `<style>` or an inline event handler (`onclick="..."`).** Those contexts need their own encoding (a JSON string for a script, for example); HTML entities are decoded before a handler runs.
+
+**Parameters:**
+
+| Name | Type | Description |
+|---|---|---|
+| value | `string \| number` | The text (or number) to encode |
+
+**Returns:** `string` — the encoded text.
 
 ## `sleepMs`
 

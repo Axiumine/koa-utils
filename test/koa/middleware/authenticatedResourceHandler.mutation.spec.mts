@@ -1,7 +1,8 @@
 /**
  * Mutation-testing guards for koa/middleware/authenticatedResourceHandler/index.mts
  *
- * Pin: `dotenv.config()` at import, Redis lookup key = REDIS_KEY prefix + the bearer `access:<uuid>`.
+ * Pin: `dotenv.config()` at import, Redis lookup key = REDIS_KEY prefix + the bearer `access:<uuid>`, mark key =
+ * REDIS_KEY prefix + `stamp:<id of the hash>`.
  */
 import { authenticatedResourceHandler } from '../../../dist/koa/middleware/authenticatedResourceHandler/index.mjs'
 import { expect } from 'chai'
@@ -38,6 +39,7 @@ describe('authenticatedResourceHandler — mutation guards', () => {
 	it('reads the session under REDIS_KEY prefix + the exact access key', async () => {
 		process.env['REDIS_KEY'] = 'pfx:'
 		const hGetAll = sinon.stub(RedisMod.redisClient, 'hGetAll').resolves({ id: '507f1f77bcf86cd799439011' })
+		sinon.stub(RedisMod.redisClient, 'get').resolves(null)
 		const ctx = {
 			request: { header: { authorization: `Bearer access:${VALID_UUID}` } },
 			state: {}

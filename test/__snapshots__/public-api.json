@@ -38,6 +38,7 @@
 	],
 	"./files/IGlbContainer": [],
 	"./files/IGlbSanitiseResult": [],
+	"./files/IReEncodeLimits": [],
 	"./files/IUploadTemp": [],
 	"./files/VirusScanError": [
 		"VirusScanError"
@@ -125,8 +126,14 @@
 	"./graphQL/models/MongoDB/log/LogStatsGraphql": [
 		"LogStatsGraphql"
 	],
+	"./graphQL/models/MongoDB/log/LogStatsGraphqlObjectId": [
+		"LogStatsGraphqlObjectId"
+	],
 	"./graphQL/models/MongoDB/log/LogThrow": [
 		"LogThrow"
+	],
+	"./graphQL/models/MongoDB/log/LogThrowObjectId": [
+		"LogThrowObjectId"
 	],
 	"./graphQL/schema/GraphQLInput/GraphQLInputLogin": [
 		"GraphQLInputLogin"
@@ -647,8 +654,17 @@
 	"./lib/Redis/buildPrefixedRedisKey": [
 		"buildPrefixedRedisKey"
 	],
+	"./lib/Redis/ensureUserStamp": [
+		"ensureUserStamp"
+	],
 	"./lib/Redis/fromRedisBooleanValue": [
 		"fromRedisBooleanValue"
+	],
+	"./lib/Redis/readUserStamp": [
+		"readUserStamp"
+	],
+	"./lib/Redis/revokeUserSessions": [
+		"revokeUserSessions"
 	],
 	"./lib/Redis/toRedisBooleanValue": [
 		"toRedisBooleanValue"
@@ -672,9 +688,15 @@
 	"./lib/access/createVerifyEmailFlow": [
 		"createVerifyEmailFlow"
 	],
+	"./lib/access/isStampCurrent": [
+		"isStampCurrent"
+	],
 	"./lib/access/resetPwdMailer": [
 		"createResetPwdMailer",
 		"socketLabsResetPwdMailer"
+	],
+	"./lib/access/tokenDigest": [
+		"tokenDigest"
 	],
 	"./lib/access/verifyEmailMailer": [
 		"defaultVerifyEmailMailer",
@@ -686,6 +708,9 @@
 	],
 	"./lib/checkPwdLen": [
 		"checkPwdLen"
+	],
+	"./lib/db/ensurePendingRegistrationTtl": [
+		"ensurePendingRegistrationTtl"
 	],
 	"./lib/db/log/hitStat": [
 		"hitStat"
@@ -700,7 +725,9 @@
 		"logThrow"
 	],
 	"./lib/db/login/ILoginSet": [],
+	"./lib/db/login/ILoginSetPaths": [],
 	"./lib/db/login/ILoginUnset": [],
+	"./lib/db/login/ILoginUnsetPaths": [],
 	"./lib/db/registerNewUser": [
 		"registerNewUser"
 	],
@@ -712,6 +739,9 @@
 	],
 	"./lib/encryptPassword": [
 		"encryptPassword"
+	],
+	"./lib/escapeHtml": [
+		"escapeHtml"
 	],
 	"./lib/hash": [
 		"compareHashAsync"

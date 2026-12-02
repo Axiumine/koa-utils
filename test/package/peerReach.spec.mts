@@ -42,7 +42,13 @@ const PEER_SCOPE: Record<string, RegExp> = {
 	mongoose:
 		/^\.\/(dataSources\/MongoDB|graphQL\/(models|schema\/mutations)\/|koa\/(middleware|router)\/|lib\/(OBJECTID_0_OBJ|access\/|db\/))/,
 	// PDF re-encode: WASM lib, loaded at 1st re-encode only
-	mupdf: /^$/
+	mupdf: /^$/,
+	// Redis data source, the 5 session mutations, Koa session guards, the 3 stamp helpers. Subpath outside never load it at import.
+	// updatePassword + createResetPwdFlow reach it lazy (call-time import of lib/Redis/revokeUserSessions) → never runtime
+	redis:
+		/^\.\/(dataSources\/Redis|graphQL\/schema\/mutations\/(login4Ever|loginAdmin|loginRememberme|logout|refresh)|koa\/middleware\/|lib\/Redis\/(ensureUserStamp|readUserStamp|revokeUserSessions))/,
+	// MariaDB data source only (retry filter import error classes). 2nd subpath load it at import → real finding, not regen
+	sequelize: /^\.\/dataSources\/MariaDB$/
 }
 
 // subpath → the only peers it may reach (runtime, lazy or types). [] = none. Snapshot regen cannot add one.
@@ -80,7 +86,17 @@ const PEER_BUDGET: Record<string, string[]> = {
 	'./s3/putObject': ['@aws-sdk/client-s3'],
 	'./lib/Constants': [],
 	'./lib/emailHash': [],
+	'./lib/escapeHtml': [],
 	'./lib/tokens': [],
+	// session stamp: isStampCurrent = pure fn, 0 peers at runtime AND in .d.mts. lib/Redis/{ensure,read,revoke}*: redis (the client), and
+	// dotenv + @sentry/node lazy through loadEnv + the Sentry facade like every Redis subpath. Never mongoose: param type is structural
+	'./lib/access/isStampCurrent': [],
+	'./lib/access/tokenDigest': [],
+	// ensurePendingRegistrationTtl: mongoose in `.d.mts` only (types of model + paths), 0 peers at runtime. Model arrives as arg
+	'./lib/db/ensurePendingRegistrationTtl': ['mongoose'],
+	'./lib/Redis/ensureUserStamp': ['redis', 'dotenv', '@sentry/node'],
+	'./lib/Redis/readUserStamp': ['redis', 'dotenv', '@sentry/node'],
+	'./lib/Redis/revokeUserSessions': ['redis', 'dotenv', '@sentry/node'],
 	'./koa/createKoaErrorHandler': [],
 	'./koa/IKoaErrorHandlerContext': [],
 	'./koa/IKoaErrorHandlerOptions': [],
@@ -216,6 +232,8 @@ const PEER_BUDGET: Record<string, string[]> = {
 	'./lib/PostgreSQL/lock/uuidsOf': [],
 	'./lib/checkEmailLen': ['graphql'],
 	'./lib/checkPwdLen': ['graphql'],
+	// files/IReEncodeLimits: options of reEncodeTo* → plain numbers, 0 peers at runtime AND in .d.mts (sharp not named)
+	'./files/IReEncodeLimits': [],
 	// files/*Glb*: the sanitiser reaches exactly the 6 libs it rewrites with. sanitiseGlbFile adds node:fs only, so no fs-extra, no file-type.
 	// Its type files and the container check: 0 peers at runtime AND in .d.mts (container check = plain DataView reads)
 	'./files/GLB_POLICY_DEFAULTS': [],
@@ -234,7 +252,7 @@ const PEER_BUDGET: Record<string, string[]> = {
 // Same specifier set as ts.preProcessFile on every dist file (cross-checked by hand, 0 diff)
 const FROM = /^\s*(?:import|export)\b[^'"`;]*?\bfrom\s*['"]([^'"]+)['"]|^\s*import\s*['"]([^'"]+)['"]/gm
 const CALL = /\bimport\(\s*['"]([^'"]+)['"]\s*\)/g
-// worker script, `new URL('./x.mjs', import.meta.url)`: runs on call → followed like a relative import. Gap before
+// worker script, `new URL('./x.mjs', import.meta.url)`: thread start at each call, never at import → counted lazy, like import('./x.mjs'). Gap before
 // literal + `)` after it: Stryker wrap literal in mutation dry run → walk must still see script
 const WORKER = /\bnew URL\([^;]*?['"](\.[^'"]+\.mjs)['"]\)?,\s*import\.meta\.url/g
 
@@ -253,7 +271,10 @@ const isName = (name: string | undefined): name is string => name !== undefined
 
 // 1 dist file → bare pkgs, lazy pkgs, relative files to follow. types=true → .d.mts graph, import('x') type refs count
 // as static. types=false → import('x') in .mjs = lazy (loaded on call, not at import)
-const scan = (file: string, types: boolean): { bare: string[]; lazy: string[]; rel: string[] } => {
+// lazyRel: relative targets of import('./x.mjs') calls in .mjs, and worker scripts (WORKER). Walk follow them with the lazy flag set, so a peer that
+// only that file reach land in `lazy`, never `bare`. Without it updatePassword → defaultRevokeSessions → revokeUserSessions → redis
+// stay invisible and the lazy rule (no redis at import) is unguarded. Types graph: calls already static above, lazyRel empty
+const scan = (file: string, types: boolean): { bare: string[]; lazy: string[]; rel: string[]; lazyRel: string[] } => {
 	assert.ok(existsSync(file), `dist file missing: ${file}`)
 	const text = readFileSync(file, 'utf8')
 	const calls = specsOf(CALL, text)
@@ -261,29 +282,34 @@ const scan = (file: string, types: boolean): { bare: string[]; lazy: string[]; r
 	return {
 		bare: specs.map(pkgOf).filter(isName),
 		lazy: (types ? [] : calls).map(pkgOf).filter(isName),
-		rel: [...specs, ...(types ? [] : specsOf(WORKER, text))]
-			.filter((s) => s.startsWith('.'))
-			.map((s) => resolve(dirname(file), types ? s.replace(/\.mjs$/, '.d.mts') : s))
+		rel: specs.filter((s) => s.startsWith('.')).map((s) => resolve(dirname(file), types ? s.replace(/\.mjs$/, '.d.mts') : s)),
+		// worker script → loaded in thread at each call, never at import → lazy, like import('./x.mjs')
+		lazyRel: (types ? [] : [...calls, ...specsOf(WORKER, text)]).filter((s) => s.startsWith('.')).map((s) => resolve(dirname(file), s))
 	}
 }
 
-// BFS over relative imports from 1 dist entry
+// BFS over relative imports from 1 dist entry. Queue entry carry a lazy flag: set once the path crossed an import('./x.mjs') or a worker script,
+// then every bare package found below is lazy. `seen` keyed by file AND flag: same file reached both ways is walked twice
 const walk = (entry: string, types: boolean): IReach => {
 	const reach: IReach = { bare: new Set(), lazy: new Set() }
 	const seen = new Set<string>()
-	const todo = [resolve(ROOT, entry)]
-	for (let file = todo.pop(); file !== undefined; file = todo.pop()) {
-		if (seen.has(file)) continue
-		seen.add(file)
-		const found = scan(file, types)
-		found.bare.forEach((name) => reach.bare.add(name))
+	const todo = [{ file: resolve(ROOT, entry), lazy: false }]
+	for (let item = todo.pop(); item !== undefined; item = todo.pop()) {
+		const id = `${item.lazy ? 'lazy' : 'static'}:${item.file}`
+		if (seen.has(id)) continue
+		seen.add(id)
+		const found = scan(item.file, types)
+		found.bare.forEach((name) => (item.lazy ? reach.lazy : reach.bare).add(name))
 		found.lazy.forEach((name) => reach.lazy.add(name))
-		todo.push(...found.rel)
+		todo.push(
+			...found.rel.map((file) => ({ file, lazy: item.lazy })),
+			...found.lazyRel.map((file) => ({ file, lazy: true }))
+		)
 	}
 	return reach
 }
 
-// per peer: subpaths loading it at import (runtime), via import() on call (lazy), only in .d.mts (typesOnly)
+// per peer: subpaths loading it at import (runtime), via import() on call or a worker script that imports it (lazy), only in .d.mts (typesOnly)
 const collect = (): { byPeer: TPeerReach; undeclared: string[] } => {
 	const byPeer: TPeerReach = Object.fromEntries(peers.map((p) => [p, { runtime: [], lazy: [], typesOnly: [] }]))
 	const undeclared = new Set<string>()
@@ -351,6 +377,15 @@ describe('package/peerReach', () => {
 				[],
 				`${key} reaches a peer outside its budget [${allowed.join(', ')}]`
 			)
+		}
+	})
+
+	// the lazy rule: no redis at import for the reset subpaths. The walk follows import('./x.mjs') with the lazy flag, so the
+	// call-time load of lib/Redis/revokeUserSessions shows as lazy. Asserted by name: a snapshot regen cannot move it
+	it('updatePassword and createResetPwdFlow reach redis only lazily, through the default revoke adapter', () => {
+		for (const key of ['./graphQL/schema/mutations/updatePassword', './lib/access/createResetPwdFlow']) {
+			assert.ok(byPeer['redis']?.lazy.includes(key), `${key} must reach redis through import() at call time`)
+			assert.ok(!byPeer['redis']?.runtime.includes(key), `${key} must not load redis at import`)
 		}
 	})
 

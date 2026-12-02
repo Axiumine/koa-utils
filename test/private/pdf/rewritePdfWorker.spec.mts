@@ -18,9 +18,10 @@ describe('rewritePdfWorker', () => {
 
 	it('posts the PDF of its data, written again, to the parent', async () => {
 		const posted: Uint8Array[] = []
+		const { strip, linkSchemes } = resolvePdfOptions({})
 		Object.assign(threads, {
 			parentPort: { postMessage: (value: Uint8Array) => posted.push(value) },
-			workerData: { bytes: saveCopy(newPlainPdf()), strip: resolvePdfOptions({}).strip }
+			workerData: { bytes: saveCopy(newPlainPdf()), strip, linkSchemes }
 		})
 		syncBuiltinESMExports()
 

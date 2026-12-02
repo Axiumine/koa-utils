@@ -3,6 +3,7 @@ import { StringLib } from '@lib/StringLib.mjs'
 
 import { EMAIL_CHECK_LINK } from './Constants.mjs'
 import deleteUserByEmail, { TDeleteUserByEmail } from './db/deleteUserByEmail.mjs'
+import { notify } from './notify.mjs'
 
 /**
  * A verification link older than 3 days disposes of the pending account.
@@ -11,7 +12,10 @@ import deleteUserByEmail, { TDeleteUserByEmail } from './db/deleteUserByEmail.mj
  * *policy* is the caller's: hard delete, tombstone flag or nothing. See `createAbandonUser`. The guard throws
  * either way — what happens to the row never changes whether the link is honoured.
  *
- * The mail goes through an injected mailer, which also carries the debounce on the default binding.
+ * The mail goes through an injected mailer, which also carries the debounce on the default binding. It is
+ * detached (`notify`) and the disposal is awaited, so the response time does not depend on the mail provider.
+ * The writer is told why (`'expired'`): the default ones then delete only a row that is still expired when the
+ * write runs, not one re-armed or activated since this guard read it.
  */
 export const createHandleIfMoreThan3DaysPassed = (deleteUserByEmailFn: TDeleteUserByEmail, mailer: IVerifyEmailMailer) =>
 	async function handleIfMoreThan3DaysPassed(
@@ -30,9 +34,9 @@ export const createHandleIfMoreThan3DaysPassed = (deleteUserByEmailFn: TDeleteUs
 
 		if (ts3DayAgo > tsReq) {
 			// dateLastReq too old then 3 days
-			await mailer.hashReqTooOld(uEmail)
+			notify(() => mailer.hashReqTooOld(uEmail))
 
-			await deleteUserByEmailFn(uEmail)
+			await deleteUserByEmailFn(uEmail, 'expired')
 
 			throw new Error(EMAIL_CHECK_LINK)
 		}

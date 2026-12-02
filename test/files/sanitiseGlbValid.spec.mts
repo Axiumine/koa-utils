@@ -3,7 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 
 import type { IGlbAccepted, IGlbSanitiseResult } from '../../dist/files/IGlbSanitiseResult.mjs'
-import { sanitiseGlb } from '../../dist/files/sanitiseGlb.mjs'
+import { sanitiseGlb } from '../helpers/sanitiseInProcess.mjs'
 import { buildGlb, makeImage, packGlb, splitGlb } from '../helpers/glbFixtures.mjs'
 
 const acceptedOf = (result: IGlbSanitiseResult): IGlbAccepted => {
@@ -60,31 +60,7 @@ describe('files/sanitiseGlb: valid models', function () {
 			})
 		})
 
-		it('does not change the input', async () => {
-			const input = await buildGlb({ extras: true, textures: [{ format: 'png' }] })
-			const copy = new Uint8Array(input)
-			await sanitiseGlb(input)
-			expect(Buffer.from(input).equals(Buffer.from(copy))).to.equal(true)
-		})
-
-		it('takes a Buffer, and a view into a bigger buffer (offset and length of the view are honoured)', async () => {
-			const input = await buildGlb({ triangles: 5 })
-			expect((await sanitiseGlb(Buffer.from(input))).accepted).to.equal(true)
-			const padded = new Uint8Array(input.length + 100)
-			padded.set(input, 50)
-			expect((await sanitiseGlb(padded.subarray(50, 50 + input.length))).accepted).to.equal(true)
-		})
-
-		it('works on a private copy: the caller may change its array right after the call', async () => {
-			const input = await buildGlb({ triangles: 5, extras: true })
-			const copy = new Uint8Array(input)
-			const pending = sanitiseGlb(input)
-			input.fill(0)
-			const out = acceptedOf(await pending)
-			expect(out.stats.inputBytes).to.equal(copy.length)
-			expect(Buffer.from(out.glb).equals(Buffer.from(acceptedOf(await sanitiseGlb(copy)).glb))).to.equal(true)
-		})
-
+		// input copy + Buffer / view: public fn, real thread → test/files/sanitiseGlb.spec.mts
 		it('a second pass accepts the output of the first; lossless content comes out byte for byte the same', async () => {
 			const lossless = acceptedOf(
 				await sanitiseGlb(await buildGlb({ extras: true, triangles: 40, textures: [{ format: 'png' }] }))
@@ -225,45 +201,7 @@ describe('files/sanitiseGlb: valid models', function () {
 		})
 	})
 
-	describe('misuse throws, a hostile file does not', () => {
-		it('input that is not a Uint8Array is a TypeError', async () => {
-			for (const input of ['glTF', 5, null, undefined, {}, [1, 2, 3], new ArrayBuffer(40)]) {
-				let caught: unknown
-				try {
-					await sanitiseGlb(input as unknown as Uint8Array)
-				} catch (e) {
-					caught = e
-				}
-				expect(caught, String(input)).to.be.instanceOf(TypeError)
-				expect((caught as Error).message).to.equal('sanitiseGlb: input must be a Uint8Array or a Buffer')
-			}
-		})
-
-		it('an invalid option is a TypeError, and a name the sanitiser cannot rewrite a RangeError', async () => {
-			const input = await buildGlb()
-			const run = async (options: object) => {
-				try {
-					await sanitiseGlb(input, options)
-				} catch (e) {
-					return e
-				}
-				return undefined
-			}
-			expect(await run({ maxNodes: 0 })).to.be.instanceOf(TypeError)
-			expect(await run({ nope: 1 })).to.be.instanceOf(TypeError)
-			expect(await run({ allowedExtensions: ['KHR_draco_mesh_compression'] })).to.be.instanceOf(RangeError)
-		})
-
-		it('options are checked before the input, so a bad option fails on any file', async () => {
-			let caught: unknown
-			try {
-				await sanitiseGlb(new Uint8Array(), { maxNodes: -1 })
-			} catch (e) {
-				caught = e
-			}
-			expect(caught).to.be.instanceOf(TypeError)
-		})
-	})
+	// misuse throws (input type, options): public fn → test/files/sanitiseGlb.spec.mts
 
 	describe('the second look at the output', () => {
 		it('OUTPUT_INVALID when the written file does not read back', async () => {

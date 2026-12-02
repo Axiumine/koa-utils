@@ -31,9 +31,9 @@ export interface IGlbStats {
 	textures: number
 	animations: number
 	accessors: number
-	/** Triangles, counted once for every node that instances the mesh. */
+	/** Triangles, counted once for every node that instances the mesh, and once for every mesh that no node instances. */
 	triangles: number
-	/** Vertices, counted once for every node that instances the mesh. */
+	/** Vertices, counted once for every node that instances the mesh, and once for every mesh that no node instances. */
 	vertices: number
 	/** Declared buffer bytes plus the decoded size of the `EXT_meshopt_compression` views. */
 	bufferBytes: number

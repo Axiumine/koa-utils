@@ -39,8 +39,18 @@ export const PDF_MARKERS: Record<string, TPdfCategory[]> = {
 	'SECRET-MODIFIED': ['metadata'],
 	'SECRET-THUMB': ['metadata'],
 	'secret-link.example': ['links'],
+	'SECRET-JS-URI': ['javaScript', 'links'],
 	'SECRET-FIELD': ['forms'],
 	'SECRET-COMMENT': ['annotations']
+}
+
+/** markers of `newUncountedPagePdf` → categories that remove them */
+export const UNCOUNTED_MARKERS: Record<string, TPdfCategory[]> = {
+	'SECRET-UNCOUNTED-MEDIA': ['multimedia'],
+	'SECRET-UNCOUNTED-FIELD': ['forms'],
+	'SECRET-UNCOUNTED-FILE': ['embeddedFiles'],
+	'SECRET-UNCOUNTED-COMMENT': ['annotations'],
+	'uncounted-link.example': ['links']
 }
 
 export const VISIBLE_TEXT = 'Visible text'
@@ -61,6 +71,23 @@ export function newPlainPdf() {
 	const font = doc.addSimpleFont(new mupdf.Font('Helvetica'))
 	const content = `BT /F1 12 Tf 10 100 Td (${VISIBLE_TEXT}) Tj ET`
 	doc.insertPage(-1, doc.addPage([0, 0, 200, 200], 0, { Font: { F1: font } }, content))
+	return doc
+}
+
+/** 2 pages in /Kids, root /Count says 1 → MuPDF never reach page 2 by index. Page 2 annotations carry the markers */
+export function newUncountedPagePdf() {
+	const doc = newPlainPdf()
+	const second = doc.addPage([0, 0, 200, 200], 0, {}, '')
+	doc.insertPage(-1, second)
+	doc.getTrailer().get('Root').get('Pages').put('Count', 1)
+	const annot = (entries: Record<string, unknown>) => doc.addObject({ Type: 'Annot', Rect: RECT, ...entries })
+	second.put('Annots', [
+		annot({ Subtype: '3D', Contents: doc.newString('SECRET-UNCOUNTED-MEDIA') }),
+		annot({ Subtype: 'Widget', FT: 'Tx', T: doc.newString('name'), V: doc.newString('SECRET-UNCOUNTED-FIELD') }),
+		annot({ Subtype: 'FileAttachment', Contents: doc.newString('SECRET-UNCOUNTED-FILE') }),
+		annot({ Subtype: 'Text', Contents: doc.newString('SECRET-UNCOUNTED-COMMENT') }),
+		annot({ Subtype: 'Link', A: { S: 'URI', URI: doc.newString('https://uncounted-link.example/') } })
+	])
 	return doc
 }
 
@@ -118,6 +145,7 @@ export function newLoadedPdf() {
 
 	page.put('Annots', [
 		link({ S: 'URI', URI: text('https://secret-link.example/') }),
+		link({ S: 'URI', URI: text('javascript:SECRET-JS-URI') }),
 		link({ S: 'GoTo', D: goToPage }),
 		link({ S: 'GoToR', F: text('SECRET-REMOTE'), D: [0, 'Fit'] }),
 		link({ S: 'Launch', F: text('SECRET-LAUNCH') }),
@@ -157,5 +185,20 @@ export function newLoadedPdf() {
 	])
 	root.put('Metadata', stream('SECRET-XMP'))
 	doc.getTrailer().put('Info', doc.addObject({ Author: text('SECRET-AUTHOR') }))
+	return doc
+}
+
+/** `dictionaries` direct dicts in 1 array, all point `/Annots` at 1 indirect list: 1 `3D` annot + `entries` links */
+export function newSharedListPdf(dictionaries: number, entries: number) {
+	const doc = newPlainPdf()
+	const media = doc.addObject({ Type: 'Annot', Subtype: '3D', Rect: RECT, Contents: doc.newString('SECRET-SHARED-MEDIA') })
+	const link = doc.addObject({ Type: 'Annot', Subtype: 'Link', Rect: RECT })
+	const list = doc.addObject([media, ...Array.from({ length: entries }, () => link)])
+	doc.getTrailer()
+		.get('Root')
+		.put(
+			'Shared',
+			Array.from({ length: dictionaries }, () => ({ Annots: list }))
+		)
 	return doc
 }

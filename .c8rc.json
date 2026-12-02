@@ -8,9 +8,9 @@
 		"scripts/path-aliases/**/*.mts"
 	],
 	"exclude": [
-		"dist/**/I*.mjs",
+		"dist/**/I[A-Z]*.mjs",
+		"!dist/lib/PostgreSQL/IPostgresErrorCodes.mjs",
 		"dist/**/*.d.mts",
-		"dist/**/types/*.mjs",
 		"dist/**/interfaces/**",
 		"dist/graphQL/schema/context/TCommonHeaders.mjs",
 		"dist/koa/middleware/authenticatedAuthorizationHandler/TCookieRefreshToken.mjs",

@@ -4,6 +4,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import { PassThrough } from 'node:stream'
+import sinon from 'sinon'
 
 import { createS3Client } from '../../dist/s3/createS3Client.mjs'
 import { getObjectToFile } from '../../dist/s3/getObjectToFile.mjs'
@@ -66,6 +68,23 @@ describe('s3 getObjectToFile', () => {
 		await get(100)
 
 		expect(readFileSync(filePath, 'utf8')).to.equal('0123456789')
+	})
+
+	it('the body it destroys keeps a silent error listener, so an error the body emits later does not reach the process', async () => {
+		// stand-in for the SDK body. Pipeline take its own listeners off at the end → bare destroy() leave a later 'error'
+		// emit with no listener = uncaught exception. destroyed alone proves nothing: pipeline destroy it too
+		const body = new PassThrough()
+		body.end('0123456789')
+		const send = sinon.stub(client, 'send').resolves({ Body: body, ContentLength: 10, ContentType: 'text/plain' } as never)
+
+		try {
+			expect(await get(100)).to.deep.equal({ size: 10, contentType: 'text/plain' })
+		} finally {
+			send.restore()
+		}
+
+		expect(body.destroyed).to.equal(true)
+		expect(() => body.emit('error', new Error('late'))).to.not.throw()
 	})
 
 	it('a reported size over the limit stops before the file is touched', async () => {

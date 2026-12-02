@@ -1,11 +1,21 @@
+import { Document } from '@gltf-transform/core'
 import { createGlbIo } from '@private/glb/glbIo.mjs'
 import { emptyStats } from '@private/glb/glbStats.mjs'
 import { rewriteGlb } from '@private/glb/rewriteGlb.mjs'
 import { expect } from 'chai'
 import sharp from 'sharp'
+import sinon from 'sinon'
 
 import { GLB_POLICY_DEFAULTS } from '../../../dist/files/GLB_POLICY_DEFAULTS.mjs'
-import { buildDocument, buildGlb, makeIo, packGlb, patchGlbJson, splitGlb } from '../../helpers/glbFixtures.mjs'
+import {
+	buildDocument,
+	buildGlb,
+	indexedTriangleGlb,
+	makeIo,
+	packGlb,
+	patchGlbJson,
+	splitGlb
+} from '../../helpers/glbFixtures.mjs'
 
 const run = async (glb: Uint8Array, allowed: readonly string[] = GLB_POLICY_DEFAULTS.allowedExtensions) => {
 	const io = await createGlbIo(allowed)
@@ -22,7 +32,14 @@ const written = async (glb: Uint8Array) => {
 const hasKey = (value: unknown, key: string): boolean =>
 	typeof value === 'object' && value !== null && (key in value || Object.values(value).some((child) => hasKey(child, key)))
 
+const REWRITE_FAILED = {
+	glb: null,
+	reasons: [{ code: 'REWRITE_FAILED', message: 'the glTF writer could not write a clean copy of the file' }]
+}
+
 describe('private/glb/rewriteGlb', () => {
+	afterEach(() => sinon.restore())
+
 	it('writes a new GLB of the same model', async () => {
 		const out = await written(await buildGlb({ triangles: 12 }))
 		const { json } = splitGlb(out)
@@ -112,6 +129,12 @@ describe('private/glb/rewriteGlb', () => {
 		expect(json['extensionsUsed'] ?? []).to.not.include('EXT_meshopt_compression')
 	})
 
+	it('a model that uses another extension but not meshopt keeps that extension optional', async () => {
+		const { json } = splitGlb(await written(await buildGlb({ clearcoat: true })))
+		expect(json['extensionsUsed']).to.deep.equal(['KHR_materials_clearcoat'])
+		expect(json['extensionsRequired']).to.equal(undefined)
+	})
+
 	it('an optional meshopt extension becomes required in the output', async () => {
 		const input = patchGlbJson(await buildGlb({ compress: true, triangles: 300 }), (json) => {
 			json['extensionsRequired'] = []
@@ -165,6 +188,52 @@ describe('private/glb/rewriteGlb', () => {
 		const { result } = await run(broken)
 		expect(result.glb).to.equal(null)
 		expect(result.reasons.map((reason) => reason.code)).to.deep.equal(['IMAGE_DECODE_FAILED'])
+	})
+
+	describe('SECURITY: a failure in the write phase is a reason, never a throw', () => {
+		it('REWRITE_FAILED: meshopt declared and a TRIANGLES index count of 4 (the encoder asserts on count % 3)', async () => {
+			for (const count of [4, 7]) {
+				const { result } = await run(indexedTriangleGlb(count, true))
+				expect(result, String(count)).to.deep.equal(REWRITE_FAILED)
+			}
+		})
+
+		it('the same file without meshopt, and meshopt with 3 or 6 indices, are written', async () => {
+			for (const [count, meshopt] of [
+				[4, false],
+				[3, true],
+				[6, true]
+			] as const) {
+				const { result } = await run(indexedTriangleGlb(count, meshopt))
+				expect(result.glb, `${count} ${meshopt}`).to.be.instanceOf(Uint8Array)
+			}
+		})
+
+		it('REWRITE_FAILED when the writer throws, whatever it says', async () => {
+			const io = await createGlbIo(GLB_POLICY_DEFAULTS.allowedExtensions)
+			sinon.stub(io, 'writeBinary').rejects(new Error('disk on fire'))
+			const glb = await buildGlb()
+			const result = await rewriteGlb(io, glb, GLB_POLICY_DEFAULTS, emptyStats(glb.length))
+			expect(result).to.deep.equal(REWRITE_FAILED)
+			expect(JSON.stringify(result)).to.not.include('disk on fire')
+		})
+
+		it('REWRITE_FAILED when a step before the write throws: prune', async () => {
+			sinon.stub(Document.prototype, 'transform').rejects(new RangeError('boom'))
+			const { result } = await run(await buildGlb())
+			expect(result).to.deep.equal(REWRITE_FAILED)
+		})
+	})
+
+	it('drops asset.extras and keeps asset.copyright', async () => {
+		const input = patchGlbJson(await buildGlb(), (json) => {
+			json['asset'].extras = { leak: 'payload' }
+			json['asset'].copyright = 'Jane Doe 2026'
+		})
+		const { asset } = splitGlb(await written(input)).json
+		expect(asset).to.not.have.property('extras')
+		expect(asset.copyright).to.equal('Jane Doe 2026')
+		expect(asset.version).to.equal('2.0')
 	})
 
 	it('never throws on a file the reader cannot parse at all', async () => {

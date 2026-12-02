@@ -44,8 +44,41 @@ describe('private/glb/resolveGlbPolicy', () => {
 		expect(JSON.stringify(GLB_POLICY_DEFAULTS)).to.equal(before)
 	})
 
-	it('knows 17 limits', () => {
-		expect(LIMIT_KEYS).to.have.length(17)
+	it('knows 21 limits', () => {
+		expect(LIMIT_KEYS).to.have.length(21)
+	})
+
+	// 2 caps added for the Node 24 thread abort: known key, positive integer, caller can move them
+	it('maxJsonObjects and maxScenes are known limits: taken as given, refused when not a positive integer', () => {
+		expect(LIMIT_KEYS).to.include.members(['maxJsonObjects', 'maxScenes'])
+		const policy = resolveGlbPolicy({ maxJsonObjects: 5, maxScenes: 2 })
+		expect([policy.maxJsonObjects, policy.maxScenes]).to.deep.equal([5, 2])
+		for (const name of ['maxJsonObjects', 'maxScenes']) {
+			for (const value of [0, -1, 1.5, '3', null, Number.MAX_SAFE_INTEGER + 1]) {
+				expect((bad({ [name]: value }) as Error).message, `${name} ${String(value)}`).to.equal(
+					`sanitiseGlb: option ${name} must be a positive integer`
+				)
+			}
+		}
+	})
+
+	// not given → twice maxBytes, both directions. Given → own value, also below maxBytes
+	it('maxOutputBytes is twice maxBytes unless given', () => {
+		expect(resolveGlbPolicy({}).maxOutputBytes).to.equal(64 * 1024 * 1024)
+		for (const size of [7, 2 ** 40]) {
+			expect(resolveGlbPolicy({ maxBytes: size }).maxOutputBytes).to.equal(2 * size)
+		}
+		expect(resolveGlbPolicy({ maxBytes: 8, maxOutputBytes: 5 }).maxOutputBytes).to.equal(5)
+	})
+
+	// 2 * MAX_SAFE_INTEGER not safe → default would fail assertLimits for a value caller never set
+	it('the derived maxOutputBytes stays a safe integer, so a huge maxBytes is not refused for it', () => {
+		const policy = resolveGlbPolicy({ maxBytes: Number.MAX_SAFE_INTEGER })
+		expect(policy.maxOutputBytes).to.equal(Number.MAX_SAFE_INTEGER)
+	})
+
+	it('a maxOutputBytes that is not a positive integer is a TypeError that names it', () => {
+		expect((bad({ maxOutputBytes: 0 }) as Error).message).to.equal('sanitiseGlb: option maxOutputBytes must be a positive integer')
 	})
 
 	// not given → follows other limit, both directions

@@ -9,11 +9,18 @@ declare module 'gltf-validator' {
 	}
 
 	interface IValidatorReport {
-		issues: { numErrors: number; messages: IValidatorMessage[] }
+		issues: {
+			numErrors: number
+			messages: IValidatorMessage[]
+			/** `true` when the validator stopped at `maxIssues`: later issues, errors included, were never collected. */
+			truncated: boolean
+		}
 	}
 
 	interface IValidatorOptions {
 		maxIssues?: number
+		/** Issue codes the validator leaves out of the report; an ignored message does not count against `maxIssues`. */
+		ignoredIssues?: readonly string[]
 	}
 
 	const validator: {

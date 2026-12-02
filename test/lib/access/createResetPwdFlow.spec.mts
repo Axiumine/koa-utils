@@ -11,13 +11,19 @@
  */
 import { createResetPwdFlow } from '../../../dist/lib/access/createResetPwdFlow.mjs'
 import type { TAccessModel } from '@lib/access/accessPaths.mjs'
+import { tokenDigest } from '@lib/access/tokenDigest.mjs'
+import { redisClient } from '@dataSources/Redis.mjs'
 import { SocketLabsLib } from '@email/SocketLabsLib.mjs'
 import { expect } from 'chai'
 import mongoose, { Types } from 'mongoose'
 import sinon from 'sinon'
 
+import { useRedisKey } from '../../helpers/redisKeyEnv.mjs'
+import { STORED_A, TOKEN_A } from '../../helpers/tokenFixtures.mjs'
+
 const EMAIL = 'user@example.com'
-const HASH = 'the-stored-reset-hash'
+// HASH = raw token from mail. STORED_A = row value (digest).
+const HASH = TOKEN_A
 const PASSWORD = 'aStrongPassword1!'
 
 /** Layout with no field in common with UserBase + a required-members reset subdocument. */
@@ -75,16 +81,21 @@ function makeDoc(resetDateReq?: Date) {
 	return {
 		_id: new Types.ObjectId(),
 		profile: { fullName: 'Test User' },
-		resetPwd: typeof resetDateReq === 'undefined' ? undefined : { resetDateReq, resetHash: HASH }
+		resetPwd: typeof resetDateReq === 'undefined' ? undefined : { resetDateReq, resetHash: STORED_A }
 	}
 }
 
 describe('createResetPwdFlow', () => {
+	useRedisKey()
 	let sendEmailReset: sinon.SinonStub
 	let sendResetPwdConfirmation: sinon.SinonStub
 
+	let setEx: sinon.SinonStub
+
 	beforeEach(() => {
 		sinon.stub(mongoose, 'startSession').resolves(makeSession() as never)
+		// flow without `revokeSessions` use the package default → SETEX on the shared client, stubbed: no live Redis
+		setEx = sinon.stub(redisClient, 'setEx').resolves('OK')
 		sendEmailReset = sinon.stub(SocketLabsLib.prototype, 'sendEmailReset').resolves()
 		sendResetPwdConfirmation = sinon.stub(SocketLabsLib.prototype, 'sendResetPwdConfirmation').resolves()
 	})
@@ -132,6 +143,10 @@ describe('createResetPwdFlow', () => {
 			const [, update] = model.updateOne.firstCall.args
 			expect(Object.keys(update.$set)).to.deep.equal(['resetPwd.resetDateReq', 'resetPwd.resetHash'])
 			expect(update.$set['resetPwd.resetHash']).to.be.a('string')
+			// SECURITY: row hold digest of the token, mail carry the raw token, never the stored value
+			const mailed = sendEmailReset.firstCall.args[1] as string
+			expect(update.$set['resetPwd.resetHash']).to.equal(tokenDigest(mailed))
+			expect(update.$set['resetPwd.resetHash']).to.not.equal(mailed)
 
 			// name reach the email from the custom path
 			expect(sendEmailReset.calledOnce).to.equal(true)
@@ -175,6 +190,36 @@ describe('createResetPwdFlow', () => {
 			expect(model.updateOne.called).to.equal(false)
 			expect(sendEmailReset.called).to.equal(false)
 		})
+
+		describe('SECURITY: resetPwd never revokes (anonymous call, only an email: must not log a victim out)', () => {
+			// request that mint link + mail → path where a revoke would sit ran, still no SETEX / no caller fn call
+			async function mintsWithoutRevoke(extra: { revokeSessions?: sinon.SinonStub | false }) {
+				const model = makeModel(makeDoc())
+				const flow = createResetPwdFlow({ model, paths: PATHS, ...extra })
+
+				expect(await flow.resetPwd.resolve(null, { email: EMAIL })).to.equal(true)
+
+				expect(model.updateOne.calledOnce, 'link minted').to.equal(true)
+				expect(sendEmailReset.calledOnce, 'link mailed').to.equal(true)
+				expect(setEx.called, 'no revoke mark written').to.equal(false)
+			}
+
+			it('revokeSessions omitted (package default): no SETEX', async () => {
+				await mintsWithoutRevoke({})
+			})
+
+			it('revokeSessions false: no SETEX', async () => {
+				await mintsWithoutRevoke({ revokeSessions: false })
+			})
+
+			it('revokeSessions a function of the caller: never called by resetPwd', async () => {
+				const mine = sinon.stub().resolves()
+
+				await mintsWithoutRevoke({ revokeSessions: mine })
+
+				expect(mine.called, 'caller fn untouched').to.equal(false)
+			})
+		})
 	})
 
 	describe('updatePassword', () => {
@@ -188,7 +233,9 @@ describe('createResetPwdFlow', () => {
 
 			const [pwdFilter, pwdUpdate] = model.updateOne.firstCall.args
 			expect(Object.keys(pwdFilter)).to.deep.equal(['_id'])
-			expect(Object.keys(pwdUpdate.$set)).to.deep.equal(['pwd'])
+			// PATHS name no `valid` → plain spread keep the UserBase default: hazard the JSDoc + lib-access.md warn about
+			expect(Object.keys(pwdUpdate.$set)).to.deep.equal(['pwd', 'account.email.valid'])
+			expect(pwdUpdate.$set['account.email.valid']).to.equal(true)
 			expect(pwdUpdate.$set.pwd).to.not.equal(PASSWORD) // bcrypt hash, never the plaintext
 
 			// cleanup unset the container, NOT the 2 leaves it read: unset a member of a
@@ -198,6 +245,84 @@ describe('createResetPwdFlow', () => {
 			expect(clearUpdate).to.deep.equal({ $unset: { resetPwd: '' } })
 
 			expect(sendResetPwdConfirmation.calledOnceWithExactly(EMAIL, 'Test User')).to.equal(true)
+		})
+
+		it('a layout with its own valid path gets that path set to true, and only that one, in the password write', async () => {
+			const model = makeModel(makeDoc(new Date()))
+			const flow = createResetPwdFlow({ model, paths: { ...PATHS, valid: 'state.verified' } })
+
+			await flow.updatePassword.resolve(null, { email: EMAIL, hash: HASH, password: PASSWORD })
+
+			const pwdUpdate = model.updateOne.firstCall.args[1]
+			expect(Object.keys(pwdUpdate.$set)).to.deep.equal(['pwd', 'state.verified'])
+			expect(pwdUpdate.$set['state.verified']).to.equal(true)
+		})
+
+		it('valid: undefined writes only the password: the flow of a layout with no verified flag', async () => {
+			const model = makeModel(makeDoc(new Date()))
+			const flow = createResetPwdFlow({ model, paths: { ...PATHS, valid: undefined } })
+
+			const ret = await flow.updatePassword.resolve(null, { email: EMAIL, hash: HASH, password: PASSWORD })
+
+			expect(ret).to.equal(true)
+			expect(Object.keys(model.updateOne.firstCall.args[1].$set)).to.deep.equal(['pwd'])
+			// the cleanup is untouched by the new path
+			expect(model.updateOne.secondCall.args[1]).to.deep.equal({ $unset: { resetPwd: '' } })
+		})
+
+		it('SECURITY: revokeSessions of the flow reaches the mutation: called with the account _id, REV0 after the cleanup, REV1 before the mail', async () => {
+			const doc = makeDoc(new Date())
+			const model = makeModel(doc)
+			const events: string[] = []
+			model.updateOne.callsFake(() => {
+				events.push('write')
+				return { session: () => ({ exec: () => Promise.resolve({ modifiedCount: 1 }) }) }
+			})
+			const mine = sinon.stub().callsFake(async () => void events.push('revoke'))
+			sendResetPwdConfirmation.callsFake(async () => void events.push('mail'))
+			const flow = createResetPwdFlow({ model, paths: PATHS, revokeSessions: mine })
+
+			await flow.updatePassword.resolve(null, { email: EMAIL, hash: HASH, password: PASSWORD })
+
+			expect(events).to.deep.equal(['write', 'write', 'revoke', 'revoke', 'mail'])
+			expect(mine.firstCall.args).to.deep.equal([doc._id])
+			expect(setEx.called, 'a custom function replaces the default').to.equal(false)
+		})
+
+		it('SECURITY: revokeSessions false means none: nothing runs, the reset still completes', async () => {
+			const flow = createResetPwdFlow({ model: makeModel(makeDoc(new Date())), paths: PATHS, revokeSessions: false })
+
+			expect(await flow.updatePassword.resolve(null, { email: EMAIL, hash: HASH, password: PASSWORD })).to.equal(true)
+
+			expect(setEx.called).to.equal(false)
+		})
+
+		it('SECURITY: revokeSessions omitted uses the package default: two SETEX of a revoke mark for the account', async () => {
+			const doc = makeDoc(new Date())
+			const flow = createResetPwdFlow({ model: makeModel(doc), paths: PATHS })
+
+			await flow.updatePassword.resolve(null, { email: EMAIL, hash: HASH, password: PASSWORD })
+
+			expect(setEx.callCount).to.equal(2)
+			expect(setEx.firstCall.args[0]).to.equal(`${process.env['REDIS_KEY']}stamp:${doc._id.toHexString()}`)
+		})
+
+		it('SECURITY: a rejecting revokeSessions aborts the reset: no mail, 500', async () => {
+			const flow = createResetPwdFlow({
+				model: makeModel(makeDoc(new Date())),
+				paths: PATHS,
+				revokeSessions: () => Promise.reject(new Error('redis down'))
+			})
+
+			let thrown: unknown = null
+			try {
+				await flow.updatePassword.resolve(null, { email: EMAIL, hash: HASH, password: PASSWORD })
+			} catch (e: unknown) {
+				thrown = e
+			}
+
+			expect((thrown as Error).message).to.equal('Internal Server Error')
+			expect(sendResetPwdConfirmation.called).to.equal(false)
 		})
 
 		it('rejects a wrong hash without touching the account', async () => {

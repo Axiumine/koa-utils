@@ -15,7 +15,7 @@
  *   - hash mismatch → 403 Forbidden
  *   - link expired (> 60 min) → 403 Forbidden
  *   - updatePasswordDb returns falsy → 500 Internal Server Error
- *   - happy path → true
+ *   - happy path → true, sessions ended twice (REV0 in the transaction, REV1 after the commit) by the package default
  *
  * Every pre-write rejection answers the SAME 403 on purpose: the status code must not tell an
  * unauthenticated caller whether the address is registered. See the enumeration-oracle test below.
@@ -25,12 +25,16 @@
  */
 import { updatePassword } from '../../../../dist/graphQL/schema/mutations/updatePassword.mjs'
 import { UserBase } from '@models/MongoDB/UserBase.mjs'
+import { redisClient } from '@dataSources/Redis.mjs'
 import { SocketLabsLib } from '@email/SocketLabsLib.mjs'
+import { tokenDigest } from '@lib/access/tokenDigest.mjs'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import mongoose, { Types } from 'mongoose'
 
 import { expectGraphQLErrorAsync } from '../../../helpers/assertGraphQLError.mjs'
+import { useRedisKey } from '../../../helpers/redisKeyEnv.mjs'
+import { STORED_A, TOKEN_A, TOKEN_B } from '../../../helpers/tokenFixtures.mjs'
 
 // ---------------------------------------------------------------------------
 
@@ -85,7 +89,7 @@ function rawDbDoc(overrides: Partial<{
 		personalData: { name: 'Test User' },
 		account: {
 			resetDateReq: overrides.resetDateReq ?? new Date(),
-			resetHash: overrides.hash ?? 'correctHash'
+			resetHash: overrides.hash ?? STORED_A
 		}
 	}
 }
@@ -93,15 +97,19 @@ function rawDbDoc(overrides: Partial<{
 // ---------------------------------------------------------------------------
 
 describe('updatePassword — resolve', () => {
+	useRedisKey()
 	let startSessionStub: sinon.SinonStub
 	let findOneStub: sinon.SinonStub
 	let updateOneStub: sinon.SinonStub
 	let sendResetConfirmationStub: sinon.SinonStub
+	let setExStub: sinon.SinonStub
 
 	beforeEach(() => {
 		startSessionStub = sinon.stub(mongoose, 'startSession').resolves(makeSession() as never)
 		findOneStub = sinon.stub(UserBase, 'findOne')
 		sendResetConfirmationStub = sinon.stub(SocketLabsLib.prototype, 'sendResetPwdConfirmation').resolves()
+		// bound `updatePassword` use the package default revoke → one SETEX per call, no live Redis
+		setExStub = sinon.stub(redisClient, 'setEx').resolves('OK')
 	})
 
 	afterEach(() => {
@@ -127,7 +135,7 @@ describe('updatePassword — resolve', () => {
 			personalData: { name: 'Test User' },
 			account: {
 				// resetDateReq deliberately omitted → undefined → getResetPwd sets resetHash = null
-				resetHash: 'correctHash'
+				resetHash: STORED_A
 			}
 		}
 		findOneStub.returns(makeSelectSessionLeanQuery(docWithNoResetDate))
@@ -151,7 +159,7 @@ describe('updatePassword — resolve', () => {
 			personalData: { name: 'Test User' },
 			account: {
 				// no resetDateReq: this account never asked for a password reset
-				resetHash: 'correctHash'
+				resetHash: STORED_A
 			}
 		}
 
@@ -204,13 +212,13 @@ describe('updatePassword — resolve', () => {
 		const docWithNullDate = {
 			_id: new Types.ObjectId(),
 			personalData: { name: 'Test User' },
-			account: { resetDateReq: null, resetHash: 'correctHash' }
+			account: { resetDateReq: null, resetHash: STORED_A }
 		}
 		findOneStub.returns(makeSelectSessionLeanQuery(docWithNullDate))
 		updateOneStub = sinon.stub(UserBase, 'updateOne')
 
 		await expectGraphQLErrorAsync(
-			() => updatePassword.resolve(null, { email: 'u@test.com', hash: 'correctHash', password: 'newpassword1' }),
+			() => updatePassword.resolve(null, { email: 'u@test.com', hash: TOKEN_A, password: 'newpassword1' }),
 			403,
 			'Forbidden'
 		)
@@ -221,7 +229,8 @@ describe('updatePassword — resolve', () => {
 	it('SECURITY: near-miss hashes (prefix, longer, empty) are all 403, only the exact hash passes', async () => {
 		// Compare is constant time via digests: length must not matter, equality must stay exact.
 		updateOneStub = sinon.stub(UserBase, 'updateOne')
-		for (const sent of ['correctHas', 'correctHash!', '', 'CORRECTHASH']) {
+		// last two: stored digest off DB copy, its own digest. digest never match as raw token.
+		for (const sent of [TOKEN_A.slice(0, 49), TOKEN_A + 'a', '', TOKEN_A.toUpperCase(), STORED_A, tokenDigest(STORED_A)]) {
 			findOneStub.returns(makeSelectSessionLeanQuery(rawDbDoc()))
 
 			await expectGraphQLErrorAsync(
@@ -273,7 +282,7 @@ describe('updatePassword — resolve', () => {
 			() =>
 				updatePassword.resolve(null, {
 					email: 'u@test.com',
-					hash: 'wrongHash',
+					hash: TOKEN_B,
 					password: 'newpassword1'
 				}),
 			403,
@@ -289,7 +298,7 @@ describe('updatePassword — resolve', () => {
 			() =>
 				updatePassword.resolve(null, {
 					email: 'u@test.com',
-					hash: 'correctHash',
+					hash: TOKEN_A,
 					password: 'newpassword1'
 				}),
 			403,
@@ -306,7 +315,7 @@ describe('updatePassword — resolve', () => {
 			() =>
 				updatePassword.resolve(null, {
 					email: 'u@test.com',
-					hash: 'correctHash',
+					hash: TOKEN_A,
 					password: 'newpassword1'
 				}),
 			500,
@@ -324,7 +333,7 @@ describe('updatePassword — resolve', () => {
 
 		const result = await updatePassword.resolve(null, {
 			email: 'user@test.com',
-			hash: 'correctHash',
+			hash: TOKEN_A,
 			password: 'newpassword1'
 		})
 
@@ -338,6 +347,32 @@ describe('updatePassword — resolve', () => {
 		expect(session.endSession.called, 'session must be ended on the success path').to.equal(true)
 	})
 
+	it('SECURITY: the bound default ends the sessions of the account that was reset: REV0 and REV1, one SETEX each', async () => {
+		const doc = rawDbDoc()
+		findOneStub.returns(makeSelectSessionLeanQuery(doc))
+		updateOneStub = sinon.stub(UserBase, 'updateOne').returns(makeSessionExecChain() as never)
+
+		await updatePassword.resolve(null, { email: 'user@test.com', hash: TOKEN_A, password: 'newpassword1' })
+
+		expect(setExStub.callCount).to.equal(2)
+		for (const call of setExStub.getCalls()) {
+			expect(call.args[0]).to.equal(`${process.env['REDIS_KEY']}stamp:${doc._id.toHexString()}`)
+			expect(call.args[2]).to.match(/^r[0-9a-f]{32}$/)
+		}
+	})
+
+	it('SECURITY: a bad hash revokes nothing', async () => {
+		findOneStub.returns(makeSelectSessionLeanQuery(rawDbDoc()))
+
+		await expectGraphQLErrorAsync(
+			() => updatePassword.resolve(null, { email: 'u@test.com', hash: TOKEN_B, password: 'newpassword1' }),
+			403,
+			'Forbidden'
+		)
+
+		expect(setExStub.called).to.equal(false)
+	})
+
 	it('a retried transaction writes twice but mails one confirmation', async () => {
 		// withTransaction re-runs its callback on a transient error. While the send lived inside the
 		// callback, a retried commit told the user twice that their password had changed — the second
@@ -349,13 +384,14 @@ describe('updatePassword — resolve', () => {
 
 		const result = await updatePassword.resolve(null, {
 			email: 'user@test.com',
-			hash: 'correctHash',
+			hash: TOKEN_A,
 			password: 'newpassword1'
 		})
 
 		expect(result).to.equal(true)
 		expect(updateOneStub.callCount, 'the callback itself ran twice, two writes each').to.equal(4)
 		expect(sendResetConfirmationStub.callCount, 'only one confirmation may reach the user').to.equal(1)
+		expect(setExStub.callCount, 'REV0 twice (once per run) + REV1 once').to.equal(3)
 	})
 
 	it('a failed confirmation email does not undo the reset: still returns true', async () => {
@@ -370,7 +406,7 @@ describe('updatePassword — resolve', () => {
 
 		const result = await updatePassword.resolve(null, {
 			email: 'user@test.com',
-			hash: 'correctHash',
+			hash: TOKEN_A,
 			password: 'newpassword1'
 		})
 

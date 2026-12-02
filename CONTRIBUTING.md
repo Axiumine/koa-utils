@@ -20,16 +20,21 @@ yarn hooks:install    # maintainers only: points git at .githooks (Yarn 4 does n
 yarn test             # build + tests, no coverage gate
 yarn test:coverage    # the gate a pull request must pass: 100% on every file
 yarn test:s3          # the S3 specs against a real server in Docker
+yarn test:redis       # the Redis session specs against a real Redis server in Docker
+yarn test:replset     # a login racing a password reset, against a real one-node MongoDB replica set
+yarn test:mariadb     # the MariaDB data source specs against a real MariaDB and MySQL in Docker
 yarn lint:check       # ESLint (zero warnings allowed) + Prettier, no changes written
 yarn check:static     # every static gate: caps, lint, typecheck (src, scripts, specs), Knip, type-coverage, FTA
 ```
+
+`yarn test:s3`, `yarn test:redis`, `yarn test:replset` and `yarn test:mariadb` are opt in: they are not run by the hooks and not run in CI. The S3, Redis and MariaDB runs need Docker and remove their containers afterwards; the replica-set run needs no Docker (`mongodb-memory-server` starts `mongod` as a child process on a loopback port, downloading the binary on first use). Each fails when no spec ran or a spec was skipped.
 
 `yarn lint` runs the same tools and rewrites files to fix what they can. [REPO.md](REPO.md) is the map of the source tree and the build scripts.
 
 `yarn hooks:install` points `core.hooksPath` at `.githooks` (run it once after cloning). Three hooks run there:
 
 - **`commit-msg`** checks the commit message format (see [Commit messages](#commit-messages)).
-- **`pre-commit`** blocks a commit that touches code, tests, scripts or build config (`src/`, `test/`, `scripts/`, `package.json`, `.c8rc.json`, `.mocharc.json`, `tsconfig*.json`, `eslint.config.js`, `eslint-suppressions.json`, `knip.config.js`, `fta.json`, `.code-caps-baseline.json`). In order: the lockfile and Yarn config check (no Yarn 1 lockfile, no credentials or foreign registry in `.yarnrc.yml`), `yarn check:static`, `yarn test:coverage`, then a Qodana scan that needs Docker and a Qodana token that outside contributors do not have. A docs-only commit skips all of it except the lockfile check.
+- **`pre-commit`** blocks a commit that touches code, tests, scripts or build config (`src/`, `test/`, `scripts/`, `package.json`, `.c8rc.json`, `.mocharc.json`, `tsconfig*.json`, `eslint.config.js`, `eslint-suppressions.json`, `knip.config.js`, `fta.json`, `.code-caps-baseline.json`). In order: the lockfile and Yarn config check (no Yarn 1 lockfile, no resolution outside the allow-list of `scripts/check-lockfile-sources.sh`, which accepts registry packages, the root workspace and Yarn built-in patches only and which the installing jobs of `ci.yml`, `qodana.yml` and `mutation.yml` also run before installing, no credentials or foreign registry in `.yarnrc.yml`), `yarn check:static`, `yarn test:coverage`, then a Qodana scan that needs Docker and a Qodana token that outside contributors do not have. A docs-only commit skips all of it except the lockfile check; a file moved out of those paths (`git mv test/x.spec.mts docs/x.md`) counts as a change to them.
 - **`pre-push`** runs `yarn check:static` again (it catches commits made with `--no-verify`), then `yarn ratchet:against` on the merge base with `origin/main`, then the Semgrep scan and the Semgrep canaries (`scripts/semgrep.sh`, `scripts/semgrep-canary.sh`) in Docker. Last it mutation-tests the `src` files the push changes (see *Mutation testing*). It skips branch deletes and pushes that only change docs; a change to `.semgrep/` or `.github/workflows/semgrep.yml` counts as code here. It never pulls an image and needs no network (the Semgrep scripts pass `--disable-version-check`, and the registry packs are CI only): if the Semgrep image pinned in `.github/workflows/semgrep.yml` is not local, it stops and prints the `docker pull` command.
 
 Outside contributors do not need the hooks: install with `yarn install`, then run `yarn check:static` and `yarn test:coverage` yourself before you push. On your pull request CI runs the `Test coverage` job (the `Static gates` step, the 100% coverage gate, a deterministic-build check) and the Semgrep scan, plus the advisory Trivy and weekly leak-check jobs. The Qodana job needs a repository secret that pull requests from forks do not receive, so it may fail on a fork; a maintainer runs the full local gate, Qodana included, before merging.
@@ -118,7 +123,7 @@ Documentation is hand-written and is part of the change, not a follow-up. When y
 | A file added, removed or moved under `src/` | `REPO.md` |
 | Public API, install steps, `engines`, usage examples | `README.md` |
 | A user-visible change | Describe it in the pull request; a maintainer writes the `CHANGELOG.md` entry when the version is bumped |
-| `version` in `package.json` (maintainers) | the "Current version" line in `docs/code/README.md`, and on a major bump the supported-versions table in `SECURITY.md` |
+| `version` in `package.json` (maintainers) | the "Current version" line in `docs/code/README.md` and in `REPO.md`, and on a major bump the supported-versions table in `SECURITY.md` |
 | Trust boundaries, crypto, validation, hardening | `docs/security.md` |
 
 A documented snippet that no longer compiles against the real signature is worse than no snippet.

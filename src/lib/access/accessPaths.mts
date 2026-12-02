@@ -1,16 +1,37 @@
-import { Model } from 'mongoose'
+import { Model, Types } from 'mongoose'
 
 /**
  * Any mongoose model an access flow can be pointed at.
  *
- * Deliberately `Model<any>`: the flows only ever call `findOne`, `updateOne`, `countDocuments` and
+ * Deliberately `Model<any>`: the flows only ever call `findOne`, `find`, `updateOne`, `countDocuments` and
  * `deleteOne` with computed field paths, so nothing here can be typed against a concrete document
  * shape without forcing every consumer to describe theirs. The `paths` map below is what pins the
  * contract instead — a wrong path is a runtime no-op, which is why the defaults are exported and the
  * flows are tested against them.
+ *
+ * `any` also means a model double or wrapper is not checked against the calls, so what the flows read back is
+ * stated here. `findOne(filter).select(projection)` (with `.session(session)` in the reset reader) ends in
+ * `.lean()` and resolves a plain object or `null`. `find(filter).select(projection).limit(n).lean()` resolves an array
+ * (`emailChangeHashVerify`; it calls no `.sort()`). `updateOne` returns a mongoose query: `confirmNewEmail` calls
+ * `.exec()` on it and `removeResetReq` calls `.session(session).exec()`, the other writers await it. What it
+ * resolves matters in two places: `enableEmailAccess` reads `matchedCount` (activation needs exactly 1, so a
+ * double that resolves nothing makes every activation fail), and the password writer treats a falsy result as a
+ * failed write (500). `deleteOne` resolves the delete result, whose `deletedCount` the default `deleteUserByEmail`
+ * reads. `countDocuments` resolves a number.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- deliberate Model<any>: the flows use computed field paths, see the doc above
 export type TAccessModel = Model<any>
+
+/**
+ * Ends every session of one account. Passed as `revokeSessions` to `createResetPwdFlow` and `createUpdatePasswordMutation`;
+ * it receives the `_id` of the account whose password was reset. Its result is ignored, a rejection is not.
+ *
+ * It runs at least twice per reset: inside the database transaction (a rejection aborts the reset, the password stays
+ * unchanged and the link stays valid), and again after the commit (a rejection only goes to Sentry). The transaction
+ * callback can be re-run by the driver, and every run calls it again. So it must be idempotent and fast: each call is cut
+ * off after 3 seconds.
+ */
+export type TRevokeSessions = (userId: Types.ObjectId) => Promise<unknown>
 
 /**
  * Field paths the password-reset flow reads and writes.
@@ -36,6 +57,20 @@ export interface IResetPwdPaths {
 	/** Account lockout flag. A set value makes `getResetPwd` answer `null`, as for an unknown address. */
 	disabled: string
 	/**
+	 * Address-verified flag. `updatePassword` sets it to `true` in the same `$set` that writes the new password, because the
+	 * reset link reaches the inbox exactly as the activation link does: a user whose activation mail never came, or whose
+	 * pending registration somebody else made, can finish by resetting the password. Only this one path is written. The
+	 * activation token slot (`IVerifyEmailPaths.hash`, `requestTimes`, `dateLastReq`) is never read or written by a reset.
+	 *
+	 * Defaults to `account.email.valid`, so a flow with its own layout that overrides `email` but not `valid` writes
+	 * `account.email.valid` into its documents (a schema with `strict: true`, the default, drops it, a non-strict one stores a
+	 * stray field, and a schema with `strict: 'throw'` (a `StrictModeError`) or a database validator that forbids unknown
+	 * fields refuses every reset: answered 500, password unchanged). Pass its own path, or `undefined` to write nothing.
+	 * Activation by reset runs no activation step: `IVerifyEmailMailer.sendWelcome` is not called.
+	 */
+	// eslint-disable-next-line sonarjs/no-redundant-optional -- under exactOptionalPropertyTypes `?: T` rejects an explicit `undefined`, so `| undefined` is what lets a flow switch the write off with `valid: undefined`
+	valid?: string | undefined
+	/**
 	 * Paths `removeResetReq` `$unset`s once a reset has been consumed.
 	 *
 	 * Kept separate from `resetDateReq` / `resetHash` on purpose — it is NOT always the same list.
@@ -58,6 +93,7 @@ export const DEFAULT_RESET_PWD_PATHS: IResetPwdPaths = Object.freeze({
 	resetHash: 'account.resetHash',
 	deleted: 'account.deleted',
 	disabled: 'account.disabled',
+	valid: 'account.email.valid',
 	resetClear: Object.freeze(['account.resetDateReq', 'account.resetHash'])
 })
 
@@ -89,7 +125,10 @@ export interface IVerifyEmailPaths {
 	hash: string
 	/** When the current token was issued. Drives the 3-day link window. */
 	dateLastReq: string
-	/** Strike counter. Five wrong hashes delete the account. */
+	/**
+	 * Strike counter: starts at 1 when the registration is made and goes up with every wrong hash. It only measures. No count locks
+	 * the account or disposes of the row (the hash has 250 random bits, so a limit would only let anybody delete a pending sign-up).
+	 */
 	requestTimes: string
 	/** Address awaiting confirmation during an email change. */
 	newEmailTmp: string
@@ -133,8 +172,9 @@ export function resolveVerifyEmailPaths(paths?: Partial<IVerifyEmailPaths>): IVe
 }
 
 /**
- * What the verify-email guards do with an abandoned pending registration — a link older than 3 days, or a
- * fifth wrong hash.
+ * What the verify-email guards do with an abandoned pending registration — a link older than 3 days. (Through 11.x a fifth
+ * wrong hash disposed of it too; a wrong hash is now only counted.) A row that is deleted or disabled is never disposed of:
+ * the flag guards run first.
  *
  * `'delete'` removes the row. It is the behaviour through 5.6.1, the only one the chain had, and it is safe
  * for `UserBase`, whose rows own nothing. It is not safe for a model at the head of a hierarchy the package
@@ -150,3 +190,17 @@ export function resolveVerifyEmailPaths(paths?: Partial<IVerifyEmailPaths>): IVe
  * survives, and disposing of it becomes the caller's job.
  */
 export type TOnAbandon = 'delete' | 'soft-delete' | 'keep'
+
+/**
+ * Why a guard is disposing of a pending registration, passed to the disposal writer as its optional second
+ * argument.
+ *
+ * `'expired'` is a link older than 3 days, the only reason the package passes. The default writers use it to
+ * delete only a row that still deserves it when the write runs: the guard judged a snapshot read earlier, and
+ * a row re-armed, re-created or activated since is left alone. A writer you supply may ignore the argument,
+ * and one called without it (`flow.deleteUserByEmail(email)`) matches on the address alone, as before.
+ *
+ * `'strikes'` was the fifth wrong hash. The member stays so that code that names it still compiles, but no guard passes it
+ * any more, and a default writer called with it treats it as `'expired'`.
+ */
+export type TAbandonReason = 'strikes' | 'expired'

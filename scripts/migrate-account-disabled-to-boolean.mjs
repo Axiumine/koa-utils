@@ -15,6 +15,14 @@
  * A database only ever written by 5.1.0 or later never needs this. Running it anyway is safe and
  * idempotent: it only touches fields whose stored `$type` is `string`.
  *
+ * CONCURRENT WRITES
+ * The script reads a document, then writes the value it derived from that read. Every write carries the
+ * value that was read in its filter (a compare-and-set), so a field that changed in between (an operator
+ * or the running app set it to something else) is NOT overwritten with the stale mapped value. Such a
+ * document is counted as "changed while the script ran", listed by `_id`, and the exit code is 2: re-run
+ * the script, which migrates whatever string is left. Without that guard a flag set to 'true' (or to
+ * boolean true) between the read and the write was overwritten, and a disabled account came back enabled.
+ *
  * WHY
  * `UserBaseSchema` / `UserAdminKoaUtilsSchema` declared `account.disabled` as `{ type: String }`
  * while both TypeScript interfaces typed it `boolean`. Consequences, all verified against a real
@@ -83,7 +91,7 @@ function decide(value) {
 
 async function migrateField(coll, field, apply) {
 	const cursor = coll.find({ [field]: { $type: 'string' } }, { projection: { [field]: 1 } })
-	const stats = { toTrue: 0, toFalse: 0, toUnset: 0, skipped: [] }
+	const stats = { toTrue: 0, toFalse: 0, toUnset: 0, skipped: [], changed: [] }
 
 	for await (const doc of cursor) {
 		const [root, leaf] = field.split('.')
@@ -95,15 +103,21 @@ async function migrateField(coll, field, apply) {
 			continue
 		}
 
-		if (verdict.unset) {
-			stats.toUnset++
-			if (apply) await coll.updateOne({ _id: doc._id }, { $unset: { [field]: '' } })
-			continue
+		// Compare-and-set: the filter holds the value read above, so a field changed since then no longer matches.
+		const filter = { _id: doc._id, [field]: value }
+		const update = verdict.unset ? { $unset: { [field]: '' } } : { $set: { [field]: verdict.set } }
+
+		if (apply) {
+			const result = await coll.updateOne(filter, update)
+			if (result.matchedCount === 0) {
+				stats.changed.push({ _id: doc._id, value })
+				continue
+			}
 		}
 
-		if (verdict.set) stats.toTrue++
+		if (verdict.unset) stats.toUnset++
+		else if (verdict.set) stats.toTrue++
 		else stats.toFalse++
-		if (apply) await coll.updateOne({ _id: doc._id }, { $set: { [field]: verdict.set } })
 	}
 
 	return stats
@@ -140,10 +154,10 @@ async function main() {
 
 			const coll = db.collection(name)
 			for (const field of FIELDS) {
-				const { toTrue, toFalse, toUnset, skipped } = await migrateField(coll, field, apply)
+				const { toTrue, toFalse, toUnset, skipped, changed } = await migrateField(coll, field, apply)
 				const touched = toTrue + toFalse + toUnset
 
-				if (touched === 0 && skipped.length === 0) {
+				if (touched === 0 && skipped.length === 0 && changed.length === 0) {
 					console.log(`- ${name}.${field}: already clean`)
 					continue
 				}
@@ -155,11 +169,17 @@ async function main() {
 					console.log(`  ${skipped.length} value(s) NOT recognised — left untouched, fix them by hand:`)
 					for (const s of skipped) console.log(`    _id=${s._id} value=${JSON.stringify(s.value)}`)
 				}
+
+				if (changed.length > 0) {
+					exitCode = 2
+					console.log(`  ${changed.length} document(s) changed while the script ran — NOT written, re-run the script:`)
+					for (const c of changed) console.log(`    _id=${c._id} value read=${JSON.stringify(c.value)}`)
+				}
 			}
 		}
 
 		console.log(apply ? '\nDone.' : '\nDry run complete. Re-run with --apply to write.')
-		if (exitCode === 2) console.log('Exit code 2: unrecognised values remain. Resolve them, then re-run.')
+		if (exitCode === 2) console.log('Exit code 2: unrecognised or concurrently changed values remain. Resolve them, then re-run.')
 	} finally {
 		await client.close()
 	}

@@ -35,15 +35,16 @@ describe('assertRole: a role that passes', () => {
 		])
 	})
 
-	it('passes the object and the privilege as parameters, never in the text', async () => {
+	it('passes the object and the privilege as parameters, never in the text, the schema and the table as quoted identifiers', async () => {
 		const world = new FakeRoleWorld(healthy())
 		await assertRole(world.rolePool, options())
+		// quoted → catalog fn read the spelling exact, no fold to lower case. Function name + column names + privilege stay bare: SQL compare them exact already
 		expect(world.calls.slice(3).map((call) => call.values)).to.deep.equal([
-			['app', 'USAGE'],
-			['app.orders', 'SELECT'],
-			['app.items', 'UPDATE', ['label', 'locale']],
-			['app', 'resolve_token'],
-			['app.order_seq', 'USAGE']
+			['"app"', 'USAGE'],
+			['"app"."orders"', 'SELECT'],
+			['"app"."items"', 'UPDATE', ['label', 'locale']],
+			['"app"', 'resolve_token'],
+			['"app"."order_seq"', 'USAGE']
 		])
 		for (const call of world.calls) {
 			expect(call.text).to.not.contain('app.orders')
@@ -168,6 +169,47 @@ describe('assertRole: ownership and membership', () => {
 		expect((await failure(assertRole(world.rolePool, options()))).reason).to.equal('ROLE_OWNS_OBJECTS')
 		const second = new FakeRoleWorld(healthy({ memberOf: ['owner_role'], login: 'x' }))
 		expect((await failure(assertRole(second.rolePool, options()))).reason).to.equal('ROLE_MEMBERSHIP')
+	})
+})
+
+describe('assertRole: names are matched with their case', () => {
+	// PostgreSQL fold an unquoted name to lower case: to_regclass('Sales.Orders') find sales.orders. Quoted text is read exact
+	it('binds a mixed-case schema, table and function schema as quoted identifiers that keep the case, for every kind of check', async () => {
+		const world = new FakeRoleWorld(healthy())
+		await assertRole(world.rolePool, {
+			expectedRole: ROLE,
+			expectedGrants: [
+				{ object: 'Sales', privilege: 'USAGE' },
+				{ object: 'Sales.Orders', privilege: 'SELECT' },
+				{ object: 'Sales.Orders', privilege: 'UPDATE', columns: ['Label'] },
+				{ object: 'Sales.ResolveToken', privilege: 'EXECUTE' },
+				{ object: 'Sales.OrderSeq', privilege: 'USAGE' },
+				{ object: 's$1.T$2', privilege: 'DELETE' }
+			]
+		})
+		expect(world.calls.slice(3).map((call) => call.values)).to.deep.equal([
+			['"Sales"', 'USAGE'],
+			['"Sales"."Orders"', 'SELECT'],
+			['"Sales"."Orders"', 'UPDATE', ['Label']],
+			['"Sales"', 'ResolveToken'],
+			['"Sales"."OrderSeq"', 'USAGE'],
+			['"s$1"."T$2"', 'DELETE']
+		])
+	})
+
+	it('names the object as the caller wrote it, quotes and case untouched, when it is missing', async () => {
+		const world = new FakeRoleWorld(healthy({ held: held([heldKey('relation', 'Sales.Orders', 'SELECT'), false]) }))
+		const error = await failure(assertRole(world.rolePool, { expectedRole: ROLE, expectedGrants: [{ object: 'Sales.Orders', privilege: 'SELECT' }] }))
+		expect([error.reason, error.object, error.privilege]).to.deep.equal(['GRANT_MISSING', 'Sales.Orders', 'SELECT'])
+		expect(error.message).to.equal('role assertion failed for app_role: GRANT_MISSING (SELECT on Sales.Orders)')
+	})
+
+	it('names a column-level miss with the table as written', async () => {
+		const world = new FakeRoleWorld(healthy({ columnsHeld: () => [{ name: 'Label', held: false }] }))
+		const error = await failure(
+			assertRole(world.rolePool, { expectedRole: ROLE, expectedGrants: [{ object: 'Sales.Orders', privilege: 'UPDATE', columns: ['Label'] }] })
+		)
+		expect([error.object, error.column]).to.deep.equal(['Sales.Orders', 'Label'])
 	})
 })
 

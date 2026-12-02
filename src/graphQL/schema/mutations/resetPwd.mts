@@ -7,8 +7,9 @@ import { StringLib } from '@lib/StringLib.mjs'
 import { tryCatchRethrow } from '@lib/tryCatchRethrow.mjs'
 import { getResetPwd, TGetResetPwd } from '@private/lib/access/db/getResetPwd.mjs'
 import { saveResetReq, TSaveResetReq } from '@private/lib/access/db/saveResetReq.mjs'
+import { parseStoredDate } from '@private/lib/access/parseStoredDate.mjs'
 import * as Sentry from '@private/lib/sentry.mjs'
-import { GraphQLBoolean, GraphQLError, GraphQLNonNull, GraphQLString } from 'graphql'
+import { GraphQLBoolean, GraphQLNonNull, GraphQLString } from 'graphql'
 import mongoose from 'mongoose'
 
 /** Arguments accepted by the `resetPwd` mutation. Exported so a consumer re-exporting the bound mutation can name its type. */
@@ -76,8 +77,11 @@ export const createResetPwdMutation = (deps: IResetPwdDeps) => ({
 
 				// -> wait 10 minutes from the last password reset request
 
-				// if a password request already exists, read the date in seconds.
-				const lastReq = typeof resetPwdVal.resetDateReq !== 'undefined' ? new Date(String(resetPwdVal.resetDateReq)) : null
+				// if a password request already exists, read the date in seconds. A stored null, or a value that
+				// is not a date, counts as no request on record: comparing the elapsed minutes of an Invalid Date
+				// gives NaN, `NaN >= 10` is false, and no new link would ever be issued for that account. A fresh
+				// request rewrites the field, which heals the record.
+				const lastReq = parseStoredDate(resetPwdVal.resetDateReq)
 
 				// request already made previously?
 				//  send a new email with the recovery link only if the last one is at least 10 minutes old
@@ -105,7 +109,7 @@ export const createResetPwdMutation = (deps: IResetPwdDeps) => ({
 				} // calculateHash
 			})
 		} catch (e: unknown) {
-			tryCatchRethrow(e as GraphQLError | Error)
+			tryCatchRethrow(e)
 		} finally {
 			await session.endSession()
 		}

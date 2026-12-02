@@ -5,23 +5,25 @@
  */
 import { createEmailChangeHashVerifyMutation } from '../../../../dist/graphQL/schema/mutations/emailChangeHashVerify.mjs'
 import { DEFAULT_VERIFY_EMAIL_PATHS } from '@lib/access/accessPaths.mjs'
+import { tokenDigest } from '@lib/access/tokenDigest.mjs'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { Types } from 'mongoose'
 
 import { fakeVerifyEmailMailer } from '../../../helpers/fakeVerifyEmailMailer.mjs'
+import { flushDetached } from '../../../helpers/flushDetached.mjs'
 
 function build(dateLastReq: Date) {
 	const user = {
 		_id: new Types.ObjectId(),
 		account: {
-			email: { hash: 'correctHash', dateLastReq, requestTimes: 1 },
+			email: { hash: tokenDigest('correctHash'), dateLastReq, requestTimes: 1 },
 			deleted: false,
 			disabled: false
 		}
 	}
 	const model = {
-		findOne: () => ({ select: () => ({ lean: () => Promise.resolve(user) }) }),
+		find: () => ({ select: () => ({ limit: () => ({ lean: () => Promise.resolve([user]) }) }) }),
 		countDocuments: sinon.stub().resolves(0)
 	}
 	const mailer = fakeVerifyEmailMailer()
@@ -64,6 +66,7 @@ describe('emailChangeHashVerify — mutation guards', () => {
 		const result = await mutation.resolve(null, { email: 'new@test.com', hash: 'correctHash' })
 
 		expect(result).to.equal(true)
+		expect(mailer.emailChangeRequestTooOld.called).to.equal(false)
 		expect(mailer.hashReqTooOld.called).to.equal(false)
 		expect(confirmNewEmail.calledOnce).to.equal(true)
 	})
@@ -74,9 +77,12 @@ describe('emailChangeHashVerify — mutation guards', () => {
 		const { mutation, mailer, confirmNewEmail } = build(new Date(cutoff.getTime() - 1))
 
 		const result = await mutation.resolve(null, { email: 'new@test.com', hash: 'correctHash' })
+		await flushDetached()
 
 		expect(result).to.equal(false)
-		expect(mailer.hashReqTooOld.calledOnceWithExactly('new@test.com')).to.equal(true)
+		// email-change notice, not the activation one (5.4): the old method is only the fallback of a mailer without it
+		expect(mailer.emailChangeRequestTooOld.calledOnceWithExactly('new@test.com')).to.equal(true)
+		expect(mailer.hashReqTooOld.called).to.equal(false)
 		expect(confirmNewEmail.called).to.equal(false)
 	})
 })

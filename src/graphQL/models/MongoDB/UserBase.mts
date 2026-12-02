@@ -1,3 +1,5 @@
+import { createOmitSecretPaths } from '@private/lib/access/omitSecretPaths.mjs'
+import { logIndexFailures } from '@private/lib/logIndexFailures.mjs'
 import { model, Schema, Types } from 'mongoose'
 
 export interface IInfoUserForLogin {
@@ -62,6 +64,24 @@ export interface IUserBaseSchema {
 	__v?: number
 }
 
+// Read before returning a `UserBase` document, or a query result, to a client:
+// - Three paths are secrets: `login.password` (bcrypt hash), `account.email.hash` (activation / email-change token digest)
+//   and `account.resetHash` (reset token digest). Each has `select: false`, so a query without a projection, `.lean()` too,
+//   does not return them; a query that needs one names it (`.select('+login.password')`, or an inclusive projection that
+//   lists it). The `toJSON` transform deletes the same paths, so `JSON.stringify(doc)` and `ctx.body = doc` leave them out.
+//   It runs once per serialised root document: a sub-document serialised on its own (`doc.login`, `doc.account`,
+//   `doc.account.email`) still prints its secret. A transform the consumer set globally (`mongoose.set('toJSON', ...)`)
+//   is chained, run first, and the secrets are deleted from what it returns. `toObject` is unchanged. Neither covers a
+//   parent select (`select('login')`), `aggregate`, `populate` into another model, the raw driver, or `doc.get(...)`:
+//   project what you return.
+// - Two indexes are declared: a unique one on `login.email` and a sparse one on `account.email.newEmailTmp`. MongoDB refuses to
+//   build the unique one over duplicate addresses, and either one beside an index of the same key under another name or with
+//   other options. Mongoose swallows the refusal; `logIndexFailures` writes one `console.error` line per index that failed, and
+//   the application keeps running, unprotected, until the cause is removed and it restarts (or `UserBase.createIndexes()` runs).
+// Both points, with the projection and the way to find duplicates: docs/code/graphql-models.md.
+/** The paths `select: false` and the `toJSON` transform keep out: the password hash and the two token slots. */
+const USER_BASE_SECRET_PATHS = ['login.password', 'account.email.hash', 'account.resetHash'] as const
+
 const UserBaseSchema: Schema<IUserBaseSchema> = new Schema(
 	{
 		login: {
@@ -73,7 +93,8 @@ const UserBaseSchema: Schema<IUserBaseSchema> = new Schema(
 				},
 				password: {
 					type: String,
-					required: true
+					required: true,
+					select: false
 				},
 				firstLogin: {
 					type: Date,
@@ -106,7 +127,8 @@ const UserBaseSchema: Schema<IUserBaseSchema> = new Schema(
 						},
 						hash: {
 							type: String,
-							required: false
+							required: false,
+							select: false
 						},
 						newEmailTmp: {
 							type: String,
@@ -145,7 +167,8 @@ const UserBaseSchema: Schema<IUserBaseSchema> = new Schema(
 				},
 				resetHash: {
 					type: String,
-					required: false
+					required: false,
+					select: false
 				},
 				// Boolean, matching IUserBaseSchema. It was String, and that inverted the flag: a
 				// hydrated read (infoUserForLogin uses .exec(), not .lean()) cast a stored `false`
@@ -182,9 +205,16 @@ const UserBaseSchema: Schema<IUserBaseSchema> = new Schema(
 		}
 	},
 	{
-		collection: 'user'
+		collection: 'user',
+		toJSON: { transform: createOmitSecretPaths(USER_BASE_SECRET_PATHS) }
 	}
 )
 
+// Unique: two parallel `signUp` calls for one address give one row, and two confirmations of one pending address give one login.
+UserBaseSchema.index({ 'login.email': 1 }, { unique: true })
+// Sparse: only rows that hold a pending change are indexed. `emailChangeHashVerify` reads by this path on every call, anonymous.
+UserBaseSchema.index({ 'account.email.newEmailTmp': 1 }, { sparse: true })
+
 const UserBase = model<IUserBaseSchema>('UserBase', UserBaseSchema)
+logIndexFailures(UserBase, 'UserBase')
 export { UserBase }

@@ -23,8 +23,12 @@ const DevStatsGraphQLCallsSchema = new Schema<IDevStatsGraphQLCallsSchema>(
 		list: {
 			type: [
 				{
+					// Mongo-assigned when the item has none (`auto` fills the default at construction), an explicit `_id` is still
+					// kept, and `required` still rejects an explicit `null`. It was `required: true` with no default, so saving
+					// `{ name: 'login' }` failed with "list.0._id: Path `_id` is required".
 					_id: {
 						type: Schema.Types.ObjectId,
+						auto: true,
 						required: true
 					},
 					name: {

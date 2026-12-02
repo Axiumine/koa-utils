@@ -6,6 +6,9 @@
  * → too old → mailer.hashReqTooOld(uEmail) → disposeFn(uEmail) → throw new Error(EMAIL_CHECK_LINK)
  * → else → resolve, no return value
  *
+ * Mail detached (notify), disposal awaited: mailer reject / throw / hang → disposal still run, guard still throw.
+ * Disposal writer told why ('expired') → default writers delete only a row still last requested > 3 days ago.
+ *
  * Disposal writer injected → what it does is the caller's policy (delete, tombstone, nothing).
  * Guard must throw either way — asserted here, not left to the flow factory.
  */
@@ -16,7 +19,9 @@ import { UserBase } from '@models/MongoDB/UserBase.mjs'
 import { expect } from 'chai'
 import sinon from 'sinon'
 
+import { breakMailerStub, MAILER_FAILURES, runWithBrokenMailer } from '../../../helpers/brokenMailer.mjs'
 import { fakeVerifyEmailMailer, IFakeVerifyEmailMailer } from '../../../helpers/fakeVerifyEmailMailer.mjs'
+import { flushDetached } from '../../../helpers/flushDetached.mjs'
 
 // ---------------------------------------------------------------------------
 
@@ -53,12 +58,28 @@ describe('handleIfMoreThan3DaysPassed', () => {
 			thrown = e as Error
 		}
 
+		await flushDetached()
+
 		expect(thrown).to.be.instanceOf(Error)
 		expect(thrown?.message).to.equal(EMAIL_CHECK_LINK)
 		expect(mailer.hashReqTooOld.calledOnce).to.equal(true)
 		expect(mailer.hashReqTooOld.firstCall.args[0]).to.equal('stale@test.com')
-		expect(disposeFake.calledOnceWith('stale@test.com')).to.equal(true)
+		expect(disposeFake.calledOnceWithExactly('stale@test.com', 'expired')).to.equal(true)
 	})
+
+	for (const how of MAILER_FAILURES) {
+		it(`SECURITY: mailer ${how} → row still disposed of, still throws EMAIL_CHECK_LINK at once, nothing unhandled`, async () => {
+			const reported = breakMailerStub(mailer.hashReqTooOld, how)
+			const fourDaysAgo = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000)
+
+			const { thrown, events, unhandled } = await runWithBrokenMailer(() => guard('broken@test.com', fourDaysAgo))
+
+			expect(disposeFake.calledOnceWithExactly('broken@test.com', 'expired')).to.equal(true)
+			expect((thrown as Error).message).to.equal(EMAIL_CHECK_LINK)
+			expect(events.map((e) => e.exceptionMessage)).to.deep.equal(reported === undefined ? [] : [reported])
+			expect(unhandled).to.deep.equal([])
+		})
+	}
 
 	it('a no-op disposal writer (onAbandon: keep) still rejects the link', async () => {
 		const keep = sinon.stub().resolves()
@@ -109,9 +130,19 @@ describe('handleIfMoreThan3DaysPassed', () => {
 			thrown = e as Error
 		}
 
+		await flushDetached()
+
 		expect(thrown?.message).to.equal(EMAIL_CHECK_LINK)
 		expect(hashReqTooOldStub.calledOnceWith(email)).to.equal(true)
-		expect(deleteOneStub.calledOnceWith({ 'login.email': email })).to.equal(true)
+		// expired reason → the delete only touches a row still unverified and still last requested before the cutoff
+		expect(deleteOneStub.calledOnce).to.equal(true)
+		const filter = deleteOneStub.firstCall.args[0] as Record<string, unknown>
+		expect(Object.keys(filter)).to.deep.equal(['login.email', 'account.email.valid', 'account.email.dateLastReq'])
+		expect(filter['login.email']).to.equal(email)
+		// JSON drops the `trusted()` marker symbol mongoose put on the operator object
+		expect(JSON.parse(JSON.stringify(filter['account.email.valid']))).to.deep.equal({ $ne: true })
+		const cutoff = (filter['account.email.dateLastReq'] as { $lt: Date }).$lt
+		expect(cutoff).to.be.instanceOf(Date)
 	})
 
 	it('dateLastReq exactly on the 3-day boundary → still honoured (strict >): no email, no disposal', async () => {
@@ -147,7 +178,7 @@ describe('handleIfMoreThan3DaysPassed', () => {
 			}
 
 			expect(thrown?.message).to.equal(EMAIL_CHECK_LINK)
-			expect(disposeFake.calledOnceWith('edge@test.com')).to.equal(true)
+			expect(disposeFake.calledOnceWithExactly('edge@test.com', 'expired')).to.equal(true)
 		} finally {
 			clock.restore()
 		}

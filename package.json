@@ -1,6 +1,6 @@
 {
 	"name": "@axiumine/koa-utils",
-	"version": "11.0.0",
+	"version": "12.0.0",
 	"description": "Koa Utils",
 	"type": "module",
 	"repository": {
@@ -41,6 +41,9 @@
 		"mutation:changed": "./scripts/mutation-changed.sh",
 		"leak:check": "node --expose-gc scripts/leak-check.mts",
 		"test:s3": "./scripts/s3-server-test.sh",
+		"test:replset": "./scripts/replset-test.sh",
+		"test:redis": "./scripts/redis-server-test.sh",
+		"test:mariadb": "./scripts/mariadb-server-test.sh",
 		"check:static": "yarn caps && yarn lint:check && yarn typecheck && yarn typecheck:scripts && yarn typecheck:tests && yarn knip && yarn type-coverage && yarn fta",
 		"clean": "rm -rf ./dist",
 		"build:tests": "rm -rf dist-test && yarn run tsc -p tsconfig.build-tests.json && find dist-test -type f -name \"*.js\" -exec bash -c 'mv \"$0\" \"${0%.js}.mjs\"' {} \\; && node scripts/rewrite-path-aliases.mts tsconfig.build-tests.json",
@@ -74,6 +77,14 @@
 		"./lib/access/accessPaths": {
 			"import": "./dist/lib/access/accessPaths.mjs",
 			"types": "./dist/lib/access/accessPaths.d.mts"
+		},
+		"./lib/access/isStampCurrent": {
+			"import": "./dist/lib/access/isStampCurrent.mjs",
+			"types": "./dist/lib/access/isStampCurrent.d.mts"
+		},
+		"./lib/access/tokenDigest": {
+			"import": "./dist/lib/access/tokenDigest.mjs",
+			"types": "./dist/lib/access/tokenDigest.d.mts"
 		},
 		"./lib/access/createResetPwdFlow": {
 			"import": "./dist/lib/access/createResetPwdFlow.mjs",
@@ -123,9 +134,29 @@
 			"import": "./dist/lib/db/login/ILoginSet.mjs",
 			"types": "./dist/lib/db/login/ILoginSet.d.mts"
 		},
+		"./lib/db/login/ILoginUnsetPaths": {
+			"import": "./dist/lib/db/login/ILoginUnsetPaths.mjs",
+			"types": "./dist/lib/db/login/ILoginUnsetPaths.d.mts"
+		},
+		"./lib/db/login/ILoginSetPaths": {
+			"import": "./dist/lib/db/login/ILoginSetPaths.mjs",
+			"types": "./dist/lib/db/login/ILoginSetPaths.d.mts"
+		},
 		"./lib/Redis/buildPrefixedRedisKey": {
 			"import": "./dist/lib/Redis/buildPrefixedRedisKey.mjs",
 			"types": "./dist/lib/Redis/buildPrefixedRedisKey.d.mts"
+		},
+		"./lib/Redis/ensureUserStamp": {
+			"import": "./dist/lib/Redis/ensureUserStamp.mjs",
+			"types": "./dist/lib/Redis/ensureUserStamp.d.mts"
+		},
+		"./lib/Redis/readUserStamp": {
+			"import": "./dist/lib/Redis/readUserStamp.mjs",
+			"types": "./dist/lib/Redis/readUserStamp.d.mts"
+		},
+		"./lib/Redis/revokeUserSessions": {
+			"import": "./dist/lib/Redis/revokeUserSessions.mjs",
+			"types": "./dist/lib/Redis/revokeUserSessions.d.mts"
 		},
 		"./lib/Redis/fromRedisBooleanValue": {
 			"import": "./dist/lib/Redis/fromRedisBooleanValue.mjs",
@@ -150,6 +181,10 @@
 		"./files/IUploadTemp": {
 			"import": "./dist/files/IUploadTemp.mjs",
 			"types": "./dist/files/IUploadTemp.d.mts"
+		},
+		"./files/IReEncodeLimits": {
+			"import": "./dist/files/IReEncodeLimits.mjs",
+			"types": "./dist/files/IReEncodeLimits.d.mts"
 		},
 		"./files/moveImageFile": {
 			"import": "./dist/files/moveImageFile.mjs",
@@ -343,9 +378,17 @@
 			"import": "./dist/graphQL/models/MongoDB/log/LogStatsGraphql.mjs",
 			"types": "./dist/graphQL/models/MongoDB/log/LogStatsGraphql.d.mts"
 		},
+		"./graphQL/models/MongoDB/log/LogStatsGraphqlObjectId": {
+			"import": "./dist/graphQL/models/MongoDB/log/LogStatsGraphqlObjectId.mjs",
+			"types": "./dist/graphQL/models/MongoDB/log/LogStatsGraphqlObjectId.d.mts"
+		},
 		"./graphQL/models/MongoDB/log/LogThrow": {
 			"import": "./dist/graphQL/models/MongoDB/log/LogThrow.mjs",
 			"types": "./dist/graphQL/models/MongoDB/log/LogThrow.d.mts"
+		},
+		"./graphQL/models/MongoDB/log/LogThrowObjectId": {
+			"import": "./dist/graphQL/models/MongoDB/log/LogThrowObjectId.mjs",
+			"types": "./dist/graphQL/models/MongoDB/log/LogThrowObjectId.d.mts"
 		},
 		"./graphQL/models/MongoDB/UserBase": {
 			"import": "./dist/graphQL/models/MongoDB/UserBase.mjs",
@@ -1155,6 +1198,10 @@
 			"import": "./dist/koa/tdwKoaErrorHandler.mjs",
 			"types": "./dist/koa/tdwKoaErrorHandler.d.mts"
 		},
+		"./lib/db/ensurePendingRegistrationTtl": {
+			"import": "./dist/lib/db/ensurePendingRegistrationTtl.mjs",
+			"types": "./dist/lib/db/ensurePendingRegistrationTtl.d.mts"
+		},
 		"./lib/db/log/hitStat": {
 			"import": "./dist/lib/db/log/hitStat.mjs",
 			"types": "./dist/lib/db/log/hitStat.d.mts"
@@ -1226,6 +1273,10 @@
 		"./lib/encryptPassword": {
 			"import": "./dist/lib/encryptPassword.mjs",
 			"types": "./dist/lib/encryptPassword.d.mts"
+		},
+		"./lib/escapeHtml": {
+			"import": "./dist/lib/escapeHtml.mjs",
+			"types": "./dist/lib/escapeHtml.d.mts"
 		},
 		"./lib/hash": {
 			"import": "./dist/lib/hash.mjs",
@@ -1438,8 +1489,9 @@
 		"mariadb": "^3.5.5",
 		"meshoptimizer": "^1.3.0",
 		"mocha": "^12.0.3",
+		"mongodb": "~7.9",
 		"mongodb-memory-server": "^11.4.0",
-		"mongoose": "^9.12.3",
+		"mongoose": "^9.13.1",
 		"mupdf": "^1.28.6",
 		"patch-package": "8.0.1",
 		"pg": "^8.23.1",

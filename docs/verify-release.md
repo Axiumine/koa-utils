@@ -2,7 +2,7 @@
 
 Independent checks are available for the releases of `@axiumine/koa-utils`:
 
-1. the git tag for the version is signed by a maintainer (every tag from `v5.0.0` on),
+1. the git tag for the version is signed by a maintainer (every tag from `v5.0.0` to `v11.0.0` except `v9.1.0`, section 1),
 2. the tarball on npm can be rebuilt from that tag, byte for byte (checked for `7.1.0`, section 2), and
 3. the tarball of a release published by the GitHub Actions release workflow is covered by a signed build attestation (section 4 says which releases that is).
 
@@ -10,7 +10,7 @@ Together they let you confirm that what npm served you is what a maintainer tagg
 
 ## 1. The signed tag
 
-Every release tag from `v5.0.0` on is an SSH-signed annotated tag; GitHub reports each of them as verified. The older `v3.7.3` tag carries a signature block that does not verify, so treat it as unsigned.
+Every release tag from `v5.0.0` to `v11.0.0` is an SSH-signed annotated tag, except `v9.1.0`; GitHub reports each of those as verified. `v9.1.0` is a lightweight tag on a merge commit that GitHub made and signed: it carries no signature of a maintainer, `git tag -v v9.1.0` refuses it, and for that release the build attestation (section 4) is the check. 9.0.0 was never published and has no tag. The older `v3.7.3` tag carries a signature block that does not verify, so treat it as unsigned.
 
 | | |
 |---|---|
@@ -54,7 +54,7 @@ shasum axiumine-koa-utils-7.1.0.tgz
 npm view @axiumine/koa-utils@7.1.0 dist.shasum --registry=https://registry.npmjs.org/
 ```
 
-The two hashes must be equal. For `7.1.0` both are `929095345ef34839854802bed6b17c8040c99d7d`; this was checked on 2026-10-30 with Node.js 24.18, Yarn 1.22 and npm 12. Node.js 24 or 26 and Yarn 4 (through Corepack) are what `package.json` and [CONTRIBUTING.md](../CONTRIBUTING.md) ask for. The `7.1.0` check above used Yarn 1 because that release's lockfile was a Yarn 1 lockfile: on a checkout from before the Yarn 4 migration use Yarn 1.22 and `yarn install --frozen-lockfile --ignore-scripts` instead; other toolchains are not covered by the promise. Only 7.1.0 has been checked this way, and CI checks on every change that two clean builds are byte-identical.
+The two hashes must be equal. For `7.1.0` both are `929095345ef34839854802bed6b17c8040c99d7d`; this was checked on 2026-10-30 with Node.js 24.18, Yarn 1.22 and npm 12. Node.js 24 or 26 and Yarn 4 (through Corepack) are what `package.json` and [CONTRIBUTING.md](../CONTRIBUTING.md) ask for. The `7.1.0` check above used Yarn 1 because that release's lockfile was a Yarn 1 lockfile: on a checkout from before the Yarn 4 migration use Yarn 1.22 and `yarn install --frozen-lockfile --ignore-scripts` instead; other toolchains are not covered by the promise. Only 7.1.0 has been checked this way. CI builds `dist/` twice on every push to `main` and every pull request that changes more than documentation, and fails unless the SHA-256 sums of the files of the two builds are equal (it compares the files of `dist/`, not the tarball).
 
 ## 3. Registry signatures
 
@@ -75,7 +75,7 @@ npm audit signatures
 
 `gh attestation verify` exits 0 when the bundle is valid for that exact file and was produced by `.github/workflows/release.yml` of the `Axiumine/koa-utils` repository (`--repo` alone checks only the repository; a bundle from another workflow of the same repository fails with `--signer-workflow`). For `7.1.1` the signer is `release.yml@refs/tags/v7.1.1`, the predicate type is `https://slsa.dev/provenance/v1`, and the tarball's SHA-1 (`abe72fc251b2001eac9e4ca9e2ae5a93b3426041`) is the same as `npm view @axiumine/koa-utils@7.1.1 dist.shasum` reports.
 
-`7.1.1` is the first release published through the workflow ([run 41154050633](https://github.com/Axiumine/koa-utils/actions/runs/41154050633)). Versions up to and including `7.1.0` were not published through the workflow and have no tarball attestation. For them use sections 1 and 2: tags from `v5.0.0` on are signed (section 1), while versions before that have no signed tag, and `7.1.0` is the only version whose tarball was rebuilt byte for byte (section 2). A later version published by hand with `yarn upload` also has no attestation.
+`7.1.1` is the first release published through the workflow ([run 41154050633](https://github.com/Axiumine/koa-utils/actions/runs/41154050633)). Versions up to and including `7.1.0` were not published through the workflow and have no tarball attestation. For them use sections 1 and 2: the tags from `v5.0.0` to `v7.1.0` are signed (section 1), while versions before that have no signed tag, and `7.1.0` is the only version whose tarball was rebuilt byte for byte (section 2). A later version published by hand with `yarn upload` also has no attestation.
 
 ## When the signing key changes
 

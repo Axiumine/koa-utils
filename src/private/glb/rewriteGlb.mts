@@ -36,17 +36,8 @@ function keepMeshopt(document: Document): void {
 		?.setRequired(true)
 }
 
-/**
- * Read the file with glTF Transform (which decodes the meshopt data, so a stream that does not decode is rejected
- * here), then write a new one: no `extras`, no extension nobody allowed, no unused data, textures re-encoded by
- * `sharp`, one embedded buffer. Never throws on a hostile file.
- */
-export async function rewriteGlb(io: WebIO, input: Uint8Array, policy: IGlbPolicy, stats: IGlbStats): Promise<IRewriteResult> {
-	const read = await readDocument(io, input)
-	if ('reason' in read) {
-		return failed([read.reason])
-	}
-	const { document } = read
+/** The write phase: clean the document, re-encode its textures, write one GLB. Anything it throws is the caller's to catch. */
+async function writeDocument(io: WebIO, document: Document, policy: IGlbPolicy, stats: IGlbStats): Promise<IRewriteResult> {
 	stripExtras(document)
 	await document.transform(prune({ keepLeaves: true, keepAttributes: true, keepSolidTextures: true }))
 	const reasons = await reencodeTextures(document, policy, stats)
@@ -55,4 +46,23 @@ export async function rewriteGlb(io: WebIO, input: Uint8Array, policy: IGlbPolic
 	}
 	keepMeshopt(document)
 	return { glb: await io.writeBinary(document), reasons: [] }
+}
+
+/**
+ * Read the file with glTF Transform (which decodes the meshopt data, so a stream that does not decode is rejected
+ * here), then write a new one: no `extras`, no extension nobody allowed, no unused data, textures re-encoded by
+ * `sharp`, one embedded buffer. Never throws on a hostile file: a failure while reading or while writing is a reason.
+ * The writer can fail on data the validator accepts, for instance the meshopt encoder asserts on a `TRIANGLES`
+ * primitive whose index count is not a multiple of 3 (`REWRITE_FAILED`).
+ */
+export async function rewriteGlb(io: WebIO, input: Uint8Array, policy: IGlbPolicy, stats: IGlbStats): Promise<IRewriteResult> {
+	const read = await readDocument(io, input)
+	if ('reason' in read) {
+		return failed([read.reason])
+	}
+	try {
+		return await writeDocument(io, read.document, policy, stats)
+	} catch {
+		return failed([{ code: 'REWRITE_FAILED', message: 'the glTF writer could not write a clean copy of the file' }])
+	}
 }

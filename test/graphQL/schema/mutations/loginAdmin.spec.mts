@@ -14,6 +14,9 @@ import sinon from 'sinon'
 import mongoose, { Types } from 'mongoose'
 
 import { expectGraphQLErrorAsync } from '../../../helpers/assertGraphQLError.mjs'
+import { FAKE_SEED_STAMP, fakeRedisMulti, type IFakeMulti } from '../../../helpers/fakeRedisMulti.mjs'
+import { useRedisKey } from '../../../helpers/redisKeyEnv.mjs'
+import '../../../helpers/refreshCookieEnv.mjs'
 
 // ---------------------------------------------------------------------------
 
@@ -57,18 +60,18 @@ function fakeAdminUser(overrides: Partial<{ account: object; login: object }> = 
 // ---------------------------------------------------------------------------
 
 describe('loginAdmin — resolve (deep stubs)', () => {
+	useRedisKey()
 	let startSessionStub: sinon.SinonStub
 	let findOneStub: sinon.SinonStub
 	let updateOneStub: sinon.SinonStub
-	let hSetStub: sinon.SinonStub
+	let multi: IFakeMulti
 	let accountDisabledStub: sinon.SinonStub
 
 	beforeEach(async () => {
 		startSessionStub = sinon.stub(mongoose, 'startSession').resolves(makeSession() as never)
 		findOneStub = sinon.stub(UserAdminKoaUtils, 'findOne')
 		updateOneStub = sinon.stub(UserAdminKoaUtils, 'updateOne').resolves({ modifiedCount: 1 } as never)
-		hSetStub = sinon.stub(redisClient, 'hSet').resolves(0)
-		sinon.stub(redisClient, 'expire').resolves(1)
+		multi = fakeRedisMulti()
 		sinon.stub(redisClient, 'del').resolves(0)
 		accountDisabledStub = sinon.stub(SocketLabsLib.prototype, 'accountDisabled').resolves()
 
@@ -92,7 +95,10 @@ describe('loginAdmin — resolve (deep stubs)', () => {
 		) as { accessToken: string }
 
 		expect(result).to.have.property('accessToken').that.is.a('string').and.not.equal('')
-		expect(hSetStub.called).to.equal(true)
+		expect(multi.sessionWrites(), 'access + refresh session written').to.have.lengthOf(2)
+		// both hashes carry ensure's mark (fake: FAKE_SEED_STAMP). Ensure ran first.
+		expect(multi.sessionWrites().map((w) => (w.data as { stamp?: string }).stamp)).to.deep.equal([FAKE_SEED_STAMP, FAKE_SEED_STAMP])
+		expect(multi.execs[0]?.map((op) => op.command), 'the stamp ensure is the first Redis transaction').to.deep.equal(['setNX', 'expire', 'get'])
 		expect((ctx.cookies.set as sinon.SinonStub).calledWith('refresh_token')).to.equal(true)
 		// Session must be closed on the SUCCESS path too, not only when the transaction throws.
 		// Moving endSession() out of `finally` into `catch` leak a mongoose ClientSession on every
@@ -138,8 +144,7 @@ describe('loginAdmin — resolve (deep stubs)', () => {
 		sinon.stub(mongoose, 'startSession').resolves(makeSession() as never)
 		sinon.stub(UserAdminKoaUtils, 'findOne').returns(makeQuery(fakeAdminUser()))
 		sinon.stub(UserAdminKoaUtils, 'updateOne').resolves({ modifiedCount: 1 } as never)
-		sinon.stub(redisClient, 'hSet').resolves(0)
-		sinon.stub(redisClient, 'expire').resolves(1)
+		fakeRedisMulti()
 		sinon.stub(redisClient, 'del').resolves(0)
 		sinon.stub(SocketLabsLib.prototype, 'accountDisabled').resolves()
 		const bcryptMod = (await import('@node-rs/bcrypt')).default

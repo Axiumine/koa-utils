@@ -44,7 +44,7 @@ describe('signUp — mutation guards', () => {
 		sinon.stub(mongoose, 'startSession').resolves(makeSession() as never)
 		const findOneStub = sinon.stub(UserBase, 'findOne').returns(makeQuery(null) as never)
 		sinon.stub(UserBase, 'create').resolves([] as never)
-		const sendEmailVerifyStub = sinon.stub(SocketLabsLib.prototype, 'sendEmailVerify').resolves()
+		const sendEmailVerifyStub = sinon.stub(SocketLabsLib.prototype, 'sendEmailVerify').resolves(true)
 		const bcrypt = (await import('@node-rs/bcrypt')).default
 		sinon.stub(bcrypt, 'hash').resolves('$hashed$')
 

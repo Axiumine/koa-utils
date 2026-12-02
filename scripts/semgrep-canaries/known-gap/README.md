@@ -26,6 +26,14 @@ decision, not a rule-authoring one. The standing mitigation is the invariant
 documented at each write site: `ctx.state.user.refreshToken` is only ever set from
 `verifySignedRefreshToken`'s return value.
 
+**A filter built in a helper in a shape the helper rule does not match.**
+`dynamic-filter-key-helper` matches a computed key at the top level of a returned
+object literal, or inside a spread of a ternary in it. A returned conditional
+(`nosql-helper-returned-conditional.ts`), `Object.assign`, a spread of a literal, an
+object filled by index or returned by name, and a key nested below the top level are
+not matched; the first of these is the tripwire here. The standing mitigation is a hand
+review of `src/private/lib/access/db/abandonFilter.mts` when it changes.
+
 **Consumer misuse of the public API.** Out of reach of any analysis of this repo,
 by construction. `assertNoTraversal` is the runtime guard at that boundary.
 

@@ -6,6 +6,7 @@ import { signUp } from '../../../../dist/graphQL/schema/mutations/signUp.mjs'
 import { updatePassword } from '../../../../dist/graphQL/schema/mutations/updatePassword.mjs'
 
 import { expectGraphQLErrorAsync } from '../../../helpers/assertGraphQLError.mjs'
+import '../../../helpers/refreshCookieEnv.mjs'
 
 // All these resolvers run `checkEmailLen` / `checkPwdLen` BEFORE startSession → drive them with a
 // stub ctx, assert the synchronous validation throw.

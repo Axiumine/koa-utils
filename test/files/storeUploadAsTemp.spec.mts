@@ -285,6 +285,41 @@ describe('storeUploadAsTemp — options object', () => {
 		})
 	}
 
+	it('SECURITY: the number form refuses NaN before the upload is read, as the options form does', async () => {
+		// NaN = unset env var through Number(). `size > NaN` always false → before the fix no cap at all.
+		let read = false
+		const upload = Promise.resolve({
+			createReadStream: () => {
+				read = true
+				return createReadStream('/dev/null')
+			},
+			filename: 'a.png',
+			mimetype: 'image/png',
+			encoding: '7bit'
+		})
+
+		const err = await failure(storeUploadAsTemp(upload, Number.NaN))
+
+		expect(err).to.be.instanceOf(TypeError)
+		expect(err.message).to.equal('Invalid maxFileSize: expected a number, not NaN')
+		expect(read).to.equal(false)
+	})
+
+	it('the number form keeps its other values: Infinity is no limit, a negative one refuses every byte', async () => {
+		const big = await storeUploadAsTemp(makeUploadFromBuffer(Buffer.alloc(100), 'a.png'), Number.POSITIVE_INFINITY)
+		createdFiles.push(big.filePath)
+		expect(statSync(big.filePath).size).to.equal(100)
+
+		const err = await failure(storeUploadAsTemp(makeUploadFromBuffer(Buffer.alloc(1), 'a.png'), -1))
+
+		expect(err.message).to.equal('File size exceeds the limit of -1 bytes')
+
+		// size checked per 'data' chunk only → empty upload has none → accepted, as with 0 (docs say so)
+		const empty = await storeUploadAsTemp(makeUploadFromBuffer(Buffer.alloc(0), 'a.png'), -1)
+		createdFiles.push(empty.filePath)
+		expect(statSync(empty.filePath).size).to.equal(0)
+	})
+
 	it('the number form is used as it is: 0 accepts an empty upload only', async () => {
 		const ok = await storeUploadAsTemp(makeUploadFromBuffer(Buffer.alloc(0), 'a.png'), 0)
 		createdFiles.push(ok.filePath)
@@ -292,5 +327,168 @@ describe('storeUploadAsTemp — options object', () => {
 		const err = await failure(storeUploadAsTemp(makeUploadFromBuffer(Buffer.alloc(1), 'a.png'), 0))
 
 		expect(err.message).to.equal('File size exceeds the limit of 0 bytes')
+	})
+})
+
+describe('storeUploadAsTemp — stored name, allowed extensions, mode', () => {
+	let dir: string
+	let reads: number
+
+	// src file per upload: real stream. `reads` = how often the upload was opened
+	const upload = (filename: string) => {
+		const srcPath = path.join(dir, '.src')
+		writeFileSync(srcPath, 'hello')
+		return Promise.resolve({
+			createReadStream: () => {
+				reads++
+				return createReadStream(srcPath)
+			},
+			filename,
+			mimetype: 'x/y',
+			encoding: '7bit'
+		})
+	}
+
+	const failure = async (run: Promise<unknown>) => {
+		try {
+			await run
+		} catch (e) {
+			return e as Error
+		}
+		return expect.fail('expected a rejection')
+	}
+
+	const stored = () => readdirSync(dir).filter((name) => name !== '.src')
+	const permissionBits = (file: string) => statSync(file).mode & 0o777
+
+	beforeEach(() => {
+		dir = mkdtempSync(path.join(os.tmpdir(), 'store.name.'))
+		reads = 0
+	})
+
+	afterEach(() => {
+		rmSync(dir, { recursive: true, force: true })
+	})
+
+	describe('extension kept in the stored name', () => {
+		// client ext = only client-chosen part of the name. Kept only if dot + 1..16 [a-z0-9] after toLowerCase
+		for (const [filename, kept] of [
+			['photo.JPG', '.jpg'],
+			['model.glb', '.glb'],
+			['a.tar.gz', '.gz'],
+			['a.7z', '.7z'],
+			['a.0', '.0'],
+			[`a.${'x'.repeat(16)}`, `.${'x'.repeat(16)}`],
+			['noextension', ''],
+			['.htaccess', ''],
+			['a.', ''],
+			[`a.${'x'.repeat(17)}`, ''],
+			['a.p hp', ''],
+			['a.jpg ', ''],
+			['a.<script>', ''],
+			['a.é', ''],
+			['a.‮gpj', ''],
+			['a.\0pdf', ''],
+			['a.html\n', '']
+		] as const) {
+			it(`SECURITY: ${JSON.stringify(filename)} is stored as a uuid${kept === '' ? ' with no extension' : ` and ${kept}`}`, async () => {
+				const result = await storeUploadAsTemp(upload(filename), { dir })
+
+				expect(result.fileName).to.match(new RegExp(`^[0-9a-f-]{36}${kept.replace('.', '\\.')}$`))
+				expect(result.filePath).to.equal(path.join(dir, result.fileName))
+				expect(stored()).to.deep.equal([result.fileName])
+				expect(result.originalFilename).to.equal(filename)
+			})
+		}
+	})
+
+	describe('allowedExtensions', () => {
+		it('an upload whose extension is on the list is stored, whatever the case', async () => {
+			const result = await storeUploadAsTemp(upload('Photo.PNG'), { dir, allowedExtensions: ['.jpg', '.png'] })
+
+			expect(result.fileName).to.match(/\.png$/)
+			expect(stored()).to.deep.equal([result.fileName])
+		})
+
+		for (const filename of ['a.exe', 'a.html', 'a.pngx', 'a', 'a.', '.png', 'png', 'a.p ng', 'a.\0png', 'a.png.exe']) {
+			it(`SECURITY: ${JSON.stringify(filename)} is refused before the upload is opened: no read, no file`, async () => {
+				const err = await failure(storeUploadAsTemp(upload(filename), { dir, allowedExtensions: ['.jpg', '.png'] }))
+
+				expect(err.message).to.equal('Invalid file extension')
+				expect(err).to.not.be.instanceOf(TypeError)
+				expect(reads).to.equal(0)
+				expect(stored()).to.deep.equal([])
+			})
+		}
+
+		it('no list → no check', async () => {
+			const result = await storeUploadAsTemp(upload('a.exe'), { dir, allowedExtensions: undefined })
+
+			expect(result.fileName).to.match(/\.exe$/)
+		})
+
+		for (const allowedExtensions of [[], ['jpg'], ['.JPG'], '.jpg', null, [1]]) {
+			it(`${JSON.stringify(allowedExtensions)} → TypeError before the upload is opened`, async () => {
+				const err = await failure(storeUploadAsTemp(upload('a.jpg'), { dir, allowedExtensions: allowedExtensions as never }))
+
+				expect(err).to.be.instanceOf(TypeError)
+				expect(err.message).to.equal(
+					"Invalid allowedExtensions: expected a non-empty array of lower-case extensions such as ['.jpg']"
+				)
+				expect(reads).to.equal(0)
+			})
+		}
+	})
+
+	describe('mode', () => {
+		let umask: number
+
+		beforeEach(() => {
+			umask = process.umask(0o002)
+		})
+
+		afterEach(() => {
+			process.umask(umask)
+		})
+
+		for (const mode of [0o600, 0o640, 0o444]) {
+			it(`SECURITY: mode ${mode.toString(8)} gives the stored file that mode`, async () => {
+				const result = await storeUploadAsTemp(upload('a.png'), { dir, mode })
+
+				expect(permissionBits(result.filePath).toString(8)).to.equal(mode.toString(8))
+			})
+		}
+
+		it('the umask masks the mode', async () => {
+			process.umask(0o027)
+
+			const result = await storeUploadAsTemp(upload('a.png'), { dir, mode: 0o666 })
+
+			expect(permissionBits(result.filePath).toString(8)).to.equal('640')
+		})
+
+		it('no mode: the default of Node.js, 0o666 minus the umask, in the options form and in the number form', async () => {
+			process.umask(0o027)
+
+			const options = await storeUploadAsTemp(upload('a.png'), { dir })
+			const explicit = await storeUploadAsTemp(upload('a.png'), { dir, mode: undefined })
+			const number = await storeUploadAsTemp(upload('a.png'), 1000)
+
+			expect(permissionBits(options.filePath).toString(8)).to.equal('640')
+			expect(permissionBits(explicit.filePath).toString(8)).to.equal('640')
+			expect(permissionBits(number.filePath).toString(8)).to.equal('640')
+			unlinkSync(number.filePath)
+		})
+
+		for (const mode of [0, -1, 0o1000, 0o4755, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '600']) {
+			it(`SECURITY: mode ${String(mode)} (${typeof mode}) → TypeError before the upload is opened`, async () => {
+				const err = await failure(storeUploadAsTemp(upload('a.png'), { dir, mode: mode as number }))
+
+				expect(err).to.be.instanceOf(TypeError)
+				expect(err.message).to.equal('Invalid mode: expected a whole number from 1 to 511')
+				expect(reads).to.equal(0)
+				expect(stored()).to.deep.equal([])
+			})
+		}
 	})
 })

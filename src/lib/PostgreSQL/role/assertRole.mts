@@ -30,6 +30,8 @@ import type { IRolePool } from './IRolePool.mjs'
  * 6. Each expected grant is held, checked with the catalog privilege functions (`has_schema_privilege`,
  *    `has_table_privilege`, `has_column_privilege`, `has_sequence_privilege`, `has_function_privilege`) for
  *    `current_user`. The first one that is not held is named, object and privilege.
+ *    The schema and the table are looked up as quoted identifiers, so their case counts: `Sales.Orders` is never
+ *    answered by `sales.orders`.
  *
  * The expected grants are a parameter: a list of `{ object, privilege }` pairs (and `columns` for a column-level
  * grant). Nothing about any particular role is built in.

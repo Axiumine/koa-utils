@@ -19,27 +19,27 @@
 		"typesOnly": []
 	},
 	"@gltf-transform/core": {
-		"runtime": [
+		"runtime": [],
+		"lazy": [
 			"./files/sanitiseGlb",
 			"./files/sanitiseGlbFile"
 		],
-		"lazy": [],
 		"typesOnly": []
 	},
 	"@gltf-transform/extensions": {
-		"runtime": [
+		"runtime": [],
+		"lazy": [
 			"./files/sanitiseGlb",
 			"./files/sanitiseGlbFile"
 		],
-		"lazy": [],
 		"typesOnly": []
 	},
 	"@gltf-transform/functions": {
-		"runtime": [
+		"runtime": [],
+		"lazy": [
 			"./files/sanitiseGlb",
 			"./files/sanitiseGlbFile"
 		],
-		"lazy": [],
 		"typesOnly": []
 	},
 	"@node-rs/bcrypt": {
@@ -85,6 +85,9 @@
 			"./koa/router/verifyEmail",
 			"./koa/tdwKoaErrorHandler",
 			"./lib/MongoDB/throwMongoErrors",
+			"./lib/Redis/ensureUserStamp",
+			"./lib/Redis/readUserStamp",
+			"./lib/Redis/revokeUserSessions",
 			"./lib/access/createResetPwdFlow",
 			"./lib/access/createVerifyEmailFlow",
 			"./lib/access/resetPwdMailer",
@@ -124,6 +127,9 @@
 			"./koa/middleware/authenticatedResourceHandler",
 			"./koa/router/verifyEmail",
 			"./koa/tdwKoaErrorHandler",
+			"./lib/Redis/ensureUserStamp",
+			"./lib/Redis/readUserStamp",
+			"./lib/Redis/revokeUserSessions",
 			"./lib/access/createResetPwdFlow",
 			"./lib/access/createVerifyEmailFlow",
 			"./lib/access/resetPwdMailer",
@@ -164,11 +170,11 @@
 		"typesOnly": []
 	},
 	"gltf-validator": {
-		"runtime": [
+		"runtime": [],
+		"lazy": [
 			"./files/sanitiseGlb",
 			"./files/sanitiseGlbFile"
 		],
-		"lazy": [],
 		"typesOnly": []
 	},
 	"graphql": {
@@ -276,11 +282,11 @@
 		"typesOnly": []
 	},
 	"meshoptimizer": {
-		"runtime": [
+		"runtime": [],
+		"lazy": [
 			"./files/sanitiseGlb",
 			"./files/sanitiseGlbFile"
 		],
-		"lazy": [],
 		"typesOnly": []
 	},
 	"mongoose": {
@@ -290,7 +296,9 @@
 			"./graphQL/models/MongoDB/log/DevStatsGraphQLCalls",
 			"./graphQL/models/MongoDB/log/LogGlobalError",
 			"./graphQL/models/MongoDB/log/LogStatsGraphql",
+			"./graphQL/models/MongoDB/log/LogStatsGraphqlObjectId",
 			"./graphQL/models/MongoDB/log/LogThrow",
+			"./graphQL/models/MongoDB/log/LogThrowObjectId",
 			"./graphQL/schema/mutations/emailChangeHashVerify",
 			"./graphQL/schema/mutations/login4Ever",
 			"./graphQL/schema/mutations/loginAdmin",
@@ -318,6 +326,7 @@
 			"./koa/middleware/authenticatedAuthorizationHandler/verifySignedRefreshToken",
 			"./koa/middleware/debug",
 			"./lib/access/accessPaths",
+			"./lib/db/ensurePendingRegistrationTtl",
 			"./lib/db/log/logGraphql"
 		]
 	},
@@ -346,9 +355,15 @@
 			"./graphQL/schema/mutations/refresh",
 			"./koa/middleware/authenticatedAuthorizationHandler",
 			"./koa/middleware/authenticatedLogoutHandler",
-			"./koa/middleware/authenticatedResourceHandler"
+			"./koa/middleware/authenticatedResourceHandler",
+			"./lib/Redis/ensureUserStamp",
+			"./lib/Redis/readUserStamp",
+			"./lib/Redis/revokeUserSessions"
 		],
-		"lazy": [],
+		"lazy": [
+			"./graphQL/schema/mutations/updatePassword",
+			"./lib/access/createResetPwdFlow"
+		],
 		"typesOnly": []
 	},
 	"reflect-metadata": {
@@ -357,7 +372,9 @@
 		"typesOnly": []
 	},
 	"sequelize": {
-		"runtime": [],
+		"runtime": [
+			"./dataSources/MariaDB"
+		],
 		"lazy": [],
 		"typesOnly": []
 	},
@@ -373,11 +390,12 @@
 			"./files/reEncodeToJpeg",
 			"./files/reEncodeToPng",
 			"./files/reEncodeToWebp",
-			"./files/sanitiseGlb",
-			"./files/sanitiseGlbFile",
 			"./files/uploadTempImage"
 		],
-		"lazy": [],
+		"lazy": [
+			"./files/sanitiseGlb",
+			"./files/sanitiseGlbFile"
+		],
 		"typesOnly": []
 	}
 }

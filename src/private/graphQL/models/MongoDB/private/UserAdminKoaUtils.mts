@@ -1,3 +1,5 @@
+import { createOmitSecretPaths } from '@private/lib/access/omitSecretPaths.mjs'
+import { logIndexFailures } from '@private/lib/logIndexFailures.mjs'
 import { model, Schema, Types } from 'mongoose'
 
 export interface IInfoUserAdminForLogin {
@@ -51,6 +53,13 @@ interface IUserAdminKoaUtilsSchema {
 	__v?: number
 }
 
+/**
+ * The paths `select: false` and the `toJSON` transform keep out: the password hash and the token slot. This model has no
+ * reset slot. The transform runs once per serialised root document, so a sub-document serialised on its own (`doc.login`,
+ * `doc.account`, `doc.account.email`) still prints its secret; a global `toJSON` transform of the consumer is chained.
+ */
+const ADMIN_SECRET_PATHS = ['login.password', 'account.email.hash'] as const
+
 const UserAdminKoaUtilsSchema: Schema<IUserAdminKoaUtilsSchema> = new Schema(
 	{
 		login: {
@@ -62,7 +71,8 @@ const UserAdminKoaUtilsSchema: Schema<IUserAdminKoaUtilsSchema> = new Schema(
 				},
 				password: {
 					type: String,
-					required: true
+					required: true,
+					select: false
 				},
 				firstLogin: {
 					type: Date,
@@ -95,7 +105,8 @@ const UserAdminKoaUtilsSchema: Schema<IUserAdminKoaUtilsSchema> = new Schema(
 						},
 						hash: {
 							type: String,
-							required: false
+							required: false,
+							select: false
 						},
 						newEmailTmp: {
 							type: String,
@@ -159,8 +170,14 @@ const UserAdminKoaUtilsSchema: Schema<IUserAdminKoaUtilsSchema> = new Schema(
 		}
 	},
 	{
-		collection: 'userAdmin'
+		collection: 'userAdmin',
+		toJSON: { transform: createOmitSecretPaths(ADMIN_SECRET_PATHS) }
 	}
 )
 
-export default model<IUserAdminKoaUtilsSchema>('UserAdminKoaUtils', UserAdminKoaUtilsSchema)
+// Unique, like `UserBase`: one admin row per login address. MongoDB refuses to build it over duplicates, and the refusal is logged.
+UserAdminKoaUtilsSchema.index({ 'login.email': 1 }, { unique: true })
+
+const UserAdminKoaUtils = model<IUserAdminKoaUtilsSchema>('UserAdminKoaUtils', UserAdminKoaUtilsSchema)
+logIndexFailures(UserAdminKoaUtils, 'UserAdminKoaUtils')
+export default UserAdminKoaUtils

@@ -9,6 +9,7 @@
  * - queryRet !== null + account.deleted falsy + account.disabled truthy → return null
  * - queryRet !== null + resetDateReq !== undefined + resetHash a string → resetHash = that hash
  * - queryRet !== null + resetDateReq !== undefined + resetHash absent → resetHash stay null
+ * - queryRet !== null + resetDateReq !== undefined + resetHash '' (empty string) → resetHash stay null
  * - queryRet !== null + resetDateReq === undefined → resetHash stay null
  * - queryRet.personalData?.name truthy → name used as-is
  * - queryRet.personalData undefined → name fall back to ''
@@ -182,6 +183,38 @@ describe('getResetPwd', () => {
 			name: 'Bob'
 		})
 		expect(result?.resetHash).to.not.equal('undefined')
+	})
+
+	it('SECURITY: a stored empty-string hash is no secret → resetHash null, never ""', async () => {
+		// safeEqualSecret('', '') is true and the GraphQL `hash: String!` arg accept '' → a layout default or a
+		// migration storing '' would let an anonymous caller reset the password by sending ''. '' = absent.
+		const id = new Types.ObjectId()
+		const resetDateReq = new Date()
+		findOneStub.returns(
+			makeFindOneChain({
+				_id: id,
+				personalData: { name: 'Heidi' },
+				account: { resetDateReq, resetHash: '' }
+			})
+		)
+
+		const result = await getResetPwd(fakeSession, 'empty-hash@test.com')
+
+		expect(result?.resetHash).to.equal(null)
+	})
+
+	it('a one-character stored hash is still a hash (the empty string is the only refused string)', async () => {
+		findOneStub.returns(
+			makeFindOneChain({
+				_id: new Types.ObjectId(),
+				personalData: { name: 'Ivan' },
+				account: { resetDateReq: new Date(), resetHash: 'x' }
+			})
+		)
+
+		const result = await getResetPwd(fakeSession, 'short-hash@test.com')
+
+		expect(result?.resetHash).to.equal('x')
 	})
 
 	it('SECURITY: a live account.email.hash never stands in for a missing account.resetHash', async () => {
