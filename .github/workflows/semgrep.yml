@@ -2,12 +2,11 @@ name: Semgrep
 
 on:
   workflow_dispatch:
+  # Branch flow: SAST is part of the CANDIDATE suite. It runs on the push to staging (main-protection requires `SAST` on the
+  # staging tip) and on a manual dispatch, on no pull request. The same ruleset and canaries run in the pre-push hook.
   push:
     branches:
-      - main
-  pull_request:
-    branches:
-      - main
+      - staging
 
 permissions:
   contents: read

@@ -112,16 +112,29 @@ jobs:
           fi
 
       # qodana.yml reports after the fact; this makes it a gate before publish.
-      - name: Require a green Qodana run for this commit
+      # Two runs count. A green run on this very commit (any event: a manual dispatch on the tag commit
+      # counts). Or a green run of a push event on a commit with the same tree: a promotion merge commit on
+      # main is a new commit that no run has seen, but its tree is the tree of the staging tip that
+      # qodana.yml analysed on the push to staging, and static analysis depends on the files, not on the
+      # commit that holds them. Only push runs count for the tree match, because a pull_request run
+      # analyses the merge ref, not the tree of its head commit.
+      - name: Require a green Qodana run for this commit or its tree
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          green="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/qodana.yml/runs?head_sha=${GITHUB_SHA}&per_page=20" \
+          tree="$(git rev-parse "${GITHUB_SHA}^{tree}")"
+          if ! [[ "${tree}" =~ ^[0-9a-f]{40,64}$ ]]; then
+            echo "::error::Cannot read the tree of ${GITHUB_SHA}: '${tree}'"
+            exit 1
+          fi
+          by_sha="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/qodana.yml/runs?head_sha=${GITHUB_SHA}&per_page=20" \
             --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')"
-          if [ "${green}" -lt 1 ]; then
-            echo "::error::No green qodana.yml run for ${GITHUB_SHA}. Wait for it or re-run it, then re-run this workflow."
+          by_tree="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/qodana.yml/runs?event=push&status=success&per_page=100" \
+            --jq "[.workflow_runs[] | select(.head_commit.tree_id == \"${tree}\")] | length")"
+          if [ "$((by_sha + by_tree))" -lt 1 ]; then
+            echo "::error::No green qodana.yml run for ${GITHUB_SHA}, and no green push run on its tree ${tree}. Wait for it or re-run it, then re-run this workflow."
             exit 1
           fi
 

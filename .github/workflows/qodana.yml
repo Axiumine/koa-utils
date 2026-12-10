@@ -4,10 +4,11 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - main
-  pull_request:
-    branches:
-      - main
+      - staging
+
+# Branch flow: Qodana is part of the CANDIDATE suite, so it runs on the push to staging (main-protection requires it
+# on the staging tip) and on a manual dispatch. It runs on no pull request and on no push to dev or main. The
+# release.yml gate accepts the push run of staging for a tag on main, because a promotion merge commit has the same tree.
 
 # Read-only by default. A job that needs more declares it itself, so a job added
 # later without a `permissions:` block cannot silently inherit write access.
@@ -15,7 +16,7 @@ permissions:
   contents: read
 
 jobs:
-  # Docs-only pull requests skip the scan, see the `scope` job in ci.yml. Same job, same action.
+  # Kept from the pull request era, same job and action as ci.yml: a push or a dispatch always reports code == 'true'.
   scope:
     name: Scope
     runs-on: [self-hosted, Linux, X64]

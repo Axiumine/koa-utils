@@ -17,7 +17,7 @@ Scope: Qodana gate in `pre-commit`, mutation gate (StrykerJS, `pre-push`), npm p
 - Escape hatch `SKIP_QODANA=1 git commit`, narrower than `--no-verify` (keep coverage + lockfile gates). Owner only.
 - Exit code cover infra failure as well as findings. Red hook + empty report = infra, not finding. Check `.qodana/results/report/index.html` before believing block.
 - CI: `gh run list --workflow=qodana.yml` → `gh run view <id> --log-failed`. Red ≠ finding. Look for `can't pull image` / `couldn't create the container` first → `gh run rerun <id> --failed`.
-- `release.yml` `verify` require green `qodana.yml` run on tagged SHA → release-workflow path CI-gated. `yarn upload` path still gated by pre-commit hook only.
+- `release.yml` `verify` require green `qodana.yml` run on tagged SHA, or push run on same tree → release-workflow path CI-gated. `yarn upload` path still gated by pre-commit hook only.
 
 ## npm mirror — Yarn 4 lockfile stay hostless
 
