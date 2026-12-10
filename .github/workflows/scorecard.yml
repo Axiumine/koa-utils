@@ -6,7 +6,7 @@ on:
     - cron: '17 4 * * 1'
   push:
     branches:
-      - main
+      - dev
   workflow_dispatch:
 
 # Scorecard's publish API rejects workflow-level write permissions and workflow-level env/defaults.
@@ -16,6 +16,9 @@ permissions:
 jobs:
   analysis:
     name: Scorecard analysis
+    # Scorecard publishes results for the default branch only. The default branch is dev; the guard keeps a run on
+    # any other ref (a manual dispatch from another branch) from publishing.
+    if: github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
     permissions:
       # upload the SARIF file to the code scanning dashboard
