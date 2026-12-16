@@ -117,7 +117,7 @@ src/
 
 Area-scoped agent rules live in nested `CLAUDE.md` files, loaded on demand when an agent touches that directory: `src/graphQL/`, `src/koa/`, `src/lib/access/`, `src/private/`, `src/email/`, `src/files/`, `test/`, plus `.github/` (CI, release, deprecation rules) and `.githooks/` (Qodana gate, mutation gate, npm proxy rules). Repo-wide rules stay in the root `CLAUDE.md`. Not shipped — `files: ["dist"]`.
 
-Outside `src/`: `docs/code/` is the per-area reference (index `docs/code/README.md`); `docs/architecture.md`, `docs/security.md` and `docs/verify-release.md` are the design, the security model and the release verification pages; the community and policy files sit at the repo root (see section 9). The npm tarball holds `dist/` plus `package.json`, `README.md` and `LICENSE` only, so the `README.md` links to repo files are absolute GitHub URLs.
+Outside `src/`: `docs/code/` is the per-area reference (index `docs/code/README.md`); `docs/architecture.md`, `docs/security.md` and `docs/verify-release.md` are the design, the security model and the release verification pages; `docs/images/` holds the logo the `README.md` shows; the community and policy files sit at the repo root (see section 9). The npm tarball holds `dist/` plus `package.json`, `README.md` and `LICENSE` only, so the `README.md` links to repo files are absolute GitHub URLs.
 
 ---
 

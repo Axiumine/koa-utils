@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+	<title id="title">koa-utils</title>
+	<desc id="desc">A letter K inside a hexagonal nut; the upper arm of the K is a koa leaf.</desc>
+	<defs>
+		<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+			<stop offset="0" stop-color="#3b82f6"/>
+			<stop offset="1" stop-color="#1d4ed8"/>
+		</linearGradient>
+		<linearGradient id="leaf" x1="0" y1="1" x2="1" y2="0">
+			<stop offset="0" stop-color="#93c5fd"/>
+			<stop offset="1" stop-color="#dbeafe"/>
+		</linearGradient>
+	</defs>
+	<rect width="512" height="512" rx="112" fill="url(#bg)"/>
+	<path d="M256 76 411.9 166v180L256 436 100.1 346V166Z" fill="none" stroke="#f8fafc" stroke-width="28" stroke-linejoin="round"/>
+	<g fill="none" stroke="#f8fafc" stroke-width="36" stroke-linecap="round">
+		<path d="M206 180v152"/>
+		<path d="M238 264l72 72"/>
+	</g>
+	<path d="M228 264C228 210 268 172 322 170C322 224 282 262 228 264Z" fill="url(#leaf)"/>
+	<path d="M240 252 304 188" fill="none" stroke="#2563eb" stroke-width="6" stroke-linecap="round"/>
+</svg>
