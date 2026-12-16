@@ -87,7 +87,7 @@ jobs:
       # Exact floor of package.json engines (^24.14.0), not the floating 24.x line: the oldest Node a
       # consumer may run is the one the gates must pass on. Node 26 runs in the job below.
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.14.0
           package-manager-cache: false
@@ -169,7 +169,7 @@ jobs:
       # Setup Node 26. Node 24 still ships it: enable the shims from a Node 24 first. The shims stay on
       # PATH and run under whichever `node` comes first, which is Node 26 after the next step.
       - name: Setup Node (Corepack source)
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.14.0
           package-manager-cache: false
@@ -178,7 +178,7 @@ jobs:
         run: corepack enable
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.13.0
           package-manager-cache: false
@@ -224,7 +224,7 @@ jobs:
       # that satisfies the range, and the pool's tool cache can still hold 26.13.0. Node 26 ships no Corepack,
       # so Yarn comes from a Node 24 first, as in the `test-node-26` job.
       - name: Setup Node (Corepack source)
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.14.0
           package-manager-cache: false
@@ -233,7 +233,7 @@ jobs:
         run: corepack enable
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.13.1
           package-manager-cache: false
@@ -295,7 +295,7 @@ jobs:
       # that satisfies the range, and the pool's tool cache can still hold 26.13.0. Node 26 ships no Corepack,
       # so Yarn comes from a Node 24 first, as in the `test-node-26` job.
       - name: Setup Node (Corepack source)
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.14.0
           package-manager-cache: false
@@ -304,7 +304,7 @@ jobs:
         run: corepack enable
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.13.1
           package-manager-cache: false
