@@ -4,10 +4,10 @@
 
 # @axiumine/koa-utils
 
-<video src="https://github.com/user-attachments/assets/cee069ef-dcc7-494a-a30f-f42079c0effe" controls playsinline width="100%"></video>
-
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Axiumine/koa-utils/badge)](https://scorecard.dev/viewer/?uri=github.com/Axiumine/koa-utils)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/16094/badge)](https://www.bestpractices.dev/projects/16094)
+
+<video src="https://github.com/user-attachments/assets/cee069ef-dcc7-494a-a30f-f42079c0effe" controls playsinline width="100%"></video>
 
 TypeScript utility library for Koa + GraphQL backends. Ships authentication middleware, GraphQL error helpers, data-source connectors (MongoDB, MariaDB, PostgreSQL, Redis), file upload pipeline (ClamAV + sharp re-encode), S3-compatible object storage (Cloudflare R2), and transactional email via SocketLabs.
 
