@@ -28,10 +28,12 @@ on:
 # jobs run green on Dependabot and fork PRs (qodana.yml needs QODANA_TOKEN, which
 # those PRs never receive).
 #
-# Runners: this file, qodana.yml, semgrep.yml and mutation.yml run on the self-hosted pool
-# (labels self-hosted, Linux, X64). release.yml and scorecard.yml stay on GitHub-hosted runners:
-# npm trusted publishing and the Sigstore provenance need a GitHub-hosted VM. The pool is
-# persistent and shared across repositories, so a fork PR reaches it only after a maintainer
+# Runners: the jobs of this file that need no Docker (Scope, Test coverage, Test coverage (Node 26.13.0),
+# Dependency audit, Leak check) run on the organisation's app1 runner (label app1), and on ubuntu-24.04 for a
+# fork's pull request. Trivy here, and qodana.yml, semgrep.yml and mutation.yml, run on the self-hosted pool
+# (labels self-hosted, Linux, X64), which has Docker. release.yml and scorecard.yml stay on GitHub-hosted
+# runners: npm trusted publishing and the Sigstore provenance need a GitHub-hosted VM. The runners are
+# persistent and shared across repositories, so a fork PR reaches the pool only after a maintainer
 # approves the run (repository setting "Require approval for all external contributors"). Keep
 # that setting, add no pull_request_target or workflow_run trigger, publish no container port,
 # and bind any listener to 127.0.0.1 on an OS-assigned port. The one listener in CI is the
@@ -53,7 +55,7 @@ jobs:
     name: Scope
     # Only the runs that start the fast suite need it: a push to staging or main skips it, and the jobs that need it skip too.
     if: github.event_name != 'push' || github.ref_name == 'dev'
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ${{ github.event.pull_request.head.repo.fork && fromJSON('["ubuntu-24.04"]') || fromJSON('["app1"]') }}
     timeout-minutes: 5
     outputs:
       code: ${{ steps.scope.outputs.code }}
@@ -76,7 +78,7 @@ jobs:
     needs: scope
     # Fail-open: when the scope job did not succeed, the slow gates run instead of being skipped.
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name != 'push' || github.ref_name == 'dev') && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ${{ github.event.pull_request.head.repo.fork && fromJSON('["ubuntu-24.04"]') || fromJSON('["app1"]') }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -157,7 +159,7 @@ jobs:
     name: Test coverage (Node 26.13.0)
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name != 'push' || github.ref_name == 'dev') && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ${{ github.event.pull_request.head.repo.fork && fromJSON('["ubuntu-24.04"]') || fromJSON('["app1"]') }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -212,7 +214,7 @@ jobs:
     name: Dependency audit
     # CANDIDATE suite: the push to staging (main-protection requires it on the staging tip), the weekly run and a manual run.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_name == 'staging'
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ${{ github.event.pull_request.head.repo.fork && fromJSON('["ubuntu-24.04"]') || fromJSON('["app1"]') }}
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -283,7 +285,7 @@ jobs:
   leak:
     name: Leak check
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ${{ github.event.pull_request.head.repo.fork && fromJSON('["ubuntu-24.04"]') || fromJSON('["app1"]') }}
     timeout-minutes: 15
     steps:
       - name: Checkout
