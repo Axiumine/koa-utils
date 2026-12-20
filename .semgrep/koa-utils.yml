@@ -1,7 +1,7 @@
 # koa-utils custom security rules — consolidated final set
 #
 # Environment constraints (do not re-derive):
-#  - Semgrep 1.169.0 cannot select .mts files as targets. This file is run against a shadow
+#  - Semgrep 1.190.0 cannot select .mts files as targets. This file is run against a shadow
 #    tree (scratchpad/shadow) that mirrors src/**/*.mts as **/*.ts with byte-identical
 #    content, so line numbers map 1:1 onto the real src/ tree; only the extension differs.
 #  - Semgrep OSS taint mode is INTRA-FILE ONLY. A pattern-source in one file and a

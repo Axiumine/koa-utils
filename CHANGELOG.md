@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Repository branch flow (no change to the published package): work lands on `dev` through squash-merged pull requests; `staging` and `main` change only through merge-commit promotion pull requests (`dev` → `staging` → `main`). Contributors branch from `dev`; see `CONTRIBUTING.md`.
 - `release.yml` accepts a green `qodana.yml` push run on the same tree as the tagged commit, because a promotion merge commit on `main` is a new commit with the tree of the `staging` tip.
+- The Semgrep image of `semgrep.yml` and `release.yml` moves from 1.169.0 to 1.190.0 (tag and digest; no change to the published package). The canaries (27 must-fire, 15 must-not-fire, 3 known-gap) and the scan of `src/` with the custom rules and the registry packs give the same result with both versions; `.mts` is still not a target of Semgrep, so the shadow tree stays.
 
 ## 12.0.0 — 2026-12-02
 
