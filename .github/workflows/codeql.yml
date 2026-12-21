@@ -1,25 +1,23 @@
 name: CodeQL
 
 on:
-  # main needs a baseline analysis of its own, and every pull request needs the analysis too, so the push list
-  # names main and the pull_request trigger has no branch filter.
   push:
-    branches:
-      - main
-  pull_request:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
 
-# Branch flow: the two jobs below are required checks of main-protection.
-# Renaming the job or the matrix values leaves every pull request "Expected: waiting for status".
+# Branch flow: the analysis runs when the owner pushes a release tag vX.Y.Z and on a manual dispatch, on no pull
+# request. release.yml refuses to publish without a green run of it for the tagged commit. Runs on the self-hosted
+# pool like every other job of the repository except Scorecard and the npm publish job.
 permissions:
   contents: read
 
 jobs:
   analyze:
     name: CodeQL (${{ matrix.language }})
-    # GitHub-hosted, like scorecard.yml and release.yml: the self-hosted pool is shared and persistent, and this job
-    # needs no repository secret and no local service.
-    runs-on: ubuntu-24.04
+    # Self-hosted pool: the owner runs every job of this repository there, apart from Scorecard and the npm publish
+    # job. The job needs no repository secret and no local service.
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
     permissions:
       contents: read

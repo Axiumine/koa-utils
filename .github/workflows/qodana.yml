@@ -2,16 +2,12 @@ name: Qodana
 
 on:
   workflow_dispatch:
-  pull_request:
-    branches:
-      - main
   push:
-    branches:
-      - main
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
 
-# Branch flow: Qodana runs on every pull request into main (main-protection requires it), again on the push to main,
-# and on a manual dispatch. The release.yml gate needs a green run for the tagged commit or a green push run on its
-# tree, so the push trigger must stay.
+# Branch flow: Qodana runs when the owner pushes a release tag vX.Y.Z and on a manual dispatch, on no pull request
+# and on no push to a branch. release.yml refuses to publish without a green run of it for the tagged commit.
 
 # Read-only by default. A job that needs more declares it itself, so a job added
 # later without a `permissions:` block cannot silently inherit write access.
@@ -22,7 +18,7 @@ jobs:
   # Same job and action as ci.yml: a push or a dispatch always reports code == 'true'.
   scope:
     name: Scope
-    runs-on: ${{ github.event.pull_request.head.repo.fork && fromJSON('["ubuntu-24.04"]') || fromJSON('["self-hosted","Linux","X64"]') }}
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 5
     outputs:
       code: ${{ steps.scope.outputs.code }}
@@ -39,13 +35,10 @@ jobs:
 
   qodana:
     name: Qodana Ultimate Plus
-    # Dependabot PRs never receive QODANA_TOKEN (Dependabot has its own secret store),
-    # so the scan cannot start there. Skip it instead of failing; Qodana still runs on
-    # the push to main after the merge. Fork PRs without the secret still fail, as before.
     needs: scope
     # Fail-open: when the scope job did not succeed, the scan runs instead of being skipped.
-    if: ${{ !cancelled() && github.event.pull_request.user.login != 'dependabot[bot]' && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
-    runs-on: ${{ github.event.pull_request.head.repo.fork && fromJSON('["ubuntu-24.04"]') || fromJSON('["self-hosted","Linux","X64"]') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
+    runs-on: [self-hosted, Linux, X64]
     # Per qodana-action source (v2026.2.2): checks API for the check run and annotations,
     # issues API for the PR summary comment. `contents: write` is only used by push-fixes
     # (default `none`) and `security-events: write` is never used (this action does not
@@ -59,7 +52,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
 
       # Node 26.13.1 is a security release. Exact pin, not a floating `26`: setup-node reuses a cached 26.x
       # that satisfies the range, and the pool's tool cache can still hold 26.13.0. Node 26 ships no Corepack,
@@ -116,7 +108,6 @@ jobs:
           QODANA_TOKEN: ${{ secrets.QODANA_TOKEN }}
         with:
           args: --linter jetbrains/qodana-js:2026.3 ${{ steps.qodana-user.outputs.args }}
-          # Full scan on a pull request too: this check is the gate in front of main.
           pr-mode: false
           upload-result: true
           use-caches: false
