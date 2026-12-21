@@ -37,7 +37,7 @@ yarn check:static     # every static gate: caps, lint, typecheck (src, scripts, 
 - **`pre-commit`** blocks a commit that touches code, tests, scripts or build config (`src/`, `test/`, `scripts/`, `package.json`, `.c8rc.json`, `.mocharc.json`, `tsconfig*.json`, `eslint.config.js`, `eslint-suppressions.json`, `knip.config.js`, `fta.json`, `.code-caps-baseline.json`). In order: the lockfile and Yarn config check (no Yarn 1 lockfile, no resolution outside the allow-list of `scripts/check-lockfile-sources.sh`, which accepts registry packages, the root workspace and Yarn built-in patches only and which the installing jobs of `ci.yml`, `qodana.yml` and `mutation.yml` also run before installing, no credentials or foreign registry in `.yarnrc.yml`), `yarn check:static`, `yarn test:coverage`, then a Qodana scan that needs Docker and a Qodana token that outside contributors do not have. A docs-only commit skips all of it except the lockfile check; a file moved out of those paths (`git mv test/x.spec.mts docs/x.md`) counts as a change to them.
 - **`pre-push`** runs `yarn check:static` again (it catches commits made with `--no-verify`), then `yarn ratchet:against` on the merge base with `origin/main`, then the Semgrep scan and the Semgrep canaries (`scripts/semgrep.sh`, `scripts/semgrep-canary.sh`) in Docker. Last it mutation-tests the `src` files the push changes (see *Mutation testing*). It skips branch deletes and pushes that only change docs; a change to `.semgrep/` or `.github/workflows/semgrep.yml` counts as code here. It never pulls an image and needs no network (the Semgrep scripts pass `--disable-version-check`, and the registry packs are CI only): if the Semgrep image pinned in `.github/workflows/semgrep.yml` is not local, it stops and prints the `docker pull` command.
 
-Outside contributors do not need the hooks: install with `yarn install`, then run `yarn check:static` and `yarn test:coverage` yourself before you push. On your pull request into `dev` CI runs the `Test coverage` jobs (the `Static gates` step, the 100% coverage gate, a deterministic-build check) and CodeQL. The slower suite (Semgrep, Qodana, dependency audit, Trivy) runs when a maintainer promotes `dev` to `staging`; the weekly leak check and mutation runs are advisory. Qodana needs a repository secret that pull requests from forks do not receive, which is one more reason it does not run on pull requests; a maintainer runs the full local gate, Qodana included, before merging.
+Outside contributors do not need the hooks: install with `yarn install`, then run `yarn check:static` and `yarn test:coverage` yourself before you push. On your pull request into `main` CI runs the `Test coverage` jobs (the `Static gates` step, the 100% coverage gate, a deterministic-build check), CodeQL, Semgrep, Qodana, the dependency audit and Trivy; all of them run again on `main` after the merge. The weekly leak check and mutation runs are advisory. Qodana needs a repository secret that pull requests from forks do not receive, so its check fails there; a maintainer runs the full local gate, Qodana included, before merging.
 
 ## Requirements for acceptable contributions
 
@@ -134,22 +134,12 @@ A documented snippet that no longer compiles against the real signature is worse
 
 ## Branches
 
-Work flows `dev` → `staging` → `main`.
+`main` is the default branch and the only long-lived branch.
 
-- `dev` is the default branch. Branch from it (`git switch -c <type>/<slug> --no-track origin/dev`) and open every pull request into `dev`. A maintainer merges it with a squash, so the pull request title becomes the commit subject: use a Conventional Commits title of at most 150 characters.
-- `staging` and `main` change only through promotion pull requests, opened and merged by a maintainer: first `dev` → `staging`, then `staging` → `main`. A promotion is merged with "Create a merge commit", never squashed or rebased. The check `Branch origin` fails a pull request into `staging` whose head is not `dev`, and one into `main` whose head is not `staging`. Never open a feature pull request into `staging` or `main`.
-- A promotion pull request runs no test of its own. It shows the checks of the push to its source branch: the `dev` tip for `staging`, the `staging` tip for `main`. If one of them is missing, the promotion waits.
-- Installs and release tags follow `main`. A release tag is created on `main` only, after the `staging` → `main` promotion.
-- Nobody pushes to these branches directly, owner included. The one bypass is the repository Admin role on a pull request (`gh pr merge <n> --admin`), for the owner only.
-
-### Promoting (maintainers)
-
-1. Check the checks of the source tip: `gh run list --branch dev` (or `staging`). Stop if one is red or still running.
-2. Open the pull request: `gh pr create --base staging --head dev --title "chore: promote dev to staging"` (for `main`: `--base main --head staging`).
-3. `gh pr checks <n>`: every required check must show as passed.
-4. After the approval, merge with `gh pr merge <n> --merge`.
-5. Verify: `gh run list --branch staging` (the slower suite must be green before the `main` promotion), `git log --first-parent origin/<branch>`.
-6. Release steps start only after the `main` promotion: [docs/verify-release.md](docs/verify-release.md) covers how a consumer verifies one.
+- Branch from it (`git switch -c <type>/<slug> --no-track origin/main`) and open every pull request into `main`. A maintainer merges it with "Create a merge commit". Give the pull request a Conventional Commits title of at most 150 characters.
+- Nobody pushes to `main` directly, owner included. The one bypass is the repository Admin role on a pull request (`gh pr merge <n> --merge --admin`), for the owner only.
+- Installs and release tags follow `main`. A release tag is created on `main` only.
+- Release steps start only after the merge into `main` and a green Qodana run there: [docs/verify-release.md](docs/verify-release.md) covers how a consumer verifies one.
 
 ## Review and merge
 
