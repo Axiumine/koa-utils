@@ -111,13 +111,11 @@ jobs:
             exit 1
           fi
 
-      # qodana.yml reports after the fact; this makes it a gate before publish.
-      # Two runs count. A green run on this very commit (any event: a manual dispatch on the tag commit
-      # counts). Or a green run of a push event on a commit with the same tree: a promotion merge commit on
-      # main is a new commit that no run has seen, but its tree is the tree of the staging tip that
-      # qodana.yml analysed on the push to staging, and static analysis depends on the files, not on the
-      # commit that holds them. Only push runs count for the tree match, because a pull_request run
-      # analyses the merge ref, not the tree of its head commit.
+      # qodana.yml reports on main after the merge; this makes it a gate before publish.
+      # Two runs count. A green push or manual-dispatch run on this very commit. Or a green run of a push
+      # event on a commit with the same tree, because static analysis depends on the files, not on the commit
+      # that holds them. pull_request runs never count: the job is skipped for Dependabot and docs-only pull
+      # requests while the run still reports success.
       - name: Require a green Qodana run for this commit or its tree
         if: github.event_name == 'release'
         env:
@@ -130,7 +128,7 @@ jobs:
             exit 1
           fi
           by_sha="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/qodana.yml/runs?head_sha=${GITHUB_SHA}&per_page=20" \
-            --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')"
+            --jq '[.workflow_runs[] | select(.conclusion == "success" and .event != "pull_request")] | length')"
           by_tree="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/qodana.yml/runs?event=push&status=success&per_page=100" \
             --jq "[.workflow_runs[] | select(.head_commit.tree_id == \"${tree}\")] | length")"
           if [ "$((by_sha + by_tree))" -lt 1 ]; then

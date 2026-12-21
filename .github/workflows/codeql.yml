@@ -1,18 +1,15 @@
 name: CodeQL
 
 on:
-  # Every protected branch needs its own baseline analysis, and a pull request into any of them needs the
-  # analysis too, so the push list names the three branches and the pull_request trigger has no branch filter.
+  # main needs a baseline analysis of its own, and every pull request needs the analysis too, so the push list
+  # names main and the pull_request trigger has no branch filter.
   push:
     branches:
-      - dev
-      - staging
       - main
   pull_request:
   workflow_dispatch:
 
-# Branch flow: the two jobs below are required checks of dev-protection, staging-protection and main-protection.
-# A promotion pull request inherits them from the push to its source branch (judged on the head commit).
+# Branch flow: the two jobs below are required checks of main-protection.
 # Renaming the job or the matrix values leaves every pull request "Expected: waiting for status".
 permissions:
   contents: read
