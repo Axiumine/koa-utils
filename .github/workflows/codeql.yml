@@ -1,0 +1,52 @@
+name: CodeQL
+
+on:
+  # Every protected branch needs its own baseline analysis, and a pull request into any of them needs the
+  # analysis too, so the push list names the three branches and the pull_request trigger has no branch filter.
+  push:
+    branches:
+      - dev
+      - staging
+      - main
+  pull_request:
+  workflow_dispatch:
+
+# Branch flow: the two jobs below are required checks of dev-protection, staging-protection and main-protection.
+# A promotion pull request inherits them from the push to its source branch (judged on the head commit).
+# Renaming the job or the matrix values leaves every pull request "Expected: waiting for status".
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: CodeQL (${{ matrix.language }})
+    # GitHub-hosted, like scorecard.yml and release.yml: the self-hosted pool is shared and persistent, and this job
+    # needs no repository secret and no local service.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # upload the SARIF file to the code scanning dashboard
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language:
+          - javascript-typescript
+          - actions
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}

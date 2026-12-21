@@ -3,7 +3,7 @@
 # Semgrep runner for koa-utils.
 #
 # Why this script exists instead of a plain `semgrep` invocation:
-# Semgrep (as of 1.169.0) does not recognise the `.mts` extension. It is absent
+# Semgrep (as of 1.190.0) does not recognise the `.mts` extension. It is absent
 # from its target-selection map, so scanning src/ directly reports
 # "Targets scanned: 0" — even when a .mts file is passed as an explicit
 # argument. The scan silently succeeds while inspecting nothing.

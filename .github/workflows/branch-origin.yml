@@ -1,0 +1,44 @@
+name: Branch origin
+
+on:
+  # `edited` covers a pull request whose base branch is changed after it was opened.
+  pull_request:
+    branches:
+      - staging
+      - main
+    types: [opened, synchronize, reopened, edited]
+
+# Branch flow: staging changes only through a pull request from dev, main only through a pull request from staging.
+# GitHub cannot restrict the source branch of a pull request, so this job does. It is a required check of
+# staging-protection and main-protection. It does not stop the same person from promoting: that rule is in CLAUDE.md.
+permissions:
+  contents: read
+
+jobs:
+  branch-origin:
+    name: Branch origin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # Branch names are attacker-controlled text: they reach the shell through env, never through ${{ }} in the script.
+      - name: The head branch is the previous stage of this repository
+        env:
+          BASE_BRANCH: ${{ github.base_ref }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          THIS_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          case "${BASE_BRANCH}" in
+            staging) want=dev ;;
+            main) want=staging ;;
+            *)
+              echo "::error::Unexpected base branch '${BASE_BRANCH}': this job only runs for staging and main."
+              exit 1
+              ;;
+          esac
+          if [ "${HEAD_REPO}" != "${THIS_REPO}" ] || [ "${HEAD_BRANCH}" != "${want}" ]; then
+            echo "::error::A pull request into ${BASE_BRANCH} must come from ${THIS_REPO}:${want}, not ${HEAD_REPO}:${HEAD_BRANCH}."
+            exit 1
+          fi
+          echo "${HEAD_REPO}:${HEAD_BRANCH} -> ${BASE_BRANCH}: ok"

@@ -38,7 +38,7 @@ concurrency:
 env:
   # Keep in step with semgrep.yml. The canary below proves a bump did not
   # silently break detection.
-  SEMGREP_IMAGE: semgrep/semgrep:1.169.0@sha256:2b33f46ba66cf8cc2ad59ccfa7d22951fd00c632c38f1339e84ec8e6e641a942
+  SEMGREP_IMAGE: semgrep/semgrep:1.190.0@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402
 
 jobs:
   verify:
@@ -62,7 +62,7 @@ jobs:
       # `packageManager`, which the preinstalled Yarn 1 refuses. Enable the shims from a Node 24 first;
       # they stay on PATH and run under whichever `node` comes first, which is Node 26 after the next step.
       - name: Setup Node (Corepack source)
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.14.0
           package-manager-cache: false
@@ -71,7 +71,7 @@ jobs:
         run: corepack enable
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # Node 26.13.1 is a security release.
           node-version: 26.13.1
@@ -112,16 +112,29 @@ jobs:
           fi
 
       # qodana.yml reports after the fact; this makes it a gate before publish.
-      - name: Require a green Qodana run for this commit
+      # Two runs count. A green run on this very commit (any event: a manual dispatch on the tag commit
+      # counts). Or a green run of a push event on a commit with the same tree: a promotion merge commit on
+      # main is a new commit that no run has seen, but its tree is the tree of the staging tip that
+      # qodana.yml analysed on the push to staging, and static analysis depends on the files, not on the
+      # commit that holds them. Only push runs count for the tree match, because a pull_request run
+      # analyses the merge ref, not the tree of its head commit.
+      - name: Require a green Qodana run for this commit or its tree
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          green="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/qodana.yml/runs?head_sha=${GITHUB_SHA}&per_page=20" \
+          tree="$(git rev-parse "${GITHUB_SHA}^{tree}")"
+          if ! [[ "${tree}" =~ ^[0-9a-f]{40,64}$ ]]; then
+            echo "::error::Cannot read the tree of ${GITHUB_SHA}: '${tree}'"
+            exit 1
+          fi
+          by_sha="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/qodana.yml/runs?head_sha=${GITHUB_SHA}&per_page=20" \
             --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')"
-          if [ "${green}" -lt 1 ]; then
-            echo "::error::No green qodana.yml run for ${GITHUB_SHA}. Wait for it or re-run it, then re-run this workflow."
+          by_tree="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/qodana.yml/runs?event=push&status=success&per_page=100" \
+            --jq "[.workflow_runs[] | select(.head_commit.tree_id == \"${tree}\")] | length")"
+          if [ "$((by_sha + by_tree))" -lt 1 ]; then
+            echo "::error::No green qodana.yml run for ${GITHUB_SHA}, and no green push run on its tree ${tree}. Wait for it or re-run it, then re-run this workflow."
             exit 1
           fi
 
@@ -221,7 +234,7 @@ jobs:
         run: echo "${SHA256}  pack/${TARBALL}" | sha256sum --check --strict
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.13.1
           registry-url: https://registry.npmjs.org

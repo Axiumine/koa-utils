@@ -58,17 +58,29 @@ push_block() {
 	exit 1
 }
 
+# The branch new work forks from: origin/dev when the remote has it (all development lands on dev,
+# main only changes through promotions), else origin/main. A feature branch is compared with dev, so
+# commits dev holds ahead of main do not count as part of the push.
+flow_base_ref() {
+	if git rev-parse --verify --quiet 'origin/dev^{commit}' > /dev/null 2>&1; then
+		echo origin/dev
+	else
+		echo origin/main
+	fi
+}
+
 # Succeeds when the range pushed for one ref can move a gate. Conservative: any
-# failure to compute the range (missing base, unknown object, no origin/main)
+# failure to compute the range (missing base, unknown object, no flow base)
 # counts as relevant, never as skippable.
 range_is_relevant() {
-	local lsha="$1" rsha="$2" base files
+	local lsha="$1" rsha="$2" base files ref
 	if [ "$rsha" = "$ZERO" ] || [ "$rsha" = "$ZERO256" ]; then
-		# New branch on the remote: compare against where it forked from main.
-		if ! git rev-parse --verify --quiet origin/main > /dev/null; then
+		# New branch on the remote: compare against where it forked from dev (else main).
+		ref="$(flow_base_ref)"
+		if ! git rev-parse --verify --quiet "$ref" > /dev/null; then
 			return 0
 		fi
-		base="$(git merge-base origin/main "$lsha" 2> /dev/null || true)"
+		base="$(git merge-base "$ref" "$lsha" 2> /dev/null || true)"
 	else
 		base="$rsha"
 	fi
@@ -90,13 +102,14 @@ range_is_relevant() {
 }
 
 # Prints the commit a pushed range starts from: the remote sha, or for a new
-# branch the point where it forked from origin/main. Prints nothing when it cannot
+# branch the point where it forked from origin/dev (else origin/main). Prints nothing when it cannot
 # be computed. Mirrors the base logic of range_is_relevant.
 range_base() {
-	local lsha="$1" rsha="$2"
+	local lsha="$1" rsha="$2" ref
 	if [ "$rsha" = "$ZERO" ] || [ "$rsha" = "$ZERO256" ]; then
-		git rev-parse --verify --quiet origin/main > /dev/null || return 0
-		git merge-base origin/main "$lsha" 2> /dev/null || true
+		ref="$(flow_base_ref)"
+		git rev-parse --verify --quiet "$ref" > /dev/null || return 0
+		git merge-base "$ref" "$lsha" 2> /dev/null || true
 	else
 		git cat-file -e "$rsha^{commit}" 2> /dev/null && echo "$rsha"
 	fi
@@ -199,7 +212,7 @@ while read -r lref lsha rref rsha; do
 		RELEVANT=1
 		base="$(range_base "$lsha" "${rsha:-$ZERO}")"
 		if range_changes_src "$lsha" "$base"; then
-			# An empty base makes mutation:changed fall back to origin/main, else HEAD~1.
+			# An empty base makes mutation:changed fall back to origin/dev, else origin/main, else HEAD~1.
 			MUTATION_BASES+=("$base")
 		fi
 	fi

@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+
+- Repository branch flow (no change to the published package): work lands on `dev` through squash-merged pull requests; `staging` and `main` change only through merge-commit promotion pull requests (`dev` → `staging` → `main`). Contributors branch from `dev`; see `CONTRIBUTING.md`.
+- `release.yml` accepts a green `qodana.yml` push run on the same tree as the tagged commit, because a promotion merge commit on `main` is a new commit with the tree of the `staging` tip.
+- The Semgrep image of `semgrep.yml` and `release.yml` moves from 1.169.0 to 1.190.0 (tag and digest; no change to the published package). The canaries (27 must-fire, 15 must-not-fire, 3 known-gap) and the scan of `src/` with the custom rules and the registry packs give the same result with both versions; `.mts` is still not a target of Semgrep, so the shadow tree stays.
+
 ## 12.0.0 — 2026-12-02
 
 Fixes the defects a security audit of 11.0.0 found in the session flow, the Koa auth middleware, the verify-email, email-change and password-reset flows, `signUp` and its mails, the core helpers, the GLB sanitiser, the PDF and image re-encode, the upload helpers, the S3 functions, the PostgreSQL kit and the legacy data sources. **Many behaviours change and several changes are breaking (marked "Breaking"): read "Changed" before upgrading.** In short: `refresh` needs a refresh session, a committed password reset now ends every session of the account and `revokeUserSessions` ends the sessions of any user (the Redis user needs new commands on a new key family, see "Upgrading from 11.x: session revocation" in `docs/security.md`), logins and refresh need a Redis user that may run `MULTI` and `EXEC`, images and PDFs get limits that refuse very large or very dense files, a GLB gets limits on nesting, on the depth of its node hierarchy and on the size of its output, and the GLB sanitiser runs in a worker thread (it throws a busy error when its line is full, and refuses a file that needs too much memory or time), `createS3Client` and the image re-encode functions refuse options they do not know, and the MariaDB data source reads `MARIADB_RETRY` and `MARIADB_TIMEOUT` differently.

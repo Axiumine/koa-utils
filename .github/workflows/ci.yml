@@ -4,22 +4,36 @@ on:
   workflow_dispatch:
   push:
     branches:
+      - dev
+      - staging
       - main
   pull_request:
     branches:
-      - main
+      - dev
   schedule:
     # Mondays 05:17 UTC: the periodic dependency audit
     - cron: '17 5 * * 1'
+
+# Branch flow: dev -> staging -> main. Work lands on dev through pull requests; staging and main change only through
+# promotion pull requests, which run no job of this file (their checks are the ones of the push to their source branch).
+#   pull request into dev  FAST: Scope, Test coverage, Test coverage (Node 26.13.0)
+#   push to dev            INTEGRATION: the same jobs again on the squashed commit; staging-protection reads them on the dev tip
+#   push to staging        CANDIDATE: Dependency audit, Trivy; main-protection reads them on the staging tip
+#   push to main           nothing here (CodeQL runs from codeql.yml)
+#   schedule, dispatch     everything, plus Leak check
+# Job-level `if`, never `paths-ignore` or a branch filter per job: a skipped job reports as passing, a workflow that
+# never starts reports nothing and leaves a required check waiting forever.
 
 # Least privilege: every job only reads the repo. No secret is used, so the same
 # jobs run green on Dependabot and fork PRs (qodana.yml needs QODANA_TOKEN, which
 # those PRs never receive).
 #
-# Runners: this file, qodana.yml, semgrep.yml and mutation.yml run on the self-hosted pool
-# (labels self-hosted, Linux, X64). release.yml and scorecard.yml stay on GitHub-hosted runners:
-# npm trusted publishing and the Sigstore provenance need a GitHub-hosted VM. The pool is
-# persistent and shared across repositories, so a fork PR reaches it only after a maintainer
+# Runners: the jobs of this file that need no Docker (Scope, Test coverage, Test coverage (Node 26.13.0),
+# Dependency audit, Leak check) run on the organisation's app1 runner (label app1), and on ubuntu-24.04 for a
+# fork's pull request. Trivy here, and qodana.yml, semgrep.yml and mutation.yml, run on the self-hosted pool
+# (labels self-hosted, Linux, X64), which has Docker. release.yml and scorecard.yml stay on GitHub-hosted
+# runners: npm trusted publishing and the Sigstore provenance need a GitHub-hosted VM. The runners are
+# persistent and shared across repositories, so a fork PR reaches the pool only after a maintainer
 # approves the run (repository setting "Require approval for all external contributors"). Keep
 # that setting, add no pull_request_target or workflow_run trigger, publish no container port,
 # and bind any listener to 127.0.0.1 on an OS-assigned port. The one listener in CI is the
@@ -39,7 +53,9 @@ jobs:
   # pull request waiting forever. The definition lives in .github/actions/scope.
   scope:
     name: Scope
-    runs-on: [self-hosted, Linux, X64]
+    # Only the runs that start the fast suite need it: a push to staging or main skips it, and the jobs that need it skip too.
+    if: github.event_name != 'push' || github.ref_name == 'dev'
+    runs-on: ${{ github.event.pull_request.head.repo.fork && fromJSON('["ubuntu-24.04"]') || fromJSON('["app1"]') }}
     timeout-minutes: 5
     outputs:
       code: ${{ steps.scope.outputs.code }}
@@ -55,14 +71,14 @@ jobs:
         uses: ./.github/actions/scope
 
   test:
-    # This job name is the status-check context the main-protection ruleset requires
-    # (integration_id 15368 = GitHub Actions). Renaming it without editing the ruleset
+    # This job name is the status-check context the dev-protection and staging-protection rulesets require
+    # (integration_id 15368 = GitHub Actions). Renaming it without editing the rulesets
     # leaves every PR "Expected: waiting for status".
     name: Test coverage
     needs: scope
     # Fail-open: when the scope job did not succeed, the slow gates run instead of being skipped.
-    if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
-    runs-on: [self-hosted, Linux, X64]
+    if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name != 'push' || github.ref_name == 'dev') && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && fromJSON('["ubuntu-24.04"]') || fromJSON('["app1"]') }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -73,7 +89,7 @@ jobs:
       # Exact floor of package.json engines (^24.14.0), not the floating 24.x line: the oldest Node a
       # consumer may run is the one the gates must pass on. Node 26 runs in the job below.
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.14.0
           package-manager-cache: false
@@ -142,8 +158,8 @@ jobs:
   test-node-26:
     name: Test coverage (Node 26.13.0)
     needs: scope
-    if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
-    runs-on: [self-hosted, Linux, X64]
+    if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name != 'push' || github.ref_name == 'dev') && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && fromJSON('["ubuntu-24.04"]') || fromJSON('["app1"]') }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -155,7 +171,7 @@ jobs:
       # Setup Node 26. Node 24 still ships it: enable the shims from a Node 24 first. The shims stay on
       # PATH and run under whichever `node` comes first, which is Node 26 after the next step.
       - name: Setup Node (Corepack source)
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.14.0
           package-manager-cache: false
@@ -164,7 +180,7 @@ jobs:
         run: corepack enable
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.13.0
           package-manager-cache: false
@@ -196,7 +212,9 @@ jobs:
 
   audit:
     name: Dependency audit
-    runs-on: [self-hosted, Linux, X64]
+    # CANDIDATE suite: the push to staging (main-protection requires it on the staging tip), the weekly run and a manual run.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_name == 'staging'
+    runs-on: ${{ github.event.pull_request.head.repo.fork && fromJSON('["ubuntu-24.04"]') || fromJSON('["app1"]') }}
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -208,7 +226,7 @@ jobs:
       # that satisfies the range, and the pool's tool cache can still hold 26.13.0. Node 26 ships no Corepack,
       # so Yarn comes from a Node 24 first, as in the `test-node-26` job.
       - name: Setup Node (Corepack source)
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.14.0
           package-manager-cache: false
@@ -217,7 +235,7 @@ jobs:
         run: corepack enable
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.13.1
           package-manager-cache: false
@@ -241,10 +259,11 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Advisory: not a required check. The Trivy DB comes from ghcr.io, which rate-limits, so a red run
-  # is a rerun first and a finding second. yarn npm audit (job above) stays the dependency gate.
+  # CANDIDATE suite, like the audit above. The Trivy DB comes from ghcr.io, which rate-limits, so a red run
+  # is a rerun first and a finding second. main-protection requires it on the staging tip.
   trivy:
     name: Trivy
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_name == 'staging'
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 15
     steps:
@@ -266,7 +285,7 @@ jobs:
   leak:
     name: Leak check
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ${{ github.event.pull_request.head.repo.fork && fromJSON('["ubuntu-24.04"]') || fromJSON('["app1"]') }}
     timeout-minutes: 15
     steps:
       - name: Checkout
@@ -278,7 +297,7 @@ jobs:
       # that satisfies the range, and the pool's tool cache can still hold 26.13.0. Node 26 ships no Corepack,
       # so Yarn comes from a Node 24 first, as in the `test-node-26` job.
       - name: Setup Node (Corepack source)
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.14.0
           package-manager-cache: false
@@ -287,7 +306,7 @@ jobs:
         run: corepack enable
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.13.1
           package-manager-cache: false
