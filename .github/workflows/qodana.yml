@@ -100,12 +100,22 @@ jobs:
       - name: Run tests with coverage
         run: yarn test:coverage
 
+      # The self-hosted pool runs rootless Docker: there the runner's own user is root inside the container and any
+      # other container user cannot write the mounted results folder, so the scan runs as 0:0. On a rootful daemon
+      # (the GitHub-hosted runner of a fork's pull request) the default stays: 0:0 would leave root-owned files.
+      - name: Pick the Qodana container user
+        id: qodana-user
+        run: |
+          if docker info --format '{{.SecurityOptions}}' | grep -q 'name=rootless'; then
+            echo "args=--user 0:0" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Qodana scan
         uses: JetBrains/qodana-action@ebc36052f1e11cb3d0c02c2de950d70d538d9e30 # v2026.3.2
         env:
           QODANA_TOKEN: ${{ secrets.QODANA_TOKEN }}
         with:
-          args: --linter jetbrains/qodana-js:2026.3
+          args: --linter jetbrains/qodana-js:2026.3 ${{ steps.qodana-user.outputs.args }}
           # Full scan on a pull request too: this check is the gate in front of main.
           pr-mode: false
           upload-result: true
