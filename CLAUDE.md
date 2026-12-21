@@ -180,12 +180,13 @@ Full prose on purpose (Rule 0 §4): an ordered sequence and a rule that GitHub c
 - `main` changes only through a pull request. Nobody pushes to it directly, the owner included.
 - An agent pushes a branch or runs `gh pr create` only when the owner asks for it in that message. An agent merges only when the owner says merge in that message, and an earlier "merge" does not carry over to a later PR. GitHub cannot stop the same identity from merging, so this rule is the only guard.
 - A PR is merged with "Create a merge commit": `gh pr merge <n> --merge`. The PR title is Conventional Commits, at most 150 characters, with the same banned words as a commit message.
+- A pull request runs no CI of this repository (only the PR-Agent review). The full CI runs when the owner pushes a tag `vX.Y.Z`, and `release.yml` `verify` refuses to publish without a green tag run of `ci.yml`, `codeql.yml`, `semgrep.yml` and `qodana.yml`. An agent never pushes a release tag unasked. Check map: `.github/CLAUDE.md`.
 - Production installs and README install lines follow `main` or a release tag. Tags `v*` only on `main`; `release.yml` `verify` rejects a tag commit that is not in `origin/main`.
 
 ## PR flow — branch → PR into `main` → merge commit
 
-- Ruleset `main-protection`: direct push rejected, owner included. PR needs 1 approval + code-owner review. Only bypass actor = repository Admin role, mode `pull_request` → `gh pr merge <n> --merge --admin`, after required checks green. Agent use it only when owner say merge in that message.
-- Required checks: map in `.github/CLAUDE.md`. Rename a job → update the ruleset same change, else every PR block on a context nothing report.
+- Ruleset `main-protection`: direct push rejected, owner included. PR needs 1 approval + code-owner review. Only bypass actor = repository Admin role, mode `pull_request` → `gh pr merge <n> --merge --admin`, when owner say merge in that message.
+- A PR waits for no CI check of this repo. Tag-run map: `.github/CLAUDE.md`.
 
 ## Adding a new export — checklist
 
