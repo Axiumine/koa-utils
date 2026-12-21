@@ -27,7 +27,7 @@ on:
 # Runners: the jobs of this file that need no Docker (Scope, Test coverage, Test coverage (Node 26.13.0),
 # Dependency audit, Leak check) run on the organisation's app1 runner (label app1). Trivy here, and qodana.yml,
 # semgrep.yml and mutation.yml, run on the self-hosted pool (labels self-hosted, Linux, X64), which has Docker.
-# A fork's pull request runs every one of its jobs on ubuntu-24.04 instead. release.yml and scorecard.yml stay on GitHub-hosted
+# For a fork's pull request the jobs of ci.yml, qodana.yml and semgrep.yml run on ubuntu-24.04 instead. release.yml and scorecard.yml stay on GitHub-hosted
 # runners: npm trusted publishing and the Sigstore provenance need a GitHub-hosted VM. The runners are
 # persistent and shared across repositories, so a fork PR reaches the pool only after a maintainer
 # approves the run (repository setting "Require approval for all external contributors"). Keep
