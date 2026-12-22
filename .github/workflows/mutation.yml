@@ -81,7 +81,17 @@ jobs:
       # @stryker-mutator/mocha-runner load Mocha 12 (see TODO.md); it is applied here
       # and not from a postinstall script, which would also run on consumer machines.
       - name: Mutation testing
-        run: yarn mutation
+        run: |
+          # stryker.config.json says 4 workers (a 4-core hosted runner). On a bigger runner use
+          # half the cores, at most one worker per 2 GB of available memory, between 4 and 12.
+          cores=$(nproc)
+          mem_gb=$(awk '/MemAvailable/ {print int($2/1048576)}' /proc/meminfo)
+          conc=$(( cores / 2 ))
+          [ "$conc" -gt $(( mem_gb / 2 )) ] && conc=$(( mem_gb / 2 ))
+          [ "$conc" -gt 12 ] && conc=12
+          [ "$conc" -lt 4 ] && conc=4
+          echo "stryker concurrency: $conc (cores: $cores, memory available: ${mem_gb} GB)"
+          yarn mutation --concurrency "$conc"
 
       # Saved even when the score is below the break threshold, so the next run
       # still starts from these results.
