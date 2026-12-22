@@ -1,7 +1,7 @@
 name: Mutation
 
 # StrykerJS mutation testing: slow (30+ minutes), advisory, never a required check.
-# The main-protection ruleset requires only `Test coverage` (ci.yml), so a red run
+# The main-protection ruleset does not require it, so a red run
 # here blocks nothing. It runs weekly and on demand.
 #
 # Line coverage (c8, 100%) proves a line ran; a mutant that survives proves no test
