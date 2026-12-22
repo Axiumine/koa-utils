@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Security
+
+- Development dependencies only (no change to the published package): the lockfile moves to patched `mongodb`, `minimatch` and `semver`; `mongodb-memory-server-core` is resolved to `mongodb` `~7.10`.
+
 ### Changed
 
 - Repository branch flow (no change to the published package): `main` is the only long-lived branch and changes only through pull requests; `dev` and `staging` are gone. A pull request runs no CI of the repository. The full CI (tests, coverage, CodeQL, Semgrep, Qodana, dependency audit, Trivy) runs when a tag `vX.Y.Z` is pushed, and `release.yml` publishes only after a green tag run of `ci.yml`, `codeql.yml`, `semgrep.yml` and `qodana.yml`. Every job runs on the self-hosted pool except `scorecard.yml` and the npm publish job. This replaces the three-branch flow of the entry below.
