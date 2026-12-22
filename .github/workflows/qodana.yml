@@ -3,11 +3,11 @@ name: Qodana
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-  pull_request:
-    branches:
-      - main
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+# Branch flow: Qodana runs when the owner pushes a release tag vX.Y.Z and on a manual dispatch, on no pull request
+# and on no push to a branch. release.yml refuses to publish without a green run of it for the tagged commit.
 
 # Read-only by default. A job that needs more declares it itself, so a job added
 # later without a `permissions:` block cannot silently inherit write access.
@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 jobs:
-  # Docs-only pull requests skip the scan, see the `scope` job in ci.yml. Same job, same action.
+  # Same job and action as ci.yml: a push or a dispatch always reports code == 'true'.
   scope:
     name: Scope
     runs-on: [self-hosted, Linux, X64]
@@ -35,12 +35,9 @@ jobs:
 
   qodana:
     name: Qodana Ultimate Plus
-    # Dependabot PRs never receive QODANA_TOKEN (Dependabot has its own secret store),
-    # so the scan cannot start there. Skip it instead of failing; Qodana still runs on
-    # the push to main after the merge. Fork PRs without the secret still fail, as before.
     needs: scope
     # Fail-open: when the scope job did not succeed, the scan runs instead of being skipped.
-    if: ${{ !cancelled() && github.event.pull_request.user.login != 'dependabot[bot]' && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
     runs-on: [self-hosted, Linux, X64]
     # Per qodana-action source (v2026.2.2): checks API for the check run and annotations,
     # issues API for the PR summary comment. `contents: write` is only used by push-fixes
@@ -55,13 +52,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
 
       # Node 26.13.1 is a security release. Exact pin, not a floating `26`: setup-node reuses a cached 26.x
       # that satisfies the range, and the pool's tool cache can still hold 26.13.0. Node 26 ships no Corepack,
       # so Yarn comes from a Node 24 first, as in the `test-node-26` job of ci.yml.
       - name: Setup Node (Corepack source)
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.14.0
           package-manager-cache: false
@@ -70,7 +66,7 @@ jobs:
         run: corepack enable
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.13.1
           package-manager-cache: false
@@ -96,12 +92,22 @@ jobs:
       - name: Run tests with coverage
         run: yarn test:coverage
 
+      # The self-hosted pool runs rootless Docker: there the runner's own user is root inside the container and any
+      # other container user cannot write the mounted results folder, so the scan runs as 0:0. On a rootful daemon
+      # (the GitHub-hosted runner of a fork's pull request) the default stays: 0:0 would leave root-owned files.
+      - name: Pick the Qodana container user
+        id: qodana-user
+        run: |
+          if docker info --format '{{.SecurityOptions}}' | grep -q 'name=rootless'; then
+            echo "args=--user 0:0" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Qodana scan
-        uses: JetBrains/qodana-action@aa698739cd4b8204ad53291bea7e16cd75da3c9f # v2026.3.1
+        uses: JetBrains/qodana-action@ebc36052f1e11cb3d0c02c2de950d70d538d9e30 # v2026.3.2
         env:
           QODANA_TOKEN: ${{ secrets.QODANA_TOKEN }}
         with:
-          args: --linter jetbrains/qodana-js:2026.3
-          pr-mode: ${{ github.event_name == 'pull_request' }}
+          args: --linter jetbrains/qodana-js:2026.3 ${{ steps.qodana-user.outputs.args }}
+          pr-mode: false
           upload-result: true
           use-caches: false

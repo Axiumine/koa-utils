@@ -2,12 +2,12 @@ name: Semgrep
 
 on:
   workflow_dispatch:
+  # Branch flow: SAST runs when the owner pushes a release tag vX.Y.Z and on a manual dispatch, on no pull request.
+  # release.yml refuses to publish without a green run of it for the tagged commit. The same ruleset and canaries
+  # run in the pre-push hook.
   push:
-    branches:
-      - main
-  pull_request:
-    branches:
-      - main
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
 
 permissions:
   contents: read
@@ -17,7 +17,7 @@ env:
   # cannot shift under a retag. Bump deliberately, tag and digest together
   # (digest: docker buildx imagetools inspect semgrep/semgrep:<version> --format '{{.Manifest.Digest}}')
   # — the canary job below is what proves a bump did not silently break detection.
-  SEMGREP_IMAGE: semgrep/semgrep:1.169.0@sha256:2b33f46ba66cf8cc2ad59ccfa7d22951fd00c632c38f1339e84ec8e6e641a942
+  SEMGREP_IMAGE: semgrep/semgrep:1.190.0@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402
 
 jobs:
   semgrep:

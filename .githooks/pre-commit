@@ -156,7 +156,7 @@ echo "pre-commit: 100% coverage held."
 # ---------------------------------------------------------------------------
 # Qodana gate.
 #
-# CI runs Qodana on push to main (.github/workflows/qodana.yml), which is after
+# CI runs Qodana when a release tag is pushed (.github/workflows/qodana.yml), which is after
 # `yarn upload` has already published. 5.6.0 shipped a defect that way: the scan
 # went red about three minutes after the broken tarball was public. Running the
 # same scan here moves the verdict in front of the commit.
@@ -200,7 +200,7 @@ qodana_block() {
 }
 
 if [ -n "${SKIP_QODANA:-}" ]; then
-	echo "pre-commit: Qodana gate skipped — SKIP_QODANA is set. CI still scans on push to main." >&2
+	echo "pre-commit: Qodana gate skipped — SKIP_QODANA is set. CI still scans on a pushed release tag." >&2
 	exit 0
 fi
 

@@ -5,8 +5,8 @@
 # Usage:
 #   scripts/mutation-changed.sh [base-ref] [extra stryker args…]
 #
-# base-ref defaults to origin/main, else HEAD~1. The base is resolved with
-# `git merge-base`, so a branch is compared with where it forked, not with the
+# base-ref defaults to origin/main (every branch forks from it), else HEAD~1. The base is
+# resolved with `git merge-base`, so a branch is compared with where it forked, not with the
 # moving tip of main. Files not in the stryker `mutate` set (interfaces, type
 # files, checkForNSFW) carry no mutants, so naming them is harmless. The CLI --mutate replaces
 # the negations in the config, which is why they are not repeated here.

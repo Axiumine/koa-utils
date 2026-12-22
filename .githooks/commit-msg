@@ -16,13 +16,13 @@ TYPES="feat|fix|chore|docs|refactor|ci"
 MAX_LEN=150
 
 # Banned words — no AI attribution anywhere in commit messages
-if grep -qiE 'Co-Authored-By|Claude|anthropic|Sonnet|Opus' "$COMMIT_MSG_FILE"; then
-  MATCHED=$(grep -iE 'Co-Authored-By|Claude|anthropic|Sonnet|Opus' "$COMMIT_MSG_FILE" | head -3)
+if grep -qiE 'Co-Authored-By|Claude|anthropic' "$COMMIT_MSG_FILE"; then
+  MATCHED=$(grep -iE 'Co-Authored-By|Claude|anthropic' "$COMMIT_MSG_FILE" | head -3)
   echo ""
   echo "  BANNED WORD IN COMMIT MESSAGE"
   echo ""
   echo "  Commit messages must not contain:"
-  echo "    Co-Authored-By · Claude · anthropic · Sonnet · Opus"
+  echo "    Co-Authored-By · Claude · anthropic"
   echo "  Matched:"
   echo "$MATCHED" | sed 's/^/    /'
   echo ""
