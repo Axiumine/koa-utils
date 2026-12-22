@@ -4,6 +4,13 @@ name: Release
 # and attaches the exact published tarball plus its SLSA provenance to the
 # GitHub release.
 #
+# Order of a release: merge into main, push the signed tag vX.Y.Z (this starts the full CI: ci.yml, codeql.yml,
+# semgrep.yml and qodana.yml), wait until those four runs are green, then publish the GitHub release. The verify
+# job refuses to go on without a green tag run of each of the four for the tagged commit.
+#
+# Runners: verify and release-assets run on the self-hosted pool, like the rest of the repository. The publish job
+# stays on ubuntu-24.04: npm trusted publishing with provenance is supported only from a GitHub-hosted runner.
+#
 # Trigger: the owner publishes a GitHub release for a v* tag. Nothing here runs
 # on push or pull_request. workflow_dispatch is a dry run: it runs the verify
 # job (tests, SAST, pack) and skips every job that can publish.
@@ -43,7 +50,7 @@ env:
 jobs:
   verify:
     name: Verify and pack
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
     permissions:
       contents: read
@@ -83,6 +90,10 @@ jobs:
           test "$(node -v)" = "v26.13.1"
           test "$(yarn --version | cut -d. -f1)" = "4"
 
+      # Persistent shared runner pool: per-job Yarn cache, see the header of ci.yml.
+      - name: Isolate the Yarn cache to this job
+        run: echo "YARN_GLOBAL_FOLDER=$RUNNER_TEMP/yarn-global" >> "$GITHUB_ENV"
+
       - name: Check the release matches package.json and main
         if: github.event_name == 'release'
         env:
@@ -111,30 +122,30 @@ jobs:
             exit 1
           fi
 
-      # qodana.yml reports after the fact; this makes it a gate before publish.
-      # Two runs count. A green run on this very commit (any event: a manual dispatch on the tag commit
-      # counts). Or a green run of a push event on a commit with the same tree: a promotion merge commit on
-      # main is a new commit that no run has seen, but its tree is the tree of the staging tip that
-      # qodana.yml analysed on the push to staging, and static analysis depends on the files, not on the
-      # commit that holds them. Only push runs count for the tree match, because a pull_request run
-      # analyses the merge ref, not the tree of its head commit.
-      - name: Require a green Qodana run for this commit or its tree
+      # The full CI runs when the tag is pushed (ci.yml, codeql.yml, semgrep.yml and qodana.yml, trigger: push of a tag
+      # vX.Y.Z). Publishing needs a green run of each of them for this very commit, started by the push of this tag.
+      # Runs of any other event do not count: a run on a pull request or on a branch is not the CI of the tag.
+      - name: Require a green CI run of the tag for this commit
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
-          tree="$(git rev-parse "${GITHUB_SHA}^{tree}")"
-          if ! [[ "${tree}" =~ ^[0-9a-f]{40,64}$ ]]; then
-            echo "::error::Cannot read the tree of ${GITHUB_SHA}: '${tree}'"
+          if ! [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release tag '${TAG}' is not of the form vX.Y.Z"
             exit 1
           fi
-          by_sha="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/qodana.yml/runs?head_sha=${GITHUB_SHA}&per_page=20" \
-            --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')"
-          by_tree="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/qodana.yml/runs?event=push&status=success&per_page=100" \
-            --jq "[.workflow_runs[] | select(.head_commit.tree_id == \"${tree}\")] | length")"
-          if [ "$((by_sha + by_tree))" -lt 1 ]; then
-            echo "::error::No green qodana.yml run for ${GITHUB_SHA}, and no green push run on its tree ${tree}. Wait for it or re-run it, then re-run this workflow."
+          missing=""
+          for workflow in ci.yml codeql.yml semgrep.yml qodana.yml; do
+            green="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs?event=push&head_sha=${GITHUB_SHA}&per_page=50" \
+              --jq "[.workflow_runs[] | select(.conclusion == \"success\" and .head_branch == \"${TAG}\")] | length")"
+            if [ "${green}" -lt 1 ]; then
+              missing="${missing} ${workflow}"
+            fi
+          done
+          if [ -n "${missing}" ]; then
+            echo "::error::No green run of the tag ${TAG} on ${GITHUB_SHA} for:${missing}. Push the tag, wait for the runs to pass (re-run a red one), then re-run this workflow."
             exit 1
           fi
 
@@ -212,6 +223,8 @@ jobs:
     name: Publish to npm
     needs: verify
     if: github.event_name == 'release'
+    # The one job of this repository, with Scorecard, that stays on a GitHub-hosted runner: npm trusted publishing
+    # and its provenance are supported only there.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # Required reviewer lives on this environment. The npm trusted publisher is bound to its name.
@@ -265,7 +278,7 @@ jobs:
     name: Attach signed release assets
     needs: [verify, publish]
     if: github.event_name == 'release'
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 10
     permissions:
       contents: write # gh release upload

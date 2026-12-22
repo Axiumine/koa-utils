@@ -4,11 +4,10 @@ on:
   branch_protection_rule:
   schedule:
     - cron: '17 4 * * 1'
-  push:
-    branches:
-      - dev
   workflow_dispatch:
 
+# No push trigger: Scorecard runs weekly, on a branch protection change and on demand, so a merge into main
+# waits for nothing.
 # Scorecard's publish API rejects workflow-level write permissions and workflow-level env/defaults.
 permissions:
   contents: read
@@ -16,8 +15,9 @@ permissions:
 jobs:
   analysis:
     name: Scorecard analysis
-    # Scorecard publishes results for the default branch only. The default branch is dev; the guard keeps a run on
+    # Scorecard publishes results for the default branch only. The default branch is main; the guard keeps a run on
     # any other ref (a manual dispatch from another branch) from publishing.
+    # This job and the npm publish job of release.yml are the only ones on a GitHub-hosted runner.
     if: github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
     permissions:

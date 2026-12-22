@@ -3,59 +3,42 @@ name: CI
 on:
   workflow_dispatch:
   push:
-    branches:
-      - dev
-      - staging
-      - main
-  pull_request:
-    branches:
-      - dev
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   schedule:
     # Mondays 05:17 UTC: the periodic dependency audit
     - cron: '17 5 * * 1'
 
-# Branch flow: dev -> staging -> main. Work lands on dev through pull requests; staging and main change only through
-# promotion pull requests, which run no job of this file (their checks are the ones of the push to their source branch).
-#   pull request into dev  FAST: Scope, Test coverage, Test coverage (Node 26.13.0)
-#   push to dev            INTEGRATION: the same jobs again on the squashed commit; staging-protection reads them on the dev tip
-#   push to staging        CANDIDATE: Dependency audit, Trivy; main-protection reads them on the staging tip
-#   push to main           nothing here (CodeQL runs from codeql.yml)
-#   schedule, dispatch     everything, plus Leak check
-# Job-level `if`, never `paths-ignore` or a branch filter per job: a skipped job reports as passing, a workflow that
-# never starts reports nothing and leaves a required check waiting forever.
+# Branch flow: main is the only long-lived branch, changes only through pull requests, and a pull request runs no
+# check of this file. The full CI runs when the owner pushes a release tag vX.Y.Z (release.yml refuses to publish
+# without a green run of it for the tagged commit), on the weekly schedule, and on a manual dispatch.
+#   push of a tag vX.Y.Z  Scope, Test coverage, Test coverage (Node 26.13.0), Dependency audit, Trivy
+#   schedule              Scope, Dependency audit, Trivy, Leak check
+#   dispatch              everything, from any branch
+# Job-level `if`, never `paths-ignore` or a branch filter per job: a skipped job reports as passing.
 
-# Least privilege: every job only reads the repo. No secret is used, so the same
-# jobs run green on Dependabot and fork PRs (qodana.yml needs QODANA_TOKEN, which
-# those PRs never receive).
+# Least privilege: every job only reads the repo. No secret is used.
 #
-# Runners: the jobs of this file that need no Docker (Scope, Test coverage, Test coverage (Node 26.13.0),
-# Dependency audit, Leak check) run on the organisation's app1 runner (label app1), and on ubuntu-24.04 for a
-# fork's pull request. Trivy here, and qodana.yml, semgrep.yml and mutation.yml, run on the self-hosted pool
-# (labels self-hosted, Linux, X64), which has Docker. release.yml and scorecard.yml stay on GitHub-hosted
-# runners: npm trusted publishing and the Sigstore provenance need a GitHub-hosted VM. The runners are
-# persistent and shared across repositories, so a fork PR reaches the pool only after a maintainer
-# approves the run (repository setting "Require approval for all external contributors"). Keep
-# that setting, add no pull_request_target or workflow_run trigger, publish no container port,
-# and bind any listener to 127.0.0.1 on an OS-assigned port. The one listener in CI is the
-# in-memory mongod of the test suite: it binds 127.0.0.1 on a port the OS picks (stock Linux
-# range 32768-60999); only the free-port probe of mongodb-memory-server is a brief wildcard bind
-# before mongod starts. Jobs that install dependencies keep their Yarn global folder (cache and
-# metadata) inside RUNNER_TEMP. The Yarn 4 lockfile names no registry host, so there is nothing
-# left in a persistent checkout that could redirect an install to another host.
+# Runners: every job of this file runs on the self-hosted pool (labels self-hosted, Linux, X64), the persistent
+# organisation pool that also runs qodana.yml, semgrep.yml, codeql.yml, mutation.yml and the build jobs of
+# release.yml. Only scorecard.yml and the npm publish job of release.yml stay on ubuntu-24.04: Scorecard and
+# npm trusted publishing need a GitHub-hosted VM. The pool is shared across repositories and runs rootless
+# Docker, so keep every listener on 127.0.0.1 on an OS-assigned port, publish no container port, and add no
+# pull_request_target or workflow_run trigger. The one listener in CI is the in-memory mongod of the test suite:
+# it binds 127.0.0.1 on a port the OS picks (stock Linux range 32768-60999); only the free-port probe of
+# mongodb-memory-server is a brief wildcard bind before mongod starts. Jobs that install dependencies keep their
+# Yarn global folder (cache and metadata) inside RUNNER_TEMP. The Yarn 4 lockfile names no registry host, so there
+# is nothing left in a persistent checkout that could redirect an install to another host.
 permissions:
   contents: read
 
 jobs:
-  # Decides whether the slow gates run. A pull request whose every changed file is documentation skips
-  # `Test coverage`, `Test coverage (Node 26.13.0)` and Qodana; pushes, schedules and manual runs always run
-  # everything. Skipping is done with a job-level `if`, never with `paths-ignore`: a job skipped by `if` reports
-  # as passing for a required check, while a workflow skipped by a path filter never reports and leaves the
-  # pull request waiting forever. The definition lives in .github/actions/scope.
+  # Decides whether the slow gates run. Only a pull_request event can skip them (every changed file is
+  # documentation), and no workflow has that trigger now, so every run reports code == 'true'. Kept, fail-open,
+  # for the day a pull_request trigger returns. The definition lives in .github/actions/scope.
   scope:
     name: Scope
-    # Only the runs that start the fast suite need it: a push to staging or main skips it, and the jobs that need it skip too.
-    if: github.event_name != 'push' || github.ref_name == 'dev'
-    runs-on: ${{ github.event.pull_request.head.repo.fork && fromJSON('["ubuntu-24.04"]') || fromJSON('["app1"]') }}
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 5
     outputs:
       code: ${{ steps.scope.outputs.code }}
@@ -71,14 +54,12 @@ jobs:
         uses: ./.github/actions/scope
 
   test:
-    # This job name is the status-check context the dev-protection and staging-protection rulesets require
-    # (integration_id 15368 = GitHub Actions). Renaming it without editing the rulesets
-    # leaves every PR "Expected: waiting for status".
+    # release.yml reads the conclusion of this whole workflow for the tagged commit, not a job name.
     name: Test coverage
     needs: scope
     # Fail-open: when the scope job did not succeed, the slow gates run instead of being skipped.
-    if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name != 'push' || github.ref_name == 'dev') && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
-    runs-on: ${{ github.event.pull_request.head.repo.fork && fromJSON('["ubuntu-24.04"]') || fromJSON('["app1"]') }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -118,16 +99,29 @@ jobs:
       - name: Static gates
         run: yarn check:static
 
-      # Pull requests only: the ratchet files (.code-caps-baseline.json, eslint-suppressions.json) may get stricter than
-      # main but never looser. Without this comparison both are honor-system files anyone could regrow. The repository is
-      # public, so the fetch needs no credential (checkout runs with persist-credentials: false). Fetches the tip only.
-      - name: Fetch main for the ratchet comparison
-        if: github.event_name == 'pull_request'
-        run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
-
-      - name: Ratchets are no looser than main
-        if: github.event_name == 'pull_request'
-        run: yarn ratchet:against origin/main
+      # The ratchet files (.code-caps-baseline.json, eslint-suppressions.json) may get stricter than the last release
+      # but never looser. Without this comparison both are honor-system files anyone could regrow. On a tag run the
+      # reference is the highest release tag below this one; on a manual run it is main. The repository is public, so
+      # the fetch needs no credential (checkout runs with persist-credentials: false). Fetches one commit only.
+      - name: Ratchets are no looser than the last release
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "${REF_TYPE}" = "tag" ]; then
+            base="$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's#.*refs/tags/##' | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | awk -v cur="${REF_NAME}" '$0 == cur { print last; exit } { last = $0 }')"
+            if [ -z "${base}" ]; then
+              echo "No earlier release tag: nothing to compare with."
+              exit 0
+            fi
+            git fetch --no-tags --depth=1 origin "+refs/tags/${base}:refs/tags/${base}"
+            ref="refs/tags/${base}"
+          else
+            git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+            ref="origin/main"
+          fi
+          yarn ratchet:against "${ref}"
 
       # Mocha report in the log; fails below 100% on lines, statements, functions or branches.
       - name: Tests and coverage gate
@@ -158,8 +152,8 @@ jobs:
   test-node-26:
     name: Test coverage (Node 26.13.0)
     needs: scope
-    if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name != 'push' || github.ref_name == 'dev') && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
-    runs-on: ${{ github.event.pull_request.head.repo.fork && fromJSON('["ubuntu-24.04"]') || fromJSON('["app1"]') }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -212,9 +206,7 @@ jobs:
 
   audit:
     name: Dependency audit
-    # CANDIDATE suite: the push to staging (main-protection requires it on the staging tip), the weekly run and a manual run.
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_name == 'staging'
-    runs-on: ${{ github.event.pull_request.head.repo.fork && fromJSON('["ubuntu-24.04"]') || fromJSON('["app1"]') }}
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -259,11 +251,10 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # CANDIDATE suite, like the audit above. The Trivy DB comes from ghcr.io, which rate-limits, so a red run
-  # is a rerun first and a finding second. main-protection requires it on the staging tip.
+  # Same triggers as the audit above. The Trivy DB comes from ghcr.io, which rate-limits, so a red run
+  # is a rerun first and a finding second.
   trivy:
     name: Trivy
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_name == 'staging'
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 15
     steps:
@@ -285,7 +276,7 @@ jobs:
   leak:
     name: Leak check
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ${{ github.event.pull_request.head.repo.fork && fromJSON('["ubuntu-24.04"]') || fromJSON('["app1"]') }}
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 15
     steps:
       - name: Checkout

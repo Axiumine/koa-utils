@@ -24,7 +24,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SHADOW="$(mktemp -d)"
+# RUNNER_TEMP first: the self-hosted CI runners have a private /tmp that their Docker daemon cannot see, so a
+# tree made there would be mounted empty. The runner's temp folder is visible to both.
+SHADOW="$(mktemp -d -p "${RUNNER_TEMP:-${TMPDIR:-/tmp}}")"
 # Pinnable: CI pins an exact version so the gate cannot shift under a :latest retag.
 IMAGE="${SEMGREP_IMAGE:-semgrep/semgrep:latest}"
 
