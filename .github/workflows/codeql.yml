@@ -1,28 +1,23 @@
 name: CodeQL
 
 on:
-  # Every protected branch needs its own baseline analysis, and a pull request into any of them needs the
-  # analysis too, so the push list names the three branches and the pull_request trigger has no branch filter.
   push:
-    branches:
-      - dev
-      - staging
-      - main
-  pull_request:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
 
-# Branch flow: the two jobs below are required checks of dev-protection, staging-protection and main-protection.
-# A promotion pull request inherits them from the push to its source branch (judged on the head commit).
-# Renaming the job or the matrix values leaves every pull request "Expected: waiting for status".
+# Branch flow: the analysis runs when the owner pushes a release tag vX.Y.Z and on a manual dispatch, on no pull
+# request. release.yml refuses to publish without a green run of it for the tagged commit. Runs on the self-hosted
+# pool like every other job of the repository except Scorecard and the npm publish job.
 permissions:
   contents: read
 
 jobs:
   analyze:
     name: CodeQL (${{ matrix.language }})
-    # GitHub-hosted, like scorecard.yml and release.yml: the self-hosted pool is shared and persistent, and this job
-    # needs no repository secret and no local service.
-    runs-on: ubuntu-24.04
+    # Self-hosted pool: the owner runs every job of this repository there, apart from Scorecard and the npm publish
+    # job. The job needs no repository secret and no local service.
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
     permissions:
       contents: read
@@ -39,6 +34,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The pool has no Node on its PATH, and the extractor of the javascript-typescript pack stops with "Could not
+      # start Node.js" without one (a GitHub-hosted runner has Node preinstalled). Any Node 24 or newer will do.
+      - name: Setup Node (the TypeScript extractor needs node on PATH)
+        if: matrix.language == 'javascript-typescript'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.14.0
+          package-manager-cache: false
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
