@@ -1,37 +1,16 @@
 #!/usr/bin/env bash
 #
-# koa-utils — pre-commit gates: lockfile and Yarn config, static gates, 100% coverage,
-# Qodana.
+# koa-utils — pre-commit, quick checks only: lockfile and Yarn config, code caps, lint and format of the staged files.
 #
-# Enforces the same bars as CI, before the commit rather than after the push.
-# Thresholds live elsewhere — .c8rc.json ("check-coverage": true, "per-file":
-# true, all metrics at 100), qodana.yaml (critical 0 / high 0, coverage
-# 100/100), and the static gates behind `yarn check:static` (package.json: code
-# caps, ESLint, typecheck, Knip, type-coverage, FTA). This hook only decides
-# *when* to run them, never *how strict*. `check:static` is the single source of
-# truth: CI runs the same script, and .githooks/pre-push runs it again.
+# Tests, coverage, the whole-tree static gates (yarn check:static), Semgrep, mutation testing and Qodana are in no
+# hook: CI runs them (.github/workflows/). Each hook is done in about a minute at most.
 #
 # Wired via `git config core.hooksPath .githooks`, done by `yarn hooks:install`
 # (run it once after a clone: Yarn 4 does not run the `prepare` script on `yarn install`).
 #
 # Bypass: `git commit --no-verify` (CI still gates — the bypass is local only).
-# Qodana only: `SKIP_QODANA=1 git commit`.
-#
-# Caveat: the suite runs against the working tree, not the staged snapshot. If
-# unstaged edits are in flight, what is tested is not exactly what is committed.
-# Deliberate: stashing inside a hook risks losing work when the hook fails.
 
 set -euo pipefail
-
-# Only code, test, script or build-config changes can move a gate. Docs-only commits skip.
-# Keep in sync with RELEVANT_PATHS in .githooks/pre-push (duplicated on purpose: no shared file).
-RELEVANT_PATHS='^(src/|test/|scripts/|package\.json$|\.c8rc\.json$|\.mocharc\.json$|tsconfig.*\.json$|eslint\.config\.js$|eslint-suppressions\.json$|knip\.config\.js$|fta\.json$|\.code-caps-baseline\.json$)'
-
-# Deletions count: removing a spec file lowers coverage just as surely as adding
-# untested code, so D stays in the filter. --no-renames lists both sides of a rename:
-# moving a spec or a source file out of a gated path (git mv test/x.spec.mts docs/x.md)
-# counts as the deletion it is, not as a docs-only change.
-STAGED="$(git diff --cached --no-renames --name-only --diff-filter=ACMRD)"
 
 # Guard for the lockfile and registry convention (Yarn 4).
 # A Yarn 4 lockfile is hostless (`resolution: "pkg@npm:1.2.3"`), so a private mirror can no longer leak
@@ -92,191 +71,26 @@ EOF
 	exit 1
 fi
 
-if [ -z "$STAGED" ]; then
-	exit 0
-fi
+# The staged files that are still there: what ESLint (src, scripts, test) and Prettier (src, scripts) look at.
+mapfile -t CODE < <(git diff --cached --name-only --diff-filter=ACMR -- 'src/*.mts' 'scripts/*.mts' 'test/*.mts')
+mapfile -t FORMATTED < <(git diff --cached --name-only --diff-filter=ACMR -- 'src/*.mts' 'scripts/*.mts')
 
-# Here-string, not a pipe: `grep -q` exits on the first match and a pipe into it would hand
-# `printf` a SIGPIPE that pipefail turns into a false "no match" on a long staged list. Only
-# exit status 1 (no match) skips the gates; an error of grep runs them (same rule as pre-push).
-RELEVANT_RC=0
-grep -Eq "$RELEVANT_PATHS" <<< "$STAGED" || RELEVANT_RC=$?
-if [ "$RELEVANT_RC" -eq 1 ]; then
-	echo "pre-commit: no code/test/build-config changes staged — static, coverage and Qodana gates skipped."
+if [ "${#CODE[@]}" -eq 0 ]; then
 	exit 0
 fi
 
 if ! command -v yarn > /dev/null 2>&1; then
-	echo "pre-commit: yarn not found in PATH — cannot run the static and coverage gates." >&2
+	echo "pre-commit: yarn not found in PATH — cannot lint the staged files." >&2
 	echo "            Install yarn, or bypass once with: git commit --no-verify" >&2
 	exit 1
 fi
 
-# Static gates first: seconds, not a minute. A failure here stops the commit
-# before the slow build + suite. Same script CI runs ("Static gates" step), so
-# the two cannot drift.
-echo "pre-commit: running static gates (yarn check:static)…"
-
-if ! yarn check:static; then
-	cat >&2 << 'EOF'
-
-pre-commit: BLOCKED — a static gate failed (yarn check:static).
-
-It chains: code caps, ESLint (--max-warnings 0), typecheck (src + scripts +
-tests), Knip, type-coverage and FTA. Fix the first failure printed above;
-re-run one gate with `yarn caps`, `yarn lint:check`, `yarn typecheck`,
-`yarn typecheck:tests`, `yarn knip`, `yarn type-coverage` or `yarn fta`.
-Never raise a cap, a baseline value or a threshold to pass: fix the code.
-Bypass once (CI will still block): git commit --no-verify
-EOF
+if ! { yarn caps && yarn eslint --max-warnings 0 --no-warn-ignored --cache "${CODE[@]}"; }; then
+	echo "pre-commit: BLOCKED — code caps or ESLint failed. Fix the code; never raise a cap or a baseline value." >&2
 	exit 1
 fi
 
-echo "pre-commit: static gates clean."
-
-echo "pre-commit: running build + tests + 100% coverage gate (yarn test:coverage)…"
-
-if ! yarn test:coverage; then
-	cat >&2 << 'EOF'
-
-pre-commit: BLOCKED — build, tests, or the 100% coverage threshold failed.
-
-Coverage below 100% on any file fails the commit (.c8rc.json: per-file, all
-metrics at 100). Add tests under test/ mirroring the src/ layout until the c8
-summary reports 100% on statements, branches, functions and lines.
-
-Full report: .qodana/code-coverage/lcov-report/index.html
-Bypass once (CI will still block): git commit --no-verify
-EOF
+if [ "${#FORMATTED[@]}" -gt 0 ] && ! yarn prettier --check "${FORMATTED[@]}"; then
+	echo "pre-commit: BLOCKED — Prettier. Run \`yarn lint\` and stage the result." >&2
 	exit 1
 fi
-
-echo "pre-commit: 100% coverage held."
-
-# ---------------------------------------------------------------------------
-# Qodana gate.
-#
-# CI runs Qodana when a release tag is pushed (.github/workflows/qodana.yml), which is after
-# `yarn upload` has already published. 5.6.0 shipped a defect that way: the scan
-# went red about three minutes after the broken tarball was public. Running the
-# same scan here moves the verdict in front of the commit.
-#
-# Reuses the coverage report `yarn test:coverage` just wrote to .qodana/ — this
-# invokes docker directly rather than `yarn qodana`, which would re-run the
-# whole suite a second time.
-#
-# Never pulls, and never skips. Those are two separate rules and both matter:
-#
-#   - No pull inside the hook. Auto-pulling is what broke the 5.6.1 CI run —
-#     Docker Hub timed out, qodana-action fell through to --skip-pull, the
-#     container never started, and the resulting "failure" carried no verdict
-#     at all (156-byte empty report). A hook that pulls inherits that flake and
-#     turns a network blip into a failed commit.
-#
-#   - A prerequisite that is missing blocks, it does not warn-and-continue. A
-#     gate that silently steps aside when it cannot run is not a gate; it is
-#     the exact hole this hook exists to close, reopened one condition lower.
-#     So every check below prints the one command that fixes it and exits 1.
-#
-# Bypass: SKIP_QODANA=1 git commit
-# ---------------------------------------------------------------------------
-
-# $1 = what is wrong, $2… = the command(s) that fix it.
-qodana_block() {
-	local reason="$1"
-	shift
-	{
-		echo
-		echo "pre-commit: BLOCKED — Qodana gate cannot run: $reason"
-		echo
-		echo "Fix it with:"
-		echo
-		printf '    %s\n' "$@"
-		echo
-		echo "Bypass once (CI will still block): SKIP_QODANA=1 git commit"
-		echo
-	} >&2
-	exit 1
-}
-
-if [ -n "${SKIP_QODANA:-}" ]; then
-	echo "pre-commit: Qodana gate skipped — SKIP_QODANA is set. CI still scans on a pushed release tag." >&2
-	exit 0
-fi
-
-ROOT="$(git rev-parse --show-toplevel)"
-
-if ! command -v docker > /dev/null 2>&1; then
-	qodana_block "docker not found in PATH." \
-		"# install Docker Engine, then re-run the commit:" \
-		"https://docs.docker.com/engine/install/"
-fi
-
-if ! docker info > /dev/null 2>&1; then
-	qodana_block "docker daemon not reachable." \
-		"sudo systemctl start docker"
-fi
-
-if [ ! -f "$ROOT/qodana.yaml" ]; then
-	qodana_block "qodana.yaml missing from the repo root." \
-		"git checkout qodana.yaml"
-fi
-
-# Track the linter declared in qodana.yaml rather than hard-coding a tag here,
-# so bumping the version in one place cannot leave the hook scanning with an
-# older image than CI.
-LINTER="$(grep -oE 'jetbrains/qodana-js:[0-9][0-9.]*' "$ROOT/qodana.yaml" | head -n 1 || true)"
-
-if [ -z "$LINTER" ]; then
-	qodana_block "no 'jetbrains/qodana-js:<version>' linter line found in qodana.yaml." \
-		"# restore the 'linter:' key, then re-run the commit:" \
-		"git checkout qodana.yaml"
-fi
-
-if [ ! -f "$ROOT/.env" ]; then
-	qodana_block ".env missing — QODANA_TOKEN lives there, and Qodana 2023.2+ refuses to start without it." \
-		"# get a project token from https://qodana.cloud, then:" \
-		"echo 'QODANA_TOKEN=<token>' >> .env"
-fi
-
-if ! grep -q '^[[:space:]]*QODANA_TOKEN=' "$ROOT/.env"; then
-	qodana_block "no QODANA_TOKEN in .env — Qodana 2023.2+ refuses to start without it." \
-		"# get a project token from https://qodana.cloud, then:" \
-		"echo 'QODANA_TOKEN=<token>' >> .env"
-fi
-
-# Pull is deliberately the developer's command, not the hook's — see the header.
-# Blocking here costs one explicit fetch, once per image bump; auto-pulling
-# would cost a failed commit every time Docker Hub is slow.
-if ! docker image inspect "$LINTER" > /dev/null 2>&1; then
-	qodana_block "linter image $LINTER not present locally." \
-		"docker pull $LINTER"
-fi
-
-echo "pre-commit: running Qodana ($LINTER)…"
-
-mkdir -p "$ROOT/.qodana/results"
-
-if ! docker run --rm --env-file "$ROOT/.env" \
-	-v "$ROOT":/data/project \
-	-v "$ROOT/.qodana/results":/data/results \
-	"$LINTER"; then
-	cat >&2 << EOF
-
-pre-commit: BLOCKED — Qodana failed.
-
-Gate lives in qodana.yaml: severityThresholds critical 0 / high 0, and
-testCoverageThresholds fresh 100 / total 100. Any critical or high finding
-fails the commit.
-
-Report: .qodana/results/report/index.html
-
-Note this exit code also covers infrastructure failures (daemon died mid-scan,
-out of disk). If the report shows no findings, it was not a finding.
-
-Bypass once (CI will still block): SKIP_QODANA=1 git commit
-EOF
-	exit 1
-fi
-
-echo "pre-commit: Qodana clean. Proceeding with commit."

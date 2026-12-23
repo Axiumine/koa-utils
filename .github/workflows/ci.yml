@@ -2,6 +2,9 @@ name: CI
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches:
+      - main
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
@@ -9,17 +12,22 @@ on:
     # Mondays 05:17 UTC: the periodic dependency audit
     - cron: '17 5 * * 1'
 
-# Branch flow: main is the only long-lived branch, changes only through pull requests, and a pull request runs no
-# check of this file. The full CI runs when the owner pushes a release tag vX.Y.Z (release.yml refuses to publish
-# without a green run of it for the tagged commit), on the weekly schedule, and on a manual dispatch.
-#   push of a tag vX.Y.Z  Scope, Test coverage, Test coverage (Node 26.13.0), Dependency audit, Trivy
-#   schedule              Scope, Dependency audit, Trivy, Leak check
-#   dispatch              everything, from any branch
+# Branch flow: main is the only long-lived branch and changes only through pull requests. The git hooks run only
+# quick checks (lint of the staged files, typecheck), so a pull request into main runs the gates here; the full CI
+# runs again when the owner pushes a release tag vX.Y.Z (release.yml refuses to publish without a green run of it
+# for the tagged commit).
+#   pull request into main  Scope, Test coverage, Test coverage (Node 26.13.0), Dependency audit, Trivy,
+#                           Mutation of changed files
+#   push of a tag vX.Y.Z    Scope, Test coverage, Test coverage (Node 26.13.0), Dependency audit, Trivy
+#   schedule                Scope, Dependency audit, Trivy, Leak check
+#   dispatch                everything but Mutation of changed files (mutation.yml runs the full set), from any branch
 # Job-level `if`, never `paths-ignore` or a branch filter per job: a skipped job reports as passing.
 
 # Least privilege: every job only reads the repo. No secret is used.
 #
-# Runners: every job of this file runs on the self-hosted pool (labels self-hosted, Linux, X64), the persistent
+# Runners: a pull request from a fork runs every job on ubuntu-24.04 (code from outside never runs on our
+# machines), a Dependabot pull request on the CI runners outside the LAN (label dependabot-ci), everything else on the
+# self-hosted pool (labels self-hosted, Linux, X64), the persistent
 # organisation pool that also runs qodana.yml, semgrep.yml, codeql.yml, mutation.yml and the build jobs of
 # release.yml. Only scorecard.yml and the npm publish job of release.yml stay on ubuntu-24.04: Scorecard and
 # npm trusted publishing need a GitHub-hosted VM. The pool is shared across repositories and runs rootless
@@ -34,11 +42,10 @@ permissions:
 
 jobs:
   # Decides whether the slow gates run. Only a pull_request event can skip them (every changed file is
-  # documentation), and no workflow has that trigger now, so every run reports code == 'true'. Kept, fail-open,
-  # for the day a pull_request trigger returns. The definition lives in .github/actions/scope.
+  # documentation). Fail-open. The definition lives in .github/actions/scope.
   scope:
     name: Scope
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || github.event.pull_request.user.login == 'dependabot[bot]' && 'dependabot-ci' || fromJSON('["self-hosted","Linux","X64"]') }}
     timeout-minutes: 5
     outputs:
       code: ${{ steps.scope.outputs.code }}
@@ -59,7 +66,7 @@ jobs:
     needs: scope
     # Fail-open: when the scope job did not succeed, the slow gates run instead of being skipped.
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || github.event.pull_request.user.login == 'dependabot[bot]' && 'dependabot-ci' || fromJSON('["self-hosted","Linux","X64"]') }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -153,7 +160,7 @@ jobs:
     name: Test coverage (Node 26.13.0)
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || github.event.pull_request.user.login == 'dependabot[bot]' && 'dependabot-ci' || fromJSON('["self-hosted","Linux","X64"]') }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -204,9 +211,57 @@ jobs:
       - name: Tests and coverage gate
         run: yarn test:coverage
 
+  # The mutants of the src files a pull request changes (the pre-push hook ran this before 2026-12-23). The full run is
+  # mutation.yml.
+  mutation-changed:
+    name: Mutation of changed files
+    needs: scope
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || github.event.pull_request.user.login == 'dependabot[bot]' && 'dependabot-ci' || fromJSON('["self-hosted","Linux","X64"]') }}
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its base: HEAD^1 is what the changed files are compared with.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Setup Node (Corepack source)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.14.0
+          package-manager-cache: false
+
+      - name: Enable Yarn
+        run: corepack enable
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+
+      - name: Check the toolchain
+        run: |
+          test "$(node -v)" = "v26.13.1"
+          test "$(yarn --version | cut -d. -f1)" = "4"
+
+      - name: Isolate the Yarn cache to this job
+        run: echo "YARN_GLOBAL_FOLDER=$RUNNER_TEMP/yarn-global" >> "$GITHUB_ENV"
+
+      - name: Check lockfile sources
+        run: bash scripts/check-lockfile-sources.sh yarn.lock
+
+      - name: Install dependencies
+        run: yarn install --immutable
+
+      - name: Mutation testing of the changed src files
+        run: yarn mutation:changed HEAD^1
+
   audit:
     name: Dependency audit
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || github.event.pull_request.user.login == 'dependabot[bot]' && 'dependabot-ci' || fromJSON('["self-hosted","Linux","X64"]') }}
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -255,7 +310,7 @@ jobs:
   # is a rerun first and a finding second.
   trivy:
     name: Trivy
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || github.event.pull_request.user.login == 'dependabot[bot]' && 'dependabot-ci' || fromJSON('["self-hosted","Linux","X64"]') }}
     timeout-minutes: 15
     steps:
       - name: Checkout
