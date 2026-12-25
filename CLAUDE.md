@@ -25,7 +25,7 @@ Before you create or edit **any** `CLAUDE.md` in this repo, root or nested:
 
 ## What this is
 
-`@axiumine/koa-utils` — npm TS util lib for Koa + GraphQL backends. ESM-only (`.mjs` / `.d.mts`). Node ^24.14.0 || ^26.13.0 (`engines`; CI test both floors). Mocha + c8 + sinon + chai (`test/`). **Hard 100% coverage**, 3 gates: `.c8rc.json`, `.githooks/pre-commit`, Qodana CI. Every change → consumers via npm publish (`release.yml`; `yarn upload` = manual fallback). Backwards compat matter.
+`@axiumine/koa-utils` — npm TS util lib for Koa + GraphQL backends. ESM-only (`.mjs` / `.d.mts`). Node ^24.14.0 || ^26.13.0 (`engines`; CI test both floors). Mocha + c8 + sinon + chai (`test/`). **Hard 100% coverage**, 3 gates: `.c8rc.json`, CI `Test coverage`, Qodana CI. Every change → consumers via npm publish (`release.yml`; `yarn upload` = manual fallback). Backwards compat matter.
 
 ## Always
 
@@ -56,8 +56,7 @@ Full prose by Rule 0 §4. The first two shipped as real defects; the last two cl
 
 - `.c8rc.json`: `check-coverage: true`, `per-file: true`, `lines`/`statements`/`functions`/`branches` all `100`. Any file below → `yarn test:coverage` exit non-zero.
 - `.c8rc.json` `include` = `dist/**/*.mjs` + `scripts/check-code-caps.mts` + `scripts/code-caps/**/*.mts` + `scripts/rewrite-path-aliases.mts` + `scripts/path-aliases/**/*.mts` → caps tool, alias rewrite (build step, make published bytes) + specs held to same 100%. Other `scripts/` = measurement tools, outside include, no spec. Exception: `scripts/migrate-account-disabled-to-boolean.mjs` = consumer data migration → spec `test/scripts/migrate-account-disabled-to-boolean.spec.mts` (subprocess vs in-memory mongod), still outside include → c8 report no number for it.
-- `.githooks/pre-commit` order: lockfile + Yarn config check (always) → `yarn check:static` → `yarn test:coverage` → Qodana last. Run on any commit touching `src/`, `test/`, `scripts/`, `package.json`, `.c8rc.json`, `.mocharc.json`, `tsconfig*.json`, `eslint.config.js`, `eslint-suppressions.json`, `knip.config.js`, `fta.json`, `.code-caps-baseline.json`. Docs-only skip all heavy steps. Staged list read `--no-renames` → file moved out of gated path (`git mv test/x.spec.mts docs/x.md`) count as deletion → gates run. Wired by `yarn hooks:install`, run once per clone (Yarn 4 skip root `prepare`) → `core.hooksPath .githooks`.
-- `.githooks/pre-push`: `yarn check:static` again (catch `--no-verify` commits) → `yarn ratchet:against` (merge base w/ `origin/main`) → `scripts/semgrep.sh` → `scripts/semgrep-canary.sh` → `yarn mutation:changed <range base>` (range base = fork point from `origin/main`; only when range touch `src/**/*.mts`; ~35 s per file + 30 s fixed; fail below `thresholds.break` = 100). Run on pre-commit paths + `.semgrep/` + `.github/workflows/semgrep.yml` (range diff `--no-renames`, same reason). Skip branch delete + docs-only range. Prereq missing (yarn, `node_modules`, `stryker` / `patch-package` bins, `origin/main` ref, python3, docker, daemon, pinned `SEMGREP_IMAGE` local) → print 1 fix cmd, exit 1. Never pull. Offline-safe: no `--registry` packs, semgrep scripts pass `--disable-version-check`. No `SKIP_*`.
+- Hooks = quick checks only (owner 2026-12-23), ≤~1 min each. `.githooks/pre-commit`: lockfile + Yarn config check (always) → staged `.mts` in `src/`, `scripts/`, `test/` → `yarn caps` + ESLint on them + Prettier (`src/`, `scripts/`). `.githooks/pre-push`: 3 typechecks → `yarn ratchet:against` (merge base w/ `origin/main`). No tests, coverage, `check:static`, Semgrep, mutation, Qodana in any hook → CI (`.github/CLAUDE.md`). Wired by `yarn hooks:install`, once per clone (Yarn 4 skip root `prepare`) → `core.hooksPath .githooks`.
 - Red gate → new test. Never lower threshold, never new exclude.
 - `.c8rc.json` `exclude` = untestable artefacts only: type-only emit (`I[A-Z]*.mjs`, `interfaces/`, `TCommonHeaders`, `TCookieRefreshToken`), fully commented-out `checkForNSFW.mjs`, build output. Runtime enum `IPostgresErrorCodes` match `I[A-Z]*` → re-included by `!` entry after it (test-exclude apply negations after excludes, order-free). `graphQL/schema/types/*` = runtime `GraphQLObjectType` → measured, no exclude (A-60). Stryker `mutate` mirror it: `!src/**/I[A-Z]*.mts` then `src/lib/PostgreSQL/IPostgresErrorCodes.mts` re-add (Stryker apply patterns in order → re-add must stay after). Never park real logic there for green.
 - Truly unreachable defensive branch → raise with owner before excluding. Never add `/* c8 ignore */` on own initiative.
@@ -129,7 +128,7 @@ Docs hand-written. Nothing verify them → drift silent → consumers read stale
 - **Never commit on `main`.** Ordered sequence, full prose by Rule 0 §4. Before the first edit of a task, fetch, then run `git switch -c <type>/<slug> --no-track origin/main` (work always starts from `main`) and commit on that branch. Merging into `main` is the owner's decision alone: never merge, fast-forward, squash or rebase onto `main` unless the owner asks for it in that message. Being checked out on `main` is not permission to commit to it, and an instruction to "commit and push" means commit the branch and push the branch. Branch name reach the merge subject → banned-word check apply to it too, see *Owner / style*.
 - Mocha = runner. No swap.
 - No lowering/deleting `.c8rc.json` thresholds or `qodana.yaml` `testCoverageThresholds` — contract, not default. No `.c8rc.json` exclude, no `/* c8 ignore */`, to green a red gate. Write test.
-- No `git commit --no-verify`, no `SKIP_QODANA=1`, no suggesting either to user as fix. Owner emergency only — CI block anyway.
+- No `git commit --no-verify`, no suggesting either to user as fix. Owner emergency only — CI block anyway.
 - No softening hook Qodana prereqs into warnings. No `docker pull` inside hook.
 - Never raise any value in `.code-caps-baseline.json`, and never add an entry to it by hand. `yarn caps:update` only lowers values and removes entries; it is the only way that file changes. A cap violation is fixed by splitting the code. `--accept` rewrites the whole baseline and is for the owner only.
 - Never hand-edit `eslint-suppressions.json`. It changes only through `eslint --suppress-all` / `--suppress-rule` (owner adopting a rule) and `eslint --prune-suppressions` (shrinking). A count that goes up is a new violation: fix the code.
@@ -145,7 +144,7 @@ Docs hand-written. Nothing verify them → drift silent → consumers read stale
 - `yarn build:all` — ESM + CJS attempt. Broken: CJS half emit nothing (`include` match `*.ts`, all src `.mts`) → `find: dist/cjs` exit 1. Package ESM-only. Use `yarn build`.
 - `yarn lint` — `eslint --fix` then `prettier --write 'src/**/*.mts' 'scripts/**/*.mts'`. Run after every multi-file edit.
 - `yarn lint:check` — `eslint --max-warnings 0 --cache` then `prettier --check`. Read-only, no fix. Part of `check:static` → red CI = run `yarn lint`.
-- `yarn check:static` — `caps` → `lint:check` → `typecheck` → `typecheck:scripts` → `typecheck:tests` → `knip` → `type-coverage` → `fta`. Single source: pre-commit, pre-push, CI step `Static gates` all call it. Run before report done.
+- `yarn check:static` — `caps` → `lint:check` → `typecheck` → `typecheck:scripts` → `typecheck:tests` → `knip` → `type-coverage` → `fta`. Single source: CI step `Static gates` calls it; no hook does. Run before report done.
 - `yarn typecheck` (`tsconfig.check.json`, `exactOptionalPropertyTypes`) / `yarn typecheck:scripts` (`tsconfig.scripts.json`) / `yarn typecheck:tests` (`tsconfig.tests.json`, specs, same flags as `typecheck`) / `yarn knip` / `yarn type-coverage` / `yarn fta` (cap `fta.json` = 50, never raise) — 1 gate each.
 - `yarn caps` — code-size ratchet vs `.code-caps-baseline.json`. `caps:update` only lower. `caps:report` list all.
 - `yarn mutation` — `patch-package && stryker run`. Full run, ~13 min on 4 workers (last run: 1370 s on 2 workers), sandbox (tree untouched). Report `reports/mutation/index.html`. See *Mutation gate* in `.githooks/CLAUDE.md`.
@@ -169,8 +168,8 @@ Docs hand-written. Nothing verify them → drift silent → consumers read stale
 Kept out of this file to keep it small. Read the file before acting in that area.
 
 - `.github/CLAUDE.md` — CI workflows (pins, permissions, runner pool policy, Node pins), release pipeline `release.yml`, deprecating superseded versions.
-- `.githooks/CLAUDE.md` — Qodana gate in `pre-commit`, *Mutation gate* (StrykerJS: survivors, `// Stryker disable`, `thresholds.break`), npm mirror + `yarn.lock` registry host rules.
-- Hard stops stay here in *Never*: no `yarn upload` / `npm publish` / `npm deprecate` / `gh release` unasked, no `--no-verify` / `SKIP_QODANA`, no lowered threshold, never commit on `main`, never merge unasked.
+- `.githooks/CLAUDE.md` — Qodana gate (CI), *Mutation gate* (StrykerJS: survivors, `// Stryker disable`, `thresholds.break`), npm mirror + `yarn.lock` registry host rules.
+- Hard stops stay here in *Never*: no `yarn upload` / `npm publish` / `npm deprecate` / `gh release` unasked, no `--no-verify`, no lowered threshold, never commit on `main`, never merge unasked.
 
 ## Branch flow — `main` only
 
@@ -180,13 +179,13 @@ Full prose on purpose (Rule 0 §4): an ordered sequence and a rule that GitHub c
 - `main` changes only through a pull request. Nobody pushes to it directly, the owner included.
 - An agent pushes a branch or runs `gh pr create` only when the owner asks for it in that message. An agent merges only when the owner says merge in that message, and an earlier "merge" does not carry over to a later PR. GitHub cannot stop the same identity from merging, so this rule is the only guard.
 - A PR is merged with "Create a merge commit": `gh pr merge <n> --merge`. The PR title is Conventional Commits, at most 150 characters, with the same banned words as a commit message.
-- A pull request runs no CI of this repository (only the PR-Agent review). The full CI runs when the owner pushes a tag `vX.Y.Z`, and `release.yml` `verify` refuses to publish without a green tag run of `ci.yml`, `codeql.yml`, `semgrep.yml` and `qodana.yml`. An agent never pushes a release tag unasked. Check map: `.github/CLAUDE.md`.
+- A pull request into `main` runs `ci.yml` + `semgrep.yml` (+ PR-Agent, skipped for Dependabot). `codeql.yml` + `qodana.yml` run at the release tag. Full CI runs when the owner pushes a tag `vX.Y.Z`, and `release.yml` `verify` refuses to publish without a green tag run of `ci.yml`, `codeql.yml`, `semgrep.yml` and `qodana.yml`. An agent never pushes a release tag unasked. Check map: `.github/CLAUDE.md`.
 - Production installs and README install lines follow `main` or a release tag. Tags `v*` only on `main`; `release.yml` `verify` rejects a tag commit that is not in `origin/main`.
 
 ## PR flow — branch → PR into `main` → merge commit
 
 - Ruleset `main-protection`: direct push rejected, owner included. PR needs 1 approval + code-owner review. Only bypass actor = repository Admin role, mode `pull_request` → `gh pr merge <n> --merge --admin`, when owner say merge in that message.
-- A PR waits for no CI check of this repo. Tag-run map: `.github/CLAUDE.md`.
+- PR CI + tag-run map: `.github/CLAUDE.md`.
 
 ## Adding a new export — checklist
 

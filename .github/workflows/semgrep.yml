@@ -2,9 +2,11 @@ name: Semgrep
 
 on:
   workflow_dispatch:
-  # Branch flow: SAST runs when the owner pushes a release tag vX.Y.Z and on a manual dispatch, on no pull request.
-  # release.yml refuses to publish without a green run of it for the tagged commit. The same ruleset and canaries
-  # run in the pre-push hook.
+  pull_request:
+    branches:
+      - main
+  # Branch flow: SAST runs on every pull request into main (no git hook runs Semgrep), when the owner pushes a release
+  # tag vX.Y.Z and on a manual dispatch. release.yml refuses to publish without a green run of it for the tagged commit.
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
@@ -22,7 +24,7 @@ env:
 jobs:
   semgrep:
     name: SAST
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || github.event.pull_request.user.login == 'dependabot[bot]' && 'dependabot-ci' || fromJSON('["self-hosted","Linux","X64"]') }}
     permissions:
       contents: read
     steps:
