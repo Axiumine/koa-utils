@@ -1,6 +1,6 @@
 name: Mutation
 
-# StrykerJS mutation testing: slow (30+ minutes), advisory, never a required check.
+# StrykerJS mutation testing: slow (many hours), advisory, never a required check.
 # The main-protection ruleset does not require it, so a red run
 # here blocks nothing. It runs weekly and on demand.
 #
@@ -23,7 +23,7 @@ jobs:
   mutation:
     name: Mutation testing
     runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 120
+    timeout-minutes: 1440
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
