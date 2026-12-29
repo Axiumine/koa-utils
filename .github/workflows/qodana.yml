@@ -18,7 +18,7 @@ jobs:
   # Same job and action as ci.yml: a push or a dispatch always reports code == 'true'.
   scope:
     name: Scope
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: runner4
     timeout-minutes: 5
     outputs:
       code: ${{ steps.scope.outputs.code }}
@@ -38,7 +38,7 @@ jobs:
     needs: scope
     # Fail-open: when the scope job did not succeed, the scan runs instead of being skipped.
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: runner4
     # Per qodana-action source (v2026.2.2): checks API for the check run and annotations,
     # issues API for the PR summary comment. `contents: write` is only used by push-fixes
     # (default `none`) and `security-events: write` is never used (this action does not
