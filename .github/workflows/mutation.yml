@@ -22,7 +22,7 @@ permissions:
 jobs:
   mutation:
     name: Mutation testing
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: runner4
     timeout-minutes: 1440
     steps:
       - name: Checkout

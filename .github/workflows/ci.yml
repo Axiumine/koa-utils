@@ -26,11 +26,10 @@ on:
 # Least privilege: every job only reads the repo. No secret is used.
 #
 # Runners: a pull request from a fork runs every job on ubuntu-24.04 (code from outside never runs on our
-# machines), a Dependabot pull request on the CI runners outside the LAN (label dependabot-ci), everything else on the
-# self-hosted pool (labels self-hosted, Linux, X64), the persistent
-# organisation pool that also runs qodana.yml, semgrep.yml, codeql.yml, mutation.yml and the build jobs of
+# machines), everything else, Dependabot pull requests included, on the self-hosted CI server (label runner4), the
+# persistent runners that also run qodana.yml, semgrep.yml, codeql.yml, mutation.yml and the build jobs of
 # release.yml. Only scorecard.yml and the npm publish job of release.yml stay on ubuntu-24.04: Scorecard and
-# npm trusted publishing need a GitHub-hosted VM. The pool is shared across repositories and runs rootless
+# npm trusted publishing need a GitHub-hosted VM. The runners are shared across repositories and run rootless
 # Docker, so keep every listener on 127.0.0.1 on an OS-assigned port, publish no container port, and add no
 # pull_request_target or workflow_run trigger. The one listener in CI is the in-memory mongod of the test suite:
 # it binds 127.0.0.1 on a port the OS picks (stock Linux range 32768-60999); only the free-port probe of
@@ -45,7 +44,7 @@ jobs:
   # documentation). Fail-open. The definition lives in .github/actions/scope.
   scope:
     name: Scope
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || github.event.pull_request.user.login == 'dependabot[bot]' && 'dependabot-ci' || fromJSON('["self-hosted","Linux","X64"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || 'runner4' }}
     timeout-minutes: 5
     outputs:
       code: ${{ steps.scope.outputs.code }}
@@ -66,7 +65,7 @@ jobs:
     needs: scope
     # Fail-open: when the scope job did not succeed, the slow gates run instead of being skipped.
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || github.event.pull_request.user.login == 'dependabot[bot]' && 'dependabot-ci' || fromJSON('["self-hosted","Linux","X64"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || 'runner4' }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -160,7 +159,7 @@ jobs:
     name: Test coverage (Node 26.13.0)
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || github.event.pull_request.user.login == 'dependabot[bot]' && 'dependabot-ci' || fromJSON('["self-hosted","Linux","X64"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || 'runner4' }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -217,7 +216,7 @@ jobs:
     name: Mutation of changed files
     needs: [scope, test, test-node-26]
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.test.result == 'success' && needs.test-node-26.result == 'success' && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || github.event.pull_request.user.login == 'dependabot[bot]' && 'dependabot-ci' || fromJSON('["self-hosted","Linux","X64"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || 'runner4' }}
     timeout-minutes: 120
     steps:
       - name: Checkout
@@ -261,7 +260,7 @@ jobs:
 
   audit:
     name: Dependency audit
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || github.event.pull_request.user.login == 'dependabot[bot]' && 'dependabot-ci' || fromJSON('["self-hosted","Linux","X64"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || 'runner4' }}
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -310,7 +309,7 @@ jobs:
   # is a rerun first and a finding second.
   trivy:
     name: Trivy
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || github.event.pull_request.user.login == 'dependabot[bot]' && 'dependabot-ci' || fromJSON('["self-hosted","Linux","X64"]') }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || 'runner4' }}
     timeout-minutes: 15
     steps:
       - name: Checkout
@@ -331,7 +330,7 @@ jobs:
   leak:
     name: Leak check
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: runner4
     timeout-minutes: 15
     steps:
       - name: Checkout
