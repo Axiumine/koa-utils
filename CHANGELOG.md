@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Mutation testing (no change to the published package): `yarn mutation` builds `dist/` and `dist-test/` before Stryker runs, so results of an earlier run are reused. The initial test run has a 15 minute limit, and CI runs it twice a week.
 - CI runners (no change to the published package): every job runs on the self-hosted CI server (label `runner4`), Dependabot pull requests included. A fork's pull request still runs on `ubuntu-24.04`, and `scorecard.yml` and the npm publish job stay GitHub-hosted.
 - Repository branch flow (no change to the published package): `main` is the only long-lived branch and changes only through pull requests; `dev` and `staging` are gone. A pull request runs no CI of the repository. The full CI (tests, coverage, CodeQL, Semgrep, Qodana, dependency audit, Trivy) runs when a tag `vX.Y.Z` is pushed, and `release.yml` publishes only after a green tag run of `ci.yml`, `codeql.yml`, `semgrep.yml` and `qodana.yml`. Every job runs on a self-hosted runner except `scorecard.yml` and the npm publish job. This replaces the three-branch flow of the entry below.
 - Repository branch flow (no change to the published package): work lands on `dev` through squash-merged pull requests; `staging` and `main` change only through merge-commit promotion pull requests (`dev` → `staging` → `main`). Contributors branch from `dev`; see `CONTRIBUTING.md`.

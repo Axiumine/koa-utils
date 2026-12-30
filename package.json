@@ -37,7 +37,7 @@
 		"type-coverage": "type-coverage -p tsconfig.json --at-least 99.5 && type-coverage -p tsconfig.json --strict --at-least 96.7",
 		"knip": "knip",
 		"fta": "node node_modules/fta-cli/index.js src -c fta.json",
-		"mutation": "patch-package && stryker run",
+		"mutation": "patch-package && yarn build && yarn build:tests && stryker run",
 		"mutation:changed": "./scripts/mutation-changed.sh",
 		"leak:check": "node --expose-gc scripts/leak-check.mts",
 		"test:s3": "./scripts/s3-server-test.sh",
