@@ -2,7 +2,7 @@ name: Mutation
 
 # StrykerJS mutation testing: slow (many hours), advisory, never a required check.
 # The main-protection ruleset does not require it, so a red run
-# here blocks nothing. It runs weekly and on demand.
+# here blocks nothing. It runs twice a week and on demand.
 #
 # Line coverage (c8, 100%) proves a line ran; a mutant that survives proves no test
 # asserted on it. `stryker.config.json` holds the knobs, `thresholds.break` is the
@@ -11,8 +11,9 @@ name: Mutation
 on:
   workflow_dispatch:
   schedule:
-    # Sundays 03:43 UTC: away from the Monday 04:17 (scorecard.yml) and 05:17 (ci.yml) crons
-    - cron: '43 3 * * 0'
+    # Sundays and Wednesdays 03:43 UTC: twice a week, because GitHub deletes a cache that no run has used for
+    # 7 days. Away from the Monday 04:17 (scorecard.yml) and 05:17 (ci.yml) crons
+    - cron: '43 3 * * 0,3'
 
 # Least privilege: the job only reads the repo and writes to the Actions cache and
 # artifact store, neither of which needs a token scope.
@@ -67,17 +68,21 @@ jobs:
         run: yarn install --immutable
 
       # Incremental mode: Stryker stores every mutant result keyed by source and test
-      # hashes and re-runs only the mutants whose inputs changed. The newest cache wins
-      # (restore-keys prefix), a fresh key is saved after every run.
+      # hashes and re-runs only the mutants whose inputs changed. The specs run from
+      # `dist-test/`, which `yarn mutation` builds before Stryker reads the project: without it
+      # every stored result is discarded. A change in a test helper or in a dependency is not
+      # seen, so delete the `mutation-incremental-` caches to force a full run. The newest cache
+      # wins (restore-keys prefix). The key names the run, because a cache is never overwritten
+      # and two runs can test the same commit.
       - name: Restore incremental results
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: reports/stryker-incremental.json
-          key: mutation-incremental-${{ github.sha }}
+          key: mutation-incremental-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             mutation-incremental-
 
-      # `yarn mutation` = `patch-package && stryker run`. The patch makes
+      # `yarn mutation` = `patch-package && yarn build && yarn build:tests && stryker run`. The patch makes
       # @stryker-mutator/mocha-runner load Mocha 12 (see TODO.md); it is applied here
       # and not from a postinstall script, which would also run on consumer machines.
       - name: Mutation testing
@@ -100,7 +105,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: reports/stryker-incremental.json
-          key: mutation-incremental-${{ github.sha }}
+          key: mutation-incremental-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload mutation report
         if: ${{ always() }}

@@ -12,7 +12,7 @@ A `patch-package` patch that edits one file of the plugin, `dist/src/lib-wrapper
 
 - `patches/@stryker-mutator+mocha-runner+10.1.1.patch`: the patch. The version is part of the file name, so a bump of the plugin makes `patch-package` warn or fail until the patch is dropped or regenerated.
 - `patch-package` in `devDependencies` of `package.json`.
-- The patch step itself: `"mutation": "patch-package && stryker run"` in `package.json` (`yarn mutation:changed` goes through it), and the step `Mutation testing` in `.github/workflows/mutation.yml`, which runs `yarn mutation`.
+- The patch step itself: `"mutation": "patch-package && yarn build && yarn build:tests && stryker run"` in `package.json` (`yarn mutation:changed` goes through it), and the step `Mutation testing` in `.github/workflows/mutation.yml`, which runs `yarn mutation`.
 - It is deliberately NOT a `preinstall`, `install` or `postinstall` script. The `scripts` block of `package.json` travels in the published tarball, and an install script would run on every consumer's machine, where `patch-package` does not exist. `patches/` does not ship either (`files` limits the tarball to `dist/`, `LICENSE`, `README.md` and `package.json`).
 
 ### Recheck
