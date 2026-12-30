@@ -47,6 +47,7 @@ jobs:
       contents: read # actions/checkout
       checks: write # check run and inline annotations (input use-annotations, default true)
       pull-requests: write # results summary comment on the PR (input post-pr-comment, default true)
+      id-token: write # the job's OIDC token, which the Infisical login is made with
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -102,10 +103,30 @@ jobs:
             echo "args=--user 0:0" >> "$GITHUB_OUTPUT"
           fi
 
+      # The Qodana token comes from the owner's Infisical (folders `/shared` and `/koa-utils`), read with this job's
+      # GitHub OIDC token; no GitHub secret holds it. The Infisical settings are on this step alone. The token is masked
+      # before it becomes the step output, a value that is not on one line of token characters is refused, and only the
+      # scan step gets it. No token means a red job.
+      - name: Read the Qodana token from Infisical
+        id: qodana-token
+        env:
+          INFISICAL_URL: ${{ secrets.INFISICAL_URL }}
+          INFISICAL_CA_CERTS: ${{ secrets.INFISICAL_CA_CERTS }}
+          INFISICAL_IDENTITY_ID: ${{ vars.INFISICAL_IDENTITY_ID }}
+          INFISICAL_PROJECT_ID: ${{ vars.INFISICAL_PROJECT_ID }}
+          INFISICAL_ENVIRONMENT: ${{ vars.INFISICAL_ENVIRONMENT }}
+          REPOSITORY_FOLDER: /koa-utils
+        run: |
+          set -euo pipefail
+          token="$(python3 -I .github/tools/read-infisical-secret.py QODANA_TOKEN)"
+          echo "::add-mask::$token"
+          [[ $token =~ ^[A-Za-z0-9._-]+$ ]] || { echo "QODANA_TOKEN does not have the form of a Qodana token" >&2; exit 1; }
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+
       - name: Qodana scan
         uses: JetBrains/qodana-action@ebc36052f1e11cb3d0c02c2de950d70d538d9e30 # v2026.3.2
         env:
-          QODANA_TOKEN: ${{ secrets.QODANA_TOKEN }}
+          QODANA_TOKEN: ${{ steps.qodana-token.outputs.token }}
         with:
           args: --linter jetbrains/qodana-js:2026.3 ${{ steps.qodana-user.outputs.args }}
           pr-mode: false
