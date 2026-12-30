@@ -13,7 +13,7 @@ Owner 2026-12-23: hooks run light tasks only, ≤~1 min each. Never put back tes
 `.github/workflows/qodana.yml` (release tag + dispatch). Gate values in `qodana.yaml`: `severityThresholds` critical 0 / high 0, `testCoverageThresholds` fresh 100 / total 100.
 
 - `release.yml` `verify` require green `qodana.yml` run on tagged SHA, or push run on same tree → release-workflow path CI-gated. `yarn upload` path is NOT gated by any Qodana run: no hook scans anymore. Owner publishes through the GitHub release, or runs `yarn qodana` first.
-- `QODANA_TOKEN`: CI secret; local `yarn qodana` reads `.env`. Qodana 2023.2+ refuse to start without it.
+- `QODANA_TOKEN`: CI reads it from Infisical (`/shared`, `/koa-utils`) w/ job OIDC token, no GitHub secret; local `yarn qodana` reads `.env`. Qodana 2023.2+ refuse to start without it.
 - CI: `gh run list --workflow=qodana.yml` → `gh run view <id> --log-failed`. Red ≠ finding. Look for `can't pull image` / `couldn't create the container` first → `gh run rerun <id> --failed`.
 
 ## npm mirror — Yarn 4 lockfile stay hostless
