@@ -33,26 +33,23 @@ jobs:
         id: scope
         uses: ./.github/actions/scope
 
-  qodana:
-    name: Qodana Ultimate Plus
+  # The tests run here, in a job without `id-token`: what they execute cannot ask GitHub for the OIDC token that opens
+  # Infisical. Only the coverage report goes on to the scan, as an artifact. The runners of the pool are persistent
+  # and shared, so this narrows the exposure and does not rule out a process left behind on a runner.
+  coverage:
+    name: Coverage for Qodana
     needs: scope
-    # Fail-open: when the scope job did not succeed, the scan runs instead of being skipped.
+    # Fail-open: when the scope job did not succeed, the tests run instead of being skipped.
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.code == 'true') }}
     runs-on: runner4
-    # Per qodana-action source (v2026.2.2): checks API for the check run and annotations,
-    # issues API for the PR summary comment. `contents: write` is only used by push-fixes
-    # (default `none`) and `security-events: write` is never used (this action does not
-    # upload to code scanning). Setting push-fixes needs `contents: write` back.
     permissions:
       contents: read # actions/checkout
-      checks: write # check run and inline annotations (input use-annotations, default true)
-      pull-requests: write # results summary comment on the PR (input post-pr-comment, default true)
-      id-token: write # the job's OIDC token, which the Infisical login is made with
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       # Node 26.13.1 is a security release. Exact pin, not a floating `26`: setup-node reuses a cached 26.x
       # that satisfies the range, and the pool's tool cache can still hold 26.13.0. Node 26 ships no Corepack,
@@ -92,6 +89,75 @@ jobs:
 
       - name: Run tests with coverage
         run: yarn test:coverage
+
+      - name: Pass the coverage report to the scan
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qodana-coverage
+          path: .qodana/code-coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  qodana:
+    name: Qodana Ultimate Plus
+    needs: coverage
+    # No scan without the coverage report. A failed `coverage` leaves this job skipped and the run red. `!cancelled()`
+    # keeps the fail-open above: without it a failed `scope` would skip this job too.
+    if: ${{ !cancelled() && needs.coverage.result == 'success' }}
+    runs-on: runner4
+    # Per qodana-action source (v2026.2.2): checks API for the check run and annotations,
+    # issues API for the PR summary comment. `contents: write` is only used by push-fixes
+    # (default `none`) and `security-events: write` is never used (this action does not
+    # upload to code scanning). Setting push-fixes needs `contents: write` back.
+    permissions:
+      contents: read # actions/checkout
+      checks: write # check run and inline annotations (input use-annotations, default true)
+      pull-requests: write # results summary comment on the PR (input post-pr-comment, default true)
+      id-token: write # the job's OIDC token, which the Infisical login is made with
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Same toolchain and lockfile steps as in job `coverage`, see the comments there.
+      - name: Setup Node (Corepack source)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.14.0
+          package-manager-cache: false
+
+      - name: Enable Yarn
+        run: corepack enable
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+
+      - name: Check the toolchain
+        run: |
+          test "$(node -v)" = "v26.13.1"
+          test "$(yarn --version | cut -d. -f1)" = "4"
+
+      - name: Isolate the Yarn cache to this job
+        run: echo "YARN_GLOBAL_FOLDER=$RUNNER_TEMP/yarn-global" >> "$GITHUB_ENV"
+
+      - name: Check lockfile sources
+        run: bash scripts/check-lockfile-sources.sh yarn.lock
+
+      - name: Install dependencies
+        run: yarn install --immutable
+
+      - name: Fetch the coverage report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: qodana-coverage
+          path: .qodana/code-coverage
 
       # The self-hosted pool runs rootless Docker: there the runner's own user is root inside the container and any
       # other container user cannot write the mounted results folder, so the scan runs as 0:0. On a rootful daemon
